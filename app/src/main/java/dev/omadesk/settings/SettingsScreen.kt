@@ -1,0 +1,689 @@
+package dev.omadesk.settings
+
+import dev.omadesk.wm.*
+
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.omadesk.BuildConfig
+import dev.omadesk.DeskService
+import dev.omadesk.PairingService
+import dev.omadesk.TouchpadActivity
+import dev.omadesk.adb.Adb
+import dev.omadesk.adb.AdbTransport
+import dev.omadesk.adb.ShizukuBridge
+import dev.omadesk.config.AppIcon
+import dev.omadesk.config.AppRule
+import dev.omadesk.config.Apps
+import dev.omadesk.config.FloatMode
+import dev.omadesk.config.Prefs
+import dev.omadesk.config.Rules
+import dev.omadesk.config.Sys
+import dev.omadesk.shell.ShellClient
+import dev.omadesk.touchpad.TouchpadMath
+import dev.omadesk.ui.C
+import dev.omadesk.ui.HoverBox
+import dev.omadesk.ui.Label
+import dev.omadesk.ui.Pill
+import dev.omadesk.ui.ThemePicker
+import dev.omadesk.ui.mouseClick
+import dev.omadesk.wm.BarEdge
+import dev.omadesk.wm.Wallpaper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+@Composable
+fun SettingsScreen(
+    foreground: Boolean,
+    configVersion: Int,
+    configStatus: String,
+    photoVersion: Int,
+    showPair: Boolean,
+    onTogglePair: () -> Unit,
+    onStartPairing: () -> Unit,
+    onPickWallpaper: () -> Unit,
+    onExportConfig: () -> Unit,
+    onImportConfig: () -> Unit,
+    onApplySystemBars: () -> Unit,
+    onOpenGuide: () -> Unit,
+    onOpenKeymap: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    var flags by remember { mutableStateOf(Sys.flagsOn(ctx)) }
+    var service by remember { mutableStateOf(Sys.serviceOn(ctx)) }
+    var helper by remember { mutableStateOf(ShellClient.connected) }
+    var running by remember { mutableStateOf(DeskService.instance != null) }
+    var monitor by remember { mutableStateOf<String?>(null) }
+    var autoMouse by remember(configVersion) { mutableStateOf(Prefs.autoMouse) }
+    var panelOff by remember(configVersion) { mutableStateOf(Prefs.panelOff) }
+    var wallpaper by remember(configVersion, photoVersion) { mutableStateOf(Prefs.wallpaper) }
+    var iconMode by remember(configVersion) { mutableStateOf(Prefs.iconMode) }
+    var themeId by remember(configVersion) { mutableStateOf(Prefs.themeName) }
+    var tiling by remember(configVersion) { mutableStateOf(Prefs.tiling) }
+    var reduceMotion by remember(configVersion) { mutableStateOf(Prefs.reduceMotion) }
+    var dockMode by remember(configVersion) { mutableStateOf(Prefs.dockMode) }
+    var barEdge by remember(configVersion) { mutableStateOf(Prefs.barEdge) }
+    var scale by remember(configVersion) { mutableStateOf(Prefs.scale) }
+    var dockDnd by remember(configVersion) { mutableStateOf(Prefs.dockDnd) }
+    val photoPreview = remember(photoVersion, configVersion, C.dark) {
+        if (Wallpaper.photo.exists()) Wallpaper.render(480, 200, -1).asImageBitmap() else null
+    }
+    var autoTouchpad by remember(configVersion) { mutableStateOf(Prefs.autoTouchpad) }
+    var touchpadSensitivity by remember(configVersion) { mutableStateOf(Prefs.touchpadSensitivity) }
+    var touchpadScrollSpeed by remember(configVersion) { mutableStateOf(Prefs.touchpadScrollSpeed) }
+    var touchpadAccel by remember(configVersion) { mutableStateOf(Prefs.touchpadAccel) }
+    var touchpadNaturalScroll by remember(configVersion) { mutableStateOf(Prefs.touchpadNaturalScroll) }
+    var touchpadInertia by remember(configVersion) { mutableStateOf(Prefs.touchpadInertia) }
+    var touchpadTapClick by remember(configVersion) { mutableStateOf(Prefs.touchpadTapClick) }
+    var touchpadThreeFingerDrag by remember(configVersion) { mutableStateOf(Prefs.touchpadThreeFingerDrag) }
+    var touchpadHaptics by remember(configVersion) { mutableStateOf(Prefs.touchpadHaptics) }
+    var touchpadDefaultOled by remember(configVersion) { mutableStateOf(Prefs.touchpadDefaultOled) }
+    var touchpadDimBrightness by remember(configVersion) { mutableStateOf(Prefs.touchpadDimBrightness) }
+    var touchpadIdleBlackout by remember(configVersion) { mutableStateOf(Prefs.touchpadIdleBlackout) }
+    var touchpadTouchGlow by remember(configVersion) { mutableStateOf(Prefs.touchpadTouchGlow) }
+    var touchpadKeepAwake by remember(configVersion) { mutableStateOf(Prefs.touchpadKeepAwake) }
+    var touchpadPinchZoom by remember(configVersion) { mutableStateOf(Prefs.touchpadPinchZoom) }
+    var touchpadEdgeSwipes by remember(configVersion) { mutableStateOf(Prefs.touchpadEdgeSwipes) }
+    var autoKeyboard by remember(configVersion) { mutableStateOf(Prefs.autoKeyboard) }
+    var notifications by remember(configVersion) { mutableStateOf(Prefs.notifications) }
+    var userRules by remember(configVersion) { mutableStateOf(Prefs.rules) }
+    var ruleEdit by remember { mutableStateOf<String?>(null) }
+    var rulePick by remember { mutableStateOf(false) }
+    var ruleQuery by remember { mutableStateOf("") }
+    var installed by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var code by remember { mutableStateOf("") }
+    var port by remember { mutableStateOf("") }
+    var hideDevOptions by remember(configVersion) { mutableStateOf(Prefs.hideDevOptions) }
+    val canWrite = Sys.canWrite(ctx)
+
+    LaunchedEffect(foreground) {
+        if (!foreground) return@LaunchedEffect
+        while (true) {
+            flags = Sys.flagsOn(ctx)
+            service = Sys.serviceOn(ctx)
+            monitor = Sys.monitor(ctx)?.let { d -> "${d.name} · ${d.mode.physicalWidth}×${d.mode.physicalHeight}" }
+            helper = ShellClient.connected
+            running = DeskService.instance != null
+            delay(2500)
+        }
+    }
+    // Android picks a new pairing port every time its pairing dialog opens; pre-fill it for manual fallback.
+    LaunchedEffect(Adb.pairingPort) { if (Adb.pairingPort > 0) port = Adb.pairingPort.toString() }
+    LaunchedEffect(rulePick) {
+        if (!rulePick || installed.isNotEmpty()) return@LaunchedEffect
+        installed = withContext(Dispatchers.IO) {
+            val pm = ctx.packageManager
+            pm.getInstalledApplications(0)
+                .filter { it.packageName != ctx.packageName }
+                .map { it.packageName to pm.getApplicationLabel(it).toString() }
+                .sortedBy { it.second.lowercase() }
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(C.bg).systemBarsPadding(), contentAlignment = Alignment.TopCenter) {
+        Column(
+            Modifier.widthIn(max = 760.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Label("Omadesk", 22.sp, C.text, FontWeight.Bold, mono = true)
+                    Label("A desktop on your external monitor", 12.sp, C.dim)
+                }
+                Pill("Setup guide") { onOpenGuide() }
+                Spacer(Modifier.width(8.dp))
+                val ready = monitor != null && flags && service && running && helper
+                Box(
+                    Modifier.background(if (ready) C.code else C.field)
+                        .border(1.dp, if (ready) C.ok else C.stroke)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                ) { Label(if (ready) "Running" else if (monitor == null) "No monitor" else "Setup needed", 11.sp, if (ready) C.ok else C.dim, FontWeight.Medium, mono = true) }
+            }
+
+            Card("Status") {
+                StatusRow("Monitor", monitor ?: "Not connected", monitor != null)
+                StatusRow("Desktop mode", if (flags) "On" else "Off", flags) {
+                    if (!flags && canWrite) Pill("Turn on", accent = true) { Sys.enableFlags(ctx); flags = Sys.flagsOn(ctx) }
+                }
+                // "On" in Android's settings is not the same as actually running: check the live service too.
+                val live = service && running
+                StatusRow("Desktop service", if (live) "Running" else if (service) "Switched on but not running" else "Off", live) {
+                    if (!live) Pill(if (service && canWrite) "Restart" else if (canWrite) "Turn on" else "Open settings", accent = true) {
+                        when {
+                            service && canWrite -> Sys.ensureServiceBound(ctx)
+                            canWrite -> Sys.enableService(ctx)
+                            else -> ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        }
+                    }
+                }
+                val helperLabel = when {
+                    helper && Adb.transport != AdbTransport.NONE -> "Connected · ${Adb.transport.label}"
+                    helper -> "Connected"
+                    Adb.working -> "Starting…"
+                    else -> "Not running"
+                }
+                StatusRow("Window helper", helperLabel, helper) {
+                    if (!helper && !Adb.working) Pill("Start", accent = true) { Adb.start(ctx) }
+                }
+                if (ShizukuBridge.available) {
+                    val shizukuGranted = ShizukuBridge.granted
+                    StatusRow(
+                        "Shizuku",
+                        if (shizukuGranted) "Ready (uid ${ShizukuBridge.uid})" else "Permission needed",
+                        shizukuGranted,
+                    ) {
+                        if (!shizukuGranted) {
+                            Pill("Authorize", accent = true) {
+                                ShizukuBridge.requestPermission { ok ->
+                                    if (ok && !ShellClient.connected) Adb.start(ctx)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (!helper) {
+                    Label(
+                        "The helper moves, resizes and closes windows and keeps the mouse on the monitor. Omadesk starts it through " +
+                            "Shizuku or the phone's own Wireless debugging, so no computer is needed.",
+                        13.sp, C.dim, maxLines = 5,
+                    )
+                }
+                if (Adb.status.isNotEmpty() && !helper) Label(Adb.status, 13.sp, C.accent, maxLines = 4)
+                if (!helper) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Pill(
+                            if (PairingService.running) "Open Wireless debugging" else "Pair with Wireless debugging",
+                            accent = !Prefs.paired && !ShizukuBridge.ready,
+                        ) { onStartPairing() }
+                        if (PairingService.running) {
+                            Pill("Stop") { PairingService.stop(ctx) }
+                        }
+                    }
+                    if (PairingService.running) {
+                        Label("Searching for pairing dialog… Tap “Pair device with pairing code” and type the 6 digits in the popup notification.", 12.sp, C.dim, maxLines = 3)
+                    }
+                    if (!PairingService.notificationsEnabled(ctx)) {
+                        Label("Notifications are off — enable them so the pairing prompt can pop up over Wireless debugging.", 12.sp, C.accent, maxLines = 3)
+                        Pill("Enable notifications") { Sys.openNotificationSettings(ctx) }
+                    }
+                    HoverBox(Modifier.height(30.dp), onClick = onTogglePair) {
+                        Label(if (showPair) "Hide manual entry" else "Type code manually", 12.sp, C.dim, modifier = Modifier.padding(horizontal = 6.dp))
+                    }
+                }
+                if (!helper && showPair) {
+                    Column(
+                        Modifier.fillMaxWidth().background(C.code).border(1.dp, C.stroke).padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Label("Manual pairing", 14.sp, C.text, FontWeight.Medium)
+                        Label(
+                            "1. Open Wireless debugging → Pair device with pairing code (keep the dialog visible).\n" +
+                                "2. Type the six-digit code here. The port fills in by itself.",
+                            13.sp, C.dim, maxLines = 5,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Field(code, "Pairing code", Modifier.weight(1f)) { code = it.filter(Char::isDigit).take(6) }
+                            Field(port, "Port", Modifier.width(110.dp)) { port = it.filter(Char::isDigit).take(5) }
+                            Pill("Pair", accent = code.length == 6 && port.isNotEmpty()) {
+                                val p = port.toIntOrNull()
+                                if (code.length == 6 && p != null) Adb.pair(ctx, p, code, Adb.pairingHost)
+                            }
+                        }
+                        Pill("Open Wireless debugging") { Sys.openWirelessDebugging(ctx) }
+                    }
+                }
+                val incomplete = !canWrite || !flags || !(service && running) || !helper
+                if (incomplete && (Prefs.paired || ShizukuBridge.ready) && !Adb.working) {
+                    Pill("Finish setup", accent = true) { Adb.provision(ctx) }
+                } else if (!canWrite && !Prefs.paired && !ShizukuBridge.ready) {
+                    Label("Omadesk has not been set up yet. The setup guide gets you running in under a minute, without a computer.", 13.sp, C.dim, maxLines = 3)
+                    Pill("Open setup guide", accent = true) { onOpenGuide() }
+                }
+            }
+
+            Card("Display") {
+                Label("Interface size on the monitor", 15.sp, C.text)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (v in listOf(85, 100, 115, 130, 150)) {
+                        Pill("$v%", accent = scale == v) {
+                            scale = v
+                            Prefs.scale = v
+                            DeskService.instance?.desk?.applyScale()
+                        }
+                    }
+                }
+                Label("Larger sizes make text and controls bigger in every app on the monitor. Needs the window helper.", 13.sp, C.dim, maxLines = 3)
+                Toggle("Tiling windows", "Arrange windows to fill the monitor instead of letting them overlap. Super+T floats one, Super+L cycles layouts.", tiling) {
+                    tiling = it
+                    Prefs.tiling = it
+                    DeskService.instance?.desk?.setTiling(it)
+                }
+                Toggle("Reduce motion", "No window animations on the monitor: new windows and maximize or minimize changes appear at once.", reduceMotion) {
+                    reduceMotion = it
+                    Prefs.reduceMotion = it
+                }
+                Label("Dock", 15.sp, C.text)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for ((i, name) in listOf("Auto-hide", "Always", "Off").withIndex()) {
+                        Pill(name, accent = dockMode == i) {
+                            dockMode = i
+                            Prefs.dockMode = i
+                            DeskService.instance?.desk?.applyDockMode(i)
+                        }
+                    }
+                }
+                Label(
+                    "The bar at the bottom of the monitor with the apps button, pinned and running apps. Auto-hide " +
+                        "leaves it out while the workspace has windows; the bottom edge brings it back. Super+Shift+D cycles it.",
+                    13.sp, C.dim, maxLines = 4,
+                )
+                Label("Bar", 15.sp, C.text)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (edge in BarEdge.entries) {
+                        Pill(if (edge == BarEdge.TOP) "Top" else "Bottom", accent = barEdge == edge) {
+                            barEdge = edge
+                            Prefs.barEdge = edge
+                            DeskService.instance?.desk?.applyBarEdge(edge)
+                        }
+                    }
+                }
+                Pill("Reset bar widget order") {
+                    Prefs.barOrder = ""
+                    DeskService.instance?.desk?.resetBarOrder()
+                }
+                Label(
+                    "The bar can sit at the top or the bottom of the monitor and the desktop area follows it. " +
+                        "Drag a widget on the bar to reorder it within its section; reset puts the default order back.",
+                    13.sp, C.dim, maxLines = 4,
+                )
+            }
+
+            Card("Window rules") {
+                Label(
+                    "How an app's windows open. A rule sets only the first state: once a window is open, moving, resizing or tiling it wins.",
+                    13.sp, C.dim, maxLines = 3,
+                )
+                val pkgs = (userRules.map { it.pkg } + Rules.shipped.map { it.pkg }).distinct()
+                for (pkg in pkgs) {
+                    val rule = Rules.resolve(pkg, userRules) ?: continue
+                    val mine = userRules.any { it.pkg == pkg }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Label(Apps.get(ctx, pkg)?.label ?: pkg, 15.sp, C.text)
+                            Label(Rules.summary(rule) + if (mine) "" else " · default", 13.sp, C.dim)
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Pill(if (mine) "Edit" else "Override") { ruleEdit = pkg }
+                        if (mine) {
+                            Spacer(Modifier.width(8.dp))
+                            Pill("Delete") {
+                                userRules = Rules.remove(userRules, pkg)
+                                Prefs.rules = userRules
+                                if (ruleEdit == pkg) ruleEdit = null
+                            }
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Pill(if (rulePick) "Done adding" else "Add app") { rulePick = !rulePick; ruleQuery = "" }
+                    if (userRules.isNotEmpty()) Pill("Reset to defaults") {
+                        userRules = emptyList()
+                        Prefs.rules = userRules
+                        ruleEdit = null
+                    }
+                }
+                if (rulePick) {
+                    Column(
+                        Modifier.fillMaxWidth().background(C.code).border(1.dp, C.stroke).padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(Modifier.fillMaxWidth().background(C.field).border(1.dp, C.stroke).padding(horizontal = 10.dp, vertical = 9.dp)) {
+                            if (ruleQuery.isEmpty()) Label("Search apps", 13.sp, C.dim, mono = true)
+                            BasicTextField(
+                                ruleQuery, { ruleQuery = it }, Modifier.fillMaxWidth(), singleLine = true,
+                                textStyle = TextStyle(color = C.text, fontSize = 13.sp, fontFamily = FontFamily.Monospace), cursorBrush = SolidColor(C.accent),
+                            )
+                        }
+                        val hits = installed.filter {
+                            ruleQuery.isBlank() || it.second.contains(ruleQuery, true) || it.first.contains(ruleQuery, true)
+                        }
+                        if (hits.isEmpty()) Label(if (installed.isEmpty()) "Reading the app list…" else "No app matches", 13.sp, C.dim)
+                        for ((pkg, name) in hits.take(10)) {
+                            HoverBox(Modifier.fillMaxWidth(), onClick = { rulePick = false; ruleQuery = ""; ruleEdit = pkg }) {
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp)) { Label(name, 14.sp, C.text) }
+                            }
+                        }
+                        if (hits.size > 10) Label("${hits.size - 10} more: keep typing", 12.sp, C.dim)
+                    }
+                }
+                ruleEdit?.let { pkg ->
+                    RuleEditor(
+                        pkg, Rules.resolve(pkg, userRules) ?: AppRule(pkg),
+                        hasRule = userRules.any { it.pkg == pkg },
+                        onSave = { r ->
+                            userRules = Rules.put(userRules, r)
+                            Prefs.rules = userRules
+                            ruleEdit = null
+                        },
+                        onDelete = {
+                            userRules = Rules.remove(userRules, pkg)
+                            Prefs.rules = userRules
+                            ruleEdit = null
+                        },
+                        onClose = { ruleEdit = null },
+                    )
+                }
+            }
+
+            Card("Phone as touchpad") {
+                Label("Use the phone's screen as a touchpad and keyboard for the monitor when no mouse is attached.", 13.sp, C.dim, maxLines = 3)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Pill("Open touchpad", accent = true) { TouchpadActivity.open(ctx) }
+                }
+                Toggle("Open it automatically", "When a monitor is connected and no mouse is found.", autoTouchpad) {
+                    autoTouchpad = it; Prefs.autoTouchpad = it
+                }
+                Toggle("Keyboard on demand", "Off by default: picking a text field on the monitor brings up the phone's keyboard when no keyboard is attached.", autoKeyboard) {
+                    autoKeyboard = it; Prefs.autoKeyboard = it
+                }
+
+                SubSection("Pointer & scrolling")
+                SliderRow(
+                    "Mouse sensitivity",
+                    touchpadSensitivity,
+                    TouchpadMath.MIN_SENSITIVITY..TouchpadMath.MAX_SENSITIVITY,
+                    default = 100,
+                ) {
+                    touchpadSensitivity = it
+                    Prefs.touchpadSensitivity = it
+                }
+                SliderRow(
+                    "Scroll speed",
+                    touchpadScrollSpeed,
+                    TouchpadMath.MIN_SCROLL_SPEED..TouchpadMath.MAX_SCROLL_SPEED,
+                    default = 100,
+                ) {
+                    touchpadScrollSpeed = it
+                    Prefs.touchpadScrollSpeed = it
+                }
+                Toggle("Pointer acceleration", "Extra precision for small moves, fast travel on quick flicks.", touchpadAccel) {
+                    touchpadAccel = it; Prefs.touchpadAccel = it
+                }
+                Toggle("Natural scrolling", "Content moves in the same direction as your fingers.", touchpadNaturalScroll) {
+                    touchpadNaturalScroll = it; Prefs.touchpadNaturalScroll = it
+                }
+                Toggle("Inertial scrolling", "Momentum glide after a two-finger flick; touch to stop.", touchpadInertia) {
+                    touchpadInertia = it; Prefs.touchpadInertia = it
+                }
+
+                SubSection("Gestures & feedback")
+                Toggle("Tap to click", "Single-finger tap clicks, two-finger tap right-clicks, three-finger tap middle-clicks.", touchpadTapClick) {
+                    touchpadTapClick = it; Prefs.touchpadTapClick = it
+                }
+                Toggle("Three-finger drag", "Drag windows and text with three fingers (moves desktop swipes to four fingers).", touchpadThreeFingerDrag) {
+                    touchpadThreeFingerDrag = it; Prefs.touchpadThreeFingerDrag = it
+                }
+                Toggle("Pinch to zoom", "Two-finger pinch or spread zooms inside apps (Ctrl+- / Ctrl+=).", touchpadPinchZoom) {
+                    touchpadPinchZoom = it; Prefs.touchpadPinchZoom = it
+                }
+                Toggle("Edge swipes", "Swipe inward from the left bezel for Back, or right bezel for Quick Settings.", touchpadEdgeSwipes) {
+                    touchpadEdgeSwipes = it; Prefs.touchpadEdgeSwipes = it
+                }
+                Toggle("Haptic feedback", "Subtle micro-pulses for clicks, workspace switches, and zoom.", touchpadHaptics) {
+                    touchpadHaptics = it; Prefs.touchpadHaptics = it
+                }
+
+                SubSection("OLED display & battery")
+                Label("Default mode on open", 15.sp, C.text)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for ((mode, label) in listOf(0 to "Normal", 1 to "Dim", 2 to "Blackout")) {
+                        Pill(label, accent = touchpadDefaultOled == mode) {
+                            touchpadDefaultOled = mode
+                            Prefs.touchpadDefaultOled = mode
+                        }
+                    }
+                }
+                SliderRow(
+                    "Dim brightness",
+                    touchpadDimBrightness,
+                    1..50,
+                    default = 3,
+                ) {
+                    touchpadDimBrightness = it
+                    Prefs.touchpadDimBrightness = it
+                }
+                Label("Auto-blackout when idle", 15.sp, C.text)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for ((secs, label) in listOf(0 to "Off", 15 to "15s", 30 to "30s", 60 to "60s")) {
+                        Pill(label, accent = touchpadIdleBlackout == secs) {
+                            touchpadIdleBlackout = secs
+                            Prefs.touchpadIdleBlackout = secs
+                        }
+                    }
+                }
+                Toggle("Pixel dither", "Show an animated pixel-dither ripple and trail under fingers on the pad.", touchpadTouchGlow) {
+                    touchpadTouchGlow = it; Prefs.touchpadTouchGlow = it
+                }
+                Toggle("Keep screen awake", "Prevent the phone from sleeping while the touchpad is open.", touchpadKeepAwake) {
+                    touchpadKeepAwake = it; Prefs.touchpadKeepAwake = it
+                }
+            }
+
+            Card("Look") {
+                Label("Theme", 15.sp, C.text)
+                ThemePicker(themeId) { id ->
+                    themeId = id
+                    C.applyTo(id, ctx)
+                    onApplySystemBars()
+                    // The desktop background follows the theme; it caches its bitmap.
+                    DeskService.instance?.desk?.decor?.reloadWallpaper()
+                }
+                Label("App icon", 15.sp, C.text)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for ((mode, label) in listOf(
+                        Prefs.ICON_AUTO to "Auto",
+                        Prefs.ICON_LIGHT to "Light",
+                        Prefs.ICON_DARK to "Dark",
+                    )) {
+                        Pill(label, accent = iconMode == mode) {
+                            iconMode = mode
+                            Prefs.iconMode = mode
+                            AppIcon.sync(ctx)
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Box(
+                        Modifier.width(150.dp).aspectRatio(2.4f).background(C.field).border(if (wallpaper == -1) 2.dp else 1.dp, if (wallpaper == -1) C.accent else C.stroke)
+                            .mouseClick {
+                                if (photoPreview != null && wallpaper != -1) {
+                                    wallpaper = -1
+                                    Prefs.wallpaper = -1
+                                    DeskService.instance?.desk?.decor?.reloadWallpaper()
+                                } else {
+                                    onPickWallpaper()
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (photoPreview != null) Image(photoPreview, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                        else Label("Your photo", 12.sp, C.dim)
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Label("Use your own picture as the wallpaper", 15.sp, C.text, maxLines = 2)
+                        Pill(if (photoPreview != null) "Choose another photo" else "Choose a photo") { onPickWallpaper() }
+                    }
+                }
+            }
+
+            Card("Behaviour") {
+                Toggle("Do not disturb while docked", "Silences the phone while a monitor is connected and turns it back when you unplug.", dockDnd) {
+                    dockDnd = it; Prefs.dockDnd = it
+                    DeskService.instance?.desk?.applyDockDnd()
+                }
+                Toggle("Show notifications on the monitor", "A card in the top right corner when one arrives, and a list in quick settings.", notifications) {
+                    notifications = it; Prefs.notifications = it
+                }
+                Toggle("Keep the mouse on the monitor", "Bind external mice and touchpads to the monitor while it is connected.", autoMouse) {
+                    autoMouse = it; Prefs.autoMouse = it
+                    ShellClient.request("mouse", if (it) Sys.monitor(ctx)?.displayId ?: -1 else -1)
+                }
+                Toggle("Turn the phone screen off when docked", "The monitor stays on. Press the power button to bring the phone screen back.", panelOff) {
+                    panelOff = it; Prefs.panelOff = it
+                }
+                if (canWrite) {
+                    Toggle("Hide Developer options", "Turns Developer options off for banking and game apps while keeping Wireless debugging working.", hideDevOptions) { on ->
+                        hideDevOptions = on
+                        Prefs.hideDevOptions = on
+                        Sys.applyHideDevOptions(ctx, on)
+                    }
+                }
+            }
+
+            Card("Configuration") {
+                Label("Save every desktop setting to one JSON file, or load one from another phone or an older install.", 13.sp, C.dim, maxLines = 3)
+                Label(
+                    "Included: theme, wallpaper (with your photo), interface size, dock, tiling, window gaps, bar background, " +
+                        "workspace count with its layouts and splits, pinned apps, night light, notifications, mouse binding, " +
+                        "touchpad, keyboard, phone screen, do not disturb and full-size windows.",
+                    13.sp, C.dim, maxLines = 8,
+                )
+                Label("Never included: the Wireless debugging pairing and its key, window positions, the clipboard and the shell history.", 13.sp, C.dim, maxLines = 4)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Pill("Export", accent = true) { onExportConfig() }
+                    Pill("Import") { onImportConfig() }
+                }
+                if (configStatus.isNotEmpty()) Label(configStatus, 13.sp, C.accent, maxLines = 3)
+            }
+
+            Card("Keyboard shortcuts") {
+                Label(
+                    "Every desktop shortcut can be changed. Super+K shows the same list on the monitor.",
+                    13.sp, C.dim, maxLines = 3,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Pill("Edit shortcuts", accent = true) { onOpenKeymap() }
+                }
+                Shortcut("Super + Space", "Open app launcher")
+                Shortcut("Super + Alt + Space", "Open desktop menu")
+                Shortcut("Alt + Tab", "Switch between windows")
+                Shortcut("Super + Q / Alt + F4", "Close the window")
+            }
+
+            Card("Mouse") {
+                Shortcut("Drag title bar", "Move; drag to an edge or corner to snap, to the top to maximize")
+                Shortcut("Double-click title", "Maximize or restore")
+                Shortcut("Drag edges", "Resize")
+                Shortcut("Right-click title", "Window menu with every snap layout")
+                Shortcut("Right-click icon", "Window and pin options")
+                Shortcut("Middle-click icon", "Close the app's windows")
+            }
+
+            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Label("Omadesk ${BuildConfig.VERSION_NAME}", 12.sp, C.dim, modifier = Modifier.weight(1f))
+                HoverBox(Modifier.height(30.dp), onClick = {
+                    try {
+                        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/${BuildConfig.REPO}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    } catch (_: Exception) {}
+                }) { Label("github.com/${BuildConfig.REPO}", 12.sp, C.dim, modifier = Modifier.padding(horizontal = 8.dp)) }
+            }
+        }
+    }
+}
+
+/** Edits one app's rule: float mode, workspace, remembered size and maximize. */
+@Composable
+private fun RuleEditor(
+    pkg: String,
+    start: AppRule,
+    hasRule: Boolean,
+    onSave: (AppRule) -> Unit,
+    onDelete: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    var draft by remember(pkg) { mutableStateOf(start) }
+    Column(
+        Modifier.fillMaxWidth().background(C.code).border(1.dp, C.stroke).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Label(Apps.get(ctx, pkg)?.label ?: pkg, 15.sp, C.text, FontWeight.Medium)
+        Label("Applies to new windows of this app.", 13.sp, C.dim)
+        Label("Float", 13.sp, C.dim)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((mode, name) in listOf(FloatMode.Default to "Default", FloatMode.Always to "Float", FloatMode.Never to "Never")) {
+                Pill(name, accent = draft.float == mode) { draft = draft.copy(float = mode) }
+            }
+        }
+        Label("Open on workspace", 13.sp, C.dim)
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Pill("Any", accent = draft.workspace == 0) { draft = draft.copy(workspace = 0) }
+            for (i in 1..Prefs.wsCount) Pill("$i", accent = draft.workspace == i) { draft = draft.copy(workspace = i) }
+        }
+        Toggle("Remember size and position", "A floated window opens where you left it.", draft.remember) {
+            draft = draft.copy(remember = it)
+        }
+        Toggle("Maximize on open", "Fills the desk area.", draft.maximize) { draft = draft.copy(maximize = it) }
+        Label("Max width", 13.sp, C.dim)
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val offMax = if (Rules.hasShippedMaxWidth(pkg)) -1 else 0
+            Pill("Off", accent = draft.maxWidth <= 0) { draft = draft.copy(maxWidth = offMax) }
+            Pill("Phone", accent = draft.maxWidth == 420) { draft = draft.copy(maxWidth = 420) }
+            for (w in listOf(540, 640, 800, 1000)) {
+                Pill("${w}dp", accent = draft.maxWidth == w) { draft = draft.copy(maxWidth = w) }
+            }
+        }
+        Label("Density (DPI)", 13.sp, C.dim)
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Pill("Auto", accent = draft.dpi == 0) { draft = draft.copy(dpi = 0) }
+            for (d in listOf(160, 200, 240, 280, 320, 400, 480)) {
+                Pill("$d", accent = draft.dpi == d) { draft = draft.copy(dpi = d) }
+            }
+            Pill("Phone", accent = draft.dpi == -1) { draft = draft.copy(dpi = -1) }
+        }
+        Label("Per-app DPI fixes broken scaling in tablet/React Native apps; Max width keeps portrait-only apps narrow.", 12.sp, C.dim)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Pill("Save", accent = true) { onSave(draft) }
+            Pill("Cancel") { onClose() }
+            if (hasRule) Pill("Delete") { onDelete() }
+        }
+    }
+}

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Notification icon: sharp tiling grid + dock strip in solid white silhouette -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M3,3h8.5v13.5H3z M13,3h8v6h-8z M13,10.5h8v6h-8z M3,18.5h18v2.5H3z" />
+</vector>

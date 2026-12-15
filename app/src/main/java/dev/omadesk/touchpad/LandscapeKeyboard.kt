@@ -1,0 +1,539 @@
+package dev.omadesk.touchpad
+
+import dev.omadesk.wm.*
+
+import dev.omadesk.config.Chord
+import dev.omadesk.ui.C
+import dev.omadesk.wm.Desk
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.os.Build
+import android.os.SystemClock
+import android.view.HapticFeedbackConstants
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import androidx.compose.ui.graphics.toArgb
+
+/**
+ * Canonical 16.0u ANSI 65% mechanical keyboard model with true staggered rows and an inverted-T
+ * arrow cluster, kept free of View state so layout geometry is unit-tested on the JVM.
+ */
+object Ansi65Layout {
+    enum class KeyKind { ALPHA, MOD, ACCENT }
+
+    data class KeySpec(
+        val label: String,
+        val code: Int,
+        val shiftLabel: String = "",
+        val fnLabel: String? = null,
+        val fnCode: Int? = null,
+        val fnShift: Boolean = false,
+        val weight: Float = 1f,
+        val kind: KeyKind = KeyKind.ALPHA,
+        val repeatable: Boolean = false,
+        val modBit: Int = 0,
+        val isFn: Boolean = false,
+        val isCaps: Boolean = false,
+        val showPopup: Boolean = true,
+    ) {
+        val isModifier get() = modBit != 0 || isFn || isCaps
+    }
+
+    private fun letter(ch: Char): KeySpec =
+        KeySpec(label = ch.lowercaseChar().toString(), code = KeyEvent.KEYCODE_A + (ch.lowercaseChar() - 'a'))
+
+    val rows: List<List<KeySpec>> = listOf(
+        // Row 1 (16.0u): Esc (1.0), 1..= (12x1.0), Bksp (2.0), Del (1.0)
+        listOf(
+            KeySpec("Esc", KeyEvent.KEYCODE_ESCAPE, fnLabel = "`", fnCode = KeyEvent.KEYCODE_GRAVE, weight = 1.0f, kind = KeyKind.MOD, showPopup = false),
+            KeySpec("1", KeyEvent.KEYCODE_1, "!", fnLabel = "F1", fnCode = KeyEvent.KEYCODE_F1),
+            KeySpec("2", KeyEvent.KEYCODE_2, "@", fnLabel = "F2", fnCode = KeyEvent.KEYCODE_F2),
+            KeySpec("3", KeyEvent.KEYCODE_3, "#", fnLabel = "F3", fnCode = KeyEvent.KEYCODE_F3),
+            KeySpec("4", KeyEvent.KEYCODE_4, "$", fnLabel = "F4", fnCode = KeyEvent.KEYCODE_F4),
+            KeySpec("5", KeyEvent.KEYCODE_5, "%", fnLabel = "F5", fnCode = KeyEvent.KEYCODE_F5),
+            KeySpec("6", KeyEvent.KEYCODE_6, "^", fnLabel = "F6", fnCode = KeyEvent.KEYCODE_F6),
+            KeySpec("7", KeyEvent.KEYCODE_7, "&", fnLabel = "F7", fnCode = KeyEvent.KEYCODE_F7),
+            KeySpec("8", KeyEvent.KEYCODE_8, "*", fnLabel = "F8", fnCode = KeyEvent.KEYCODE_F8),
+            KeySpec("9", KeyEvent.KEYCODE_9, "(", fnLabel = "F9", fnCode = KeyEvent.KEYCODE_F9),
+            KeySpec("0", KeyEvent.KEYCODE_0, ")", fnLabel = "F10", fnCode = KeyEvent.KEYCODE_F10),
+            KeySpec("-", KeyEvent.KEYCODE_MINUS, "_", fnLabel = "F11", fnCode = KeyEvent.KEYCODE_F11),
+            KeySpec("=", KeyEvent.KEYCODE_EQUALS, "+", fnLabel = "F12", fnCode = KeyEvent.KEYCODE_F12),
+            KeySpec("⌫", KeyEvent.KEYCODE_DEL, weight = 2.0f, kind = KeyKind.MOD, repeatable = true, showPopup = false),
+            KeySpec("Del", KeyEvent.KEYCODE_FORWARD_DEL, fnLabel = "~", fnCode = KeyEvent.KEYCODE_GRAVE, fnShift = true, weight = 1.0f, kind = KeyKind.MOD, repeatable = true, showPopup = false),
+        ),
+        // Row 2 (16.0u): Tab (1.5 -> Q starts at +0.5u), Q..P (10), [ ], \ (1.5), PgUp (1.0)
+        listOf(
+            KeySpec("Tab", KeyEvent.KEYCODE_TAB, weight = 1.5f, kind = KeyKind.MOD, showPopup = false),
+            letter('q'),
+            letter('w'),
+            letter('e'),
+            letter('r'),
+            letter('t'),
+            letter('y'),
+            letter('u'),
+            letter('i'),
+            letter('o'),
+            letter('p'),
+            KeySpec("[", KeyEvent.KEYCODE_LEFT_BRACKET, "{"),
+            KeySpec("]", KeyEvent.KEYCODE_RIGHT_BRACKET, "}"),
+            KeySpec("\\", KeyEvent.KEYCODE_BACKSLASH, "|", weight = 1.5f),
+            KeySpec("PgUp", KeyEvent.KEYCODE_PAGE_UP, weight = 1.0f, kind = KeyKind.MOD, repeatable = true, showPopup = false),
+        ),
+        // Row 3 (16.0u): Caps (1.75 -> A starts at +0.25u vs Q), A..L (9), ; ', Enter (2.25), PgDn (1.0)
+        listOf(
+            KeySpec("Caps", 0, weight = 1.75f, kind = KeyKind.MOD, isCaps = true, showPopup = false),
+            letter('a'),
+            letter('s'),
+            letter('d'),
+            letter('f'),
+            letter('g'),
+            letter('h'),
+            letter('j'),
+            letter('k'),
+            letter('l'),
+            KeySpec(";", KeyEvent.KEYCODE_SEMICOLON, ":"),
+            KeySpec("'", KeyEvent.KEYCODE_APOSTROPHE, "\""),
+            KeySpec("⏎", KeyEvent.KEYCODE_ENTER, weight = 2.25f, kind = KeyKind.ACCENT, showPopup = false),
+            KeySpec("PgDn", KeyEvent.KEYCODE_PAGE_DOWN, weight = 1.0f, kind = KeyKind.MOD, repeatable = true, showPopup = false),
+        ),
+        // Row 4 (16.0u): LShift (2.25 -> Z starts at +0.5u vs A), Z..M (7), , . /, RShift (1.75), Up (1.0 @ 14..15u), End (1.0)
+        listOf(
+            KeySpec("⇧", 0, weight = 2.25f, kind = KeyKind.MOD, modBit = KeyEvent.META_SHIFT_ON, showPopup = false),
+            letter('z'),
+            letter('x'),
+            letter('c'),
+            letter('v'),
+            letter('b'),
+            letter('n'),
+            letter('m'),
+            KeySpec(",", KeyEvent.KEYCODE_COMMA, "<"),
+            KeySpec(".", KeyEvent.KEYCODE_PERIOD, ">"),
+            KeySpec("/", KeyEvent.KEYCODE_SLASH, "?"),
+            KeySpec("⇧", 0, weight = 1.75f, kind = KeyKind.MOD, modBit = KeyEvent.META_SHIFT_ON, showPopup = false),
+            KeySpec("↑", KeyEvent.KEYCODE_DPAD_UP, weight = 1.0f, kind = KeyKind.MOD, repeatable = true, showPopup = false),
+            KeySpec("End", KeyEvent.KEYCODE_MOVE_END, weight = 1.0f, kind = KeyKind.MOD, showPopup = false),
+        ),
+        // Row 5 (16.0u): Ctrl (1.25), Sup (1.25), Alt (1.25), Space (6.25), Alt (1.0), Fn (1.0), Home (1.0), Left/Down(@14..15u)/Right
+        listOf(
+            KeySpec("Ctrl", 0, weight = 1.25f, kind = KeyKind.MOD, modBit = KeyEvent.META_CTRL_ON, showPopup = false),
+            KeySpec("Sup", 0, weight = 1.25f, kind = KeyKind.MOD, modBit = KeyEvent.META_META_ON, showPopup = false),
+            KeySpec("Alt", 0, weight = 1.25f, kind = KeyKind.MOD, modBit = KeyEvent.META_ALT_ON, showPopup = false),
+            KeySpec("Space", KeyEvent.KEYCODE_SPACE, weight = 6.25f, kind = KeyKind.ALPHA, repeatable = true, showPopup = false),
+            KeySpec("Alt", 0, weight = 1.0f, kind = KeyKind.MOD, modBit = KeyEvent.META_ALT_ON, showPopup = false),
+            KeySpec("Fn", 0, weight = 1.0f, kind = KeyKind.MOD, isFn = true, showPopup = false),
+            KeySpec("Home", KeyEvent.KEYCODE_MOVE_HOME, weight = 1.0f, kind = KeyKind.MOD, showPopup = false),
+            KeySpec("←", KeyEvent.KEYCODE_DPAD_LEFT, weight = 1.0f, kind = KeyKind.MOD, repeatable = true, showPopup = false),
+            KeySpec("↓", KeyEvent.KEYCODE_DPAD_DOWN, weight = 1.0f, kind = KeyKind.MOD, repeatable = true, showPopup = false),
+            KeySpec("→", KeyEvent.KEYCODE_DPAD_RIGHT, weight = 1.0f, kind = KeyKind.MOD, repeatable = true, showPopup = false),
+        ),
+    )
+
+    /** Compute horizontal `[startU, endU]` span in keyboard units for each key on [rowIndex]. */
+    fun unitSpans(rowIndex: Int): List<Pair<Float, Float>> {
+        var u = 0f
+        return rows[rowIndex].map { spec ->
+            val start = u
+            u += spec.weight
+            start to u
+        }
+    }
+}
+
+/**
+ * Single-canvas hardware keyboard view for Landscape mode featuring:
+ * - Zero dead gaps between keycaps (visual gutters absorb into nearest hit zone + 2.5dp thumb bias),
+ * - Multi-touch N-key modifier rollover (hold modifier with one thumb while tapping/chording with the other),
+ * - Hybrid Tap-to-Stick / Hold-to-Chord modifiers + double-tap Shift / dedicated Caps Lock,
+ * - Key-up commit for printable keys with slide-to-correct and slide-to-cancel + magnified preview popup,
+ * - Smooth auto-repeat that preserves held/armed modifiers across every tick.
+ */
+class LandscapeKeyboard(
+    ctx: Context,
+    private val deskProvider: () -> Desk?,
+    private val hapticsEnabled: () -> Boolean,
+    private val onKeyFlash: (String) -> Unit,
+) : View(ctx) {
+
+    private data class KeyBox(
+        val spec: Ansi65Layout.KeySpec,
+        val row: Int,
+        val left: Float,
+        val right: Float,
+        val top: Float,
+        val bottom: Float,
+    )
+
+    private inner class PointerTouch(
+        val id: Int,
+        var key: KeyBox?,
+        var usedInChord: Boolean = false,
+        var repeatCount: Int = 0,
+        var capturedMeta: Int = 0,
+        var repeatTask: Runnable? = null,
+    )
+
+    private val density = resources.displayMetrics.density
+    private fun dp(v: Float): Float = v * density
+
+    private val keyBoxes = ArrayList<List<KeyBox>>()
+    private val pointers = HashMap<Int, PointerTouch>()
+
+    private var stickyMods = 0 // latched one-shot META_SHIFT_ON / META_CTRL_ON / META_ALT_ON / META_META_ON
+    private var heldMods = 0 // actively pressed down by one or more fingers
+    private var capsLock = false
+    private var fnActive = false
+    private var lastShiftTapMs = 0L
+
+    private val monoRegular = Typeface.MONOSPACE
+    private val monoBold = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+    }
+    private val mainPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        typeface = monoBold
+    }
+    private val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.RIGHT
+        typeface = monoRegular
+    }
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val popupPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val popupTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        typeface = monoBold
+    }
+    private val drawRect = RectF()
+    private val popupRect = RectF()
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        rebuildBoxes(w.toFloat(), h.toFloat())
+    }
+
+    private fun rebuildBoxes(w: Float, h: Float) {
+        keyBoxes.clear()
+        if (w <= 0f || h <= 0f) return
+        val rowCount = Ansi65Layout.rows.size
+        val rowH = h / rowCount
+        for (r in 0 until rowCount) {
+            val specs = Ansi65Layout.rows[r]
+            val totalU = specs.sumOf { it.weight.toDouble() }.toFloat().coerceAtLeast(1f)
+            val top = r * rowH
+            val bottom = top + rowH
+            var u = 0f
+            val rowList = ArrayList<KeyBox>(specs.size)
+            for (spec in specs) {
+                val left = (u / totalU) * w
+                u += spec.weight
+                val right = (u / totalU) * w
+                rowList.add(KeyBox(spec, r, left, right, top, bottom))
+            }
+            keyBoxes.add(rowList)
+        }
+    }
+
+    private fun hitTest(x: Float, y: Float): KeyBox? {
+        if (keyBoxes.isEmpty() || width <= 0 || height <= 0) return null
+        val cx = x.coerceIn(0f, width - 0.1f)
+        // Human thumbs systematically land ~2.5dp below the visual center of keys.
+        val cy = (y - dp(2.5f)).coerceIn(0f, height - 0.1f)
+        val rowIdx = ((cy / height) * keyBoxes.size).toInt().coerceIn(0, keyBoxes.lastIndex)
+        val row = keyBoxes[rowIdx]
+        return row.firstOrNull { cx >= it.left && cx <= it.right } ?: row.lastOrNull()
+    }
+
+    private fun effectiveMeta(): Int {
+        val raw = heldMods or stickyMods
+        return if (capsLock) (raw or KeyEvent.META_SHIFT_ON) else raw
+    }
+
+    private fun isShiftActive(): Boolean = ((heldMods or stickyMods) and KeyEvent.META_SHIFT_ON) != 0 || capsLock
+
+    private fun recomputeHeldMods() {
+        var m = 0
+        for (pt in pointers.values) {
+            val bit = pt.key?.spec?.modBit ?: 0
+            if (bit != 0) m = m or bit
+        }
+        heldMods = m
+    }
+
+    private fun haptic(kind: Int) {
+        if (!hapticsEnabled()) return
+        performHapticFeedback(kind)
+    }
+
+    private fun pressHaptic() {
+        val flag = if (Build.VERSION.SDK_INT >= 27) HapticFeedbackConstants.KEYBOARD_PRESS else HapticFeedbackConstants.KEYBOARD_TAP
+        haptic(flag)
+    }
+
+    private fun displayLabel(spec: Ansi65Layout.KeySpec): String {
+        val showFn = fnActive && spec.fnLabel != null
+        val shiftOn = isShiftActive()
+        return when {
+            showFn -> spec.fnLabel!!
+            spec.isCaps && capsLock -> "⇪"
+            spec.modBit == KeyEvent.META_SHIFT_ON && capsLock -> "⇪"
+            spec.label.length == 1 && spec.label[0] in 'a'..'z' && shiftOn -> spec.label.uppercase()
+            else -> spec.label
+        }
+    }
+
+    private fun dispatchSpec(spec: Ansi65Layout.KeySpec, meta: Int) {
+        val d = deskProvider() ?: return
+        val useFn = fnActive && spec.fnCode != null
+        val code = if (useFn) spec.fnCode!! else spec.code
+        val finalMeta = if (useFn && spec.fnShift) (meta or KeyEvent.META_SHIFT_ON) else meta
+        d.dispatchVirtualKey(code, finalMeta)
+    }
+
+    private fun markActiveModifiersUsed() {
+        for (pt in pointers.values) {
+            if (pt.key?.spec?.isModifier == true) pt.usedInChord = true
+        }
+    }
+
+    private fun startRepeat(pt: PointerTouch, box: KeyBox) {
+        cancelRepeat(pt)
+        pt.repeatCount = 0
+        val runnable = object : Runnable {
+            override fun run() {
+                val cur = pointers[pt.id] ?: return
+                val curBox = cur.key ?: return
+                if (!curBox.spec.repeatable) return
+                cur.repeatCount++
+                if (cur.repeatCount % 2 == 1) haptic(HapticFeedbackConstants.CLOCK_TICK)
+                dispatchSpec(curBox.spec, cur.capturedMeta)
+                val interval = if (curBox.spec.code == KeyEvent.KEYCODE_DEL && cur.repeatCount >= 10) 38L else 58L
+                postDelayed(this, interval)
+            }
+        }
+        pt.repeatTask = runnable
+        postDelayed(runnable, 400L)
+    }
+
+    private fun cancelRepeat(pt: PointerTouch) {
+        pt.repeatTask?.let { removeCallbacks(it) }
+        pt.repeatTask = null
+    }
+
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        val action = e.actionMasked
+        val idx = e.actionIndex
+        when (action) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                val pid = e.getPointerId(idx)
+                val box = hitTest(e.getX(idx), e.getY(idx))
+                val pt = PointerTouch(pid, box)
+                pointers[pid] = pt
+                if (box != null) {
+                    val spec = box.spec
+                    pressHaptic()
+                    if (spec.isModifier) {
+                        recomputeHeldMods()
+                    } else {
+                        markActiveModifiersUsed()
+                        pt.capturedMeta = effectiveMeta()
+                        if (spec.repeatable) {
+                            dispatchSpec(spec, pt.capturedMeta)
+                            startRepeat(pt, box)
+                        }
+                    }
+                }
+                invalidate()
+                return true
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                val margin = dp(28f)
+                for (i in 0 until e.pointerCount) {
+                    val pid = e.getPointerId(i)
+                    val pt = pointers[pid] ?: continue
+                    if (pt.key?.spec?.isModifier == true) continue
+                    val x = e.getX(i)
+                    val y = e.getY(i)
+                    if (x < -margin || x > width + margin || y < -margin || y > height + margin) {
+                        if (pt.key != null) {
+                            cancelRepeat(pt)
+                            pt.key = null
+                            invalidate()
+                        }
+                        continue
+                    }
+                    val next = hitTest(x, y)
+                    if (next != null && next != pt.key && !next.spec.isModifier) {
+                        cancelRepeat(pt)
+                        pt.key = next
+                        haptic(HapticFeedbackConstants.CLOCK_TICK)
+                        if (next.spec.repeatable) {
+                            dispatchSpec(next.spec, pt.capturedMeta)
+                            startRepeat(pt, next)
+                        }
+                        invalidate()
+                    }
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                val pid = e.getPointerId(idx)
+                val pt = pointers.remove(pid)
+                if (pt != null) {
+                    cancelRepeat(pt)
+                    val box = pt.key
+                    recomputeHeldMods()
+                    if (box != null) {
+                        val spec = box.spec
+                        when {
+                            spec.isCaps -> {
+                                capsLock = !capsLock
+                                stickyMods = stickyMods and KeyEvent.META_SHIFT_ON.inv()
+                                onKeyFlash(if (capsLock) "Caps Lock ON" else "Caps Lock OFF")
+                            }
+                            spec.isFn -> {
+                                fnActive = !fnActive
+                                onKeyFlash(if (fnActive) "Fn layer" else "Standard keys")
+                            }
+                            spec.modBit != 0 -> {
+                                if (!pt.usedInChord) {
+                                    val now = SystemClock.uptimeMillis()
+                                    if (spec.modBit == KeyEvent.META_SHIFT_ON) {
+                                        when {
+                                            capsLock -> capsLock = false
+                                            (stickyMods and KeyEvent.META_SHIFT_ON) != 0 && now - lastShiftTapMs < 320L -> {
+                                                stickyMods = stickyMods and KeyEvent.META_SHIFT_ON.inv()
+                                                capsLock = true
+                                                onKeyFlash("Caps Lock ON")
+                                            }
+                                            else -> stickyMods = stickyMods xor KeyEvent.META_SHIFT_ON
+                                        }
+                                        lastShiftTapMs = now
+                                    } else {
+                                        stickyMods = stickyMods xor spec.modBit
+                                    }
+                                }
+                            }
+                            else -> {
+                                if (!spec.repeatable) dispatchSpec(spec, pt.capturedMeta)
+                                if (stickyMods != 0) stickyMods = 0
+                            }
+                        }
+                    }
+                }
+                invalidate()
+                return true
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                for (pt in pointers.values) cancelRepeat(pt)
+                pointers.clear()
+                heldMods = 0
+                invalidate()
+                return true
+            }
+        }
+        return super.onTouchEvent(e)
+    }
+
+    override fun onDetachedFromWindow() {
+        for (pt in pointers.values) cancelRepeat(pt)
+        pointers.clear()
+        heldMods = 0
+        super.onDetachedFromWindow()
+    }
+
+    override fun onDraw(c: Canvas) {
+        if (keyBoxes.isEmpty()) return
+        val gutter = dp(1.5f)
+        val heldSet = pointers.values.mapNotNull { it.key }.toHashSet()
+
+        for (row in keyBoxes) {
+            for (box in row) {
+                val spec = box.spec
+                val pressed = box in heldSet
+                val isSticky = spec.modBit != 0 && (stickyMods and spec.modBit) != 0
+                val isModHeld = (spec.modBit != 0 && (heldMods and spec.modBit) != 0) ||
+                    (spec.isCaps && capsLock) ||
+                    (spec.isFn && fnActive)
+
+                val fillColor = when {
+                    pressed || isModHeld -> C.accent.toArgb()
+                    spec.kind == Ansi65Layout.KeyKind.ACCENT -> C.accent.toArgb()
+                    isSticky -> C.surface.toArgb()
+                    spec.kind == Ansi65Layout.KeyKind.MOD -> C.code.toArgb()
+                    else -> C.surface.toArgb()
+                }
+                val accentText = pressed || isModHeld || spec.kind == Ansi65Layout.KeyKind.ACCENT
+
+                drawRect.set(box.left + gutter, box.top + gutter, box.right - gutter, box.bottom - gutter)
+                bgPaint.color = fillColor
+                c.drawRect(drawRect, bgPaint)
+
+                strokePaint.color = if (isSticky || accentText) C.accent.toArgb() else C.stroke.toArgb()
+                strokePaint.strokeWidth = if (isSticky) dp(2f) else dp(1f)
+                c.drawRect(drawRect, strokePaint)
+
+                if (isSticky) {
+                    dotPaint.color = C.accent.toArgb()
+                    c.drawRect(drawRect.right - dp(7f), drawRect.top + dp(3f), drawRect.right - dp(3f), drawRect.top + dp(7f), dotPaint)
+                }
+
+                val label = displayLabel(spec)
+                val showFn = fnActive && spec.fnLabel != null
+                mainPaint.color = if (accentText) C.onAccent.toArgb() else C.text.toArgb()
+                mainPaint.textSize = when {
+                    label.length >= 4 -> dp(9.5f)
+                    label.length >= 2 -> dp(11f)
+                    else -> dp(14f)
+                }
+                val fm = mainPaint.fontMetrics
+                val centerY = drawRect.centerY() - (fm.ascent + fm.descent) / 2f +
+                    if (spec.shiftLabel.isNotEmpty() && !showFn) dp(2.5f) else 0f
+                c.drawText(label, drawRect.centerX(), centerY, mainPaint)
+
+                if (spec.shiftLabel.isNotEmpty() && !showFn) {
+                    subPaint.color = if (accentText) C.onAccent.toArgb() else C.dim.toArgb()
+                    subPaint.textSize = dp(9.5f)
+                    c.drawText(spec.shiftLabel, drawRect.right - dp(4.5f), drawRect.top + dp(11.5f), subPaint)
+                }
+            }
+        }
+
+        // Magnified key preview popups for pressed printable keys
+        for (pt in pointers.values) {
+            val box = pt.key ?: continue
+            if (!box.spec.showPopup) continue
+            val label = displayLabel(box.spec)
+            val keyW = box.right - box.left
+            val keyH = box.bottom - box.top
+            val pw = (keyW * 1.38f).coerceAtLeast(dp(36f))
+            val ph = (keyH * 1.25f).coerceAtLeast(dp(40f))
+            val cx = box.left + keyW / 2f
+            val pl = (cx - pw / 2f).coerceIn(dp(2f), width - pw - dp(2f))
+            val pBottom = box.top - dp(4f)
+            val pTop = pBottom - ph
+            popupRect.set(pl, pTop, pl + pw, pBottom)
+
+            popupPaint.color = C.bg.toArgb()
+            c.drawRect(popupRect, popupPaint)
+            strokePaint.color = C.accent.toArgb()
+            strokePaint.strokeWidth = dp(2f)
+            c.drawRect(popupRect, strokePaint)
+
+            popupTextPaint.color = C.text.toArgb()
+            popupTextPaint.textSize = dp(20f)
+            val pfm = popupTextPaint.fontMetrics
+            val py = popupRect.centerY() - (pfm.ascent + pfm.descent) / 2f
+            c.drawText(label, popupRect.centerX(), py, popupTextPaint)
+        }
+    }
+}

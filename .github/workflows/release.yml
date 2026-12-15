@@ -1,0 +1,136 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Semver without v prefix, e.g. 0.1.0"
+        required: true
+        type: string
+      prerelease:
+        description: "Mark release as a prerelease"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      HAS_KEYSTORE: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Determine version
+        id: ver
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            RAW="$INPUT_VERSION"
+          else
+            RAW="$GITHUB_REF_NAME"
+          fi
+          VERSION="${RAW#v}"
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid version '$RAW': expected semver X.Y.Z (optional prerelease suffix)."
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Verify release keystore secret
+        if: env.HAS_KEYSTORE != 'true'
+        run: |
+          echo "::error::RELEASE_KEYSTORE_BASE64 secret is missing; a release must be signed with the release key."
+          exit 1
+
+      - name: Run unit tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
+
+      - name: Release keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          echo "ORG_GRADLE_PROJECT_omadeskReleaseStoreFile=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+
+      - name: Build signed release APK
+        env:
+          ORG_GRADLE_PROJECT_omadeskReleaseStorePassword: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          ORG_GRADLE_PROJECT_omadeskReleaseKeyAlias: ${{ secrets.RELEASE_KEY_ALIAS }}
+          ORG_GRADLE_PROJECT_omadeskReleaseKeyPassword: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: ./gradlew :app:assembleRelease --no-daemon -PappVersionName=${{ steps.ver.outputs.version }}
+
+      - name: Package APK, checksum, and release notes
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          APK="omadesk-${VERSION}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$APK"
+          sha256sum "$APK" > "$APK.sha256"
+
+          extract_section() {
+            awk -v v="$1" '
+              $0 ~ "^## \\[" v "\\]([^0-9A-Za-z.-]|$)" { on = 1; next }
+              on && /^## \[/ { exit }
+              on && /^\[[^]]+\]: / { next }
+              on { print }
+            ' CHANGELOG.md
+          }
+
+          extract_section "$VERSION" > section.md
+          if [ ! -s section.md ] || [ -z "$(tr -d '[:space:]' < section.md)" ]; then
+            echo "::warning::CHANGELOG.md has no '## [${VERSION}]' section; falling back to Unreleased or git log."
+            extract_section "Unreleased" > section.md
+          fi
+          if [ ! -s section.md ] || [ -z "$(tr -d '[:space:]' < section.md)" ]; then
+            PREV=$(git describe --tags --abbrev=0 --match 'v*' HEAD^ 2>/dev/null || true)
+            {
+              echo "### Changes"
+              echo
+              if [ -n "$PREV" ]; then
+                git log --pretty=format:'- %s (%h)' "${PREV}..HEAD"
+              else
+                git log -n 20 --pretty=format:'- %s (%h)'
+              fi
+              echo
+            } > section.md
+          fi
+
+          {
+            cat section.md
+            echo
+            echo "### Install"
+            echo
+            echo "Download **${APK}** on the phone and open it to install (allow installs from your browser or file manager when asked),"
+            echo "then open **Omadesk** and follow the setup guide. No computer is needed."
+            echo
+            echo "Needs a Xiaomi phone on HyperOS 3 or 4 (Android 16 or 17) with video output over USB-C, and Wi-Fi for setup."
+            echo "SHA-256: \`$(cut -d' ' -f1 "$APK.sha256")\`"
+          } > release-notes.md
+          cat release-notes.md
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.version }}
+          name: Omadesk ${{ steps.ver.outputs.version }}
+          body_path: release-notes.md
+          prerelease: ${{ inputs.prerelease || false }}
+          files: |
+            omadesk-*.apk
+            omadesk-*.apk.sha256

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Debug: send one request to the helper, e.g.  scripts/od tasks 38
+APK=$(adb shell pm path dev.omadesk | head -1 | cut -d: -f2 | tr -d '\r')
+adb shell "CLASSPATH=$APK app_process /system/bin dev.omadesk.shell.ShellServer --call $*"

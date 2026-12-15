@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Left active master pane (hollow outline for crisp contrast) -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2.8"
+        android:pathData="M29.4,29.4 L53,29.4 L53,70.5 L29.4,70.5 Z" />
+    <!-- Top-right and bottom-right secondary panes -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M56.5,28 L79.5,28 L79.5,48.5 L56.5,48.5 Z M56.5,51.5 L79.5,51.5 L79.5,72 L56.5,72 Z" />
+    <!-- Bottom bar strip with workspace pip accent -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M28,75 L79.5,75 L79.5,79.5 L28,79.5 Z" />
+</vector>
