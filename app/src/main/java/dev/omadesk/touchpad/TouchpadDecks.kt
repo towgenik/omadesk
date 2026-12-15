@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.media.AudioManager
 import android.os.SystemClock
 import android.view.Gravity
@@ -64,6 +65,31 @@ internal class TouchpadDecks(
     private var volumeSeek: SeekBar? = null
     private var volumeLabel: TextView? = null
 
+    private fun TextView.applyKeyStyle(accent: Boolean, modStyle: Boolean) {
+        val idleBg = when {
+            accent -> C.accent.toArgb()
+            modStyle -> C.code.toArgb()
+            else -> C.surface.toArgb()
+        }
+        val idleStroke = if (accent) C.accent.toArgb() else C.stroke.toArgb()
+        val idleText = if (accent) C.onAccent.toArgb() else C.text.toArgb()
+        val pressedBg = if (accent) C.surface.toArgb() else C.accent.toArgb()
+        val pressedStroke = C.accent.toArgb()
+        val pressedStrokeDp = if (accent) 2 else 1
+        val pressedText = if (accent) C.accent.toArgb() else C.onAccent.toArgb()
+
+        background = StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), ctx.pillBg(pressedBg, radiusDp = 0, strokeColor = pressedStroke, strokeDp = pressedStrokeDp))
+            addState(intArrayOf(), ctx.pillBg(idleBg, radiusDp = 0, strokeColor = idleStroke, strokeDp = 1))
+        }
+        setTextColor(
+            ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_pressed), intArrayOf()),
+                intArrayOf(pressedText, idleText),
+            ),
+        )
+    }
+
     fun makeActionKey(
         label: String,
         weight: Float = 1f,
@@ -76,17 +102,7 @@ internal class TouchpadDecks(
         gravity = Gravity.CENTER
         textSize = if (isLandscape) 12f else 13f
         typeface = monoBold
-        val bg = when {
-            accent -> C.accent.toArgb()
-            modStyle -> C.code.toArgb()
-            else -> C.surface.toArgb()
-        }
-        setTextColor(if (accent) C.onAccent.toArgb() else C.text.toArgb())
-        background = ctx.pillBg(
-            bg,
-            radiusDp = 0,
-            strokeColor = if (accent) C.accent.toArgb() else C.stroke.toArgb(),
-        )
+        applyKeyStyle(accent = accent, modStyle = modStyle)
         if (repeatable) {
             var repeating = false
             val repeatTask = object : Runnable {
@@ -100,14 +116,14 @@ internal class TouchpadDecks(
             setOnTouchListener { v, e ->
                 when (e.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
-                        v.alpha = 0.65f
+                        v.isPressed = true
                         haptic(HapticKind.CLICK)
                         onClick()
                         repeating = true
                         postDelayed(repeatTask, 380L)
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        v.alpha = 1f
+                        v.isPressed = false
                         repeating = false
                         removeCallbacks(repeatTask)
                     }
@@ -146,12 +162,7 @@ internal class TouchpadDecks(
     fun refreshModifierChips() {
         for ((bit, v) in modifierChips) {
             val on = (activeModifiers and bit) != 0
-            v.setTextColor(if (on) C.onAccent.toArgb() else C.text.toArgb())
-            v.background = ctx.pillBg(
-                if (on) C.accent.toArgb() else C.code.toArgb(),
-                radiusDp = 0,
-                strokeColor = if (on) C.accent.toArgb() else C.stroke.toArgb(),
-            )
+            v.applyKeyStyle(accent = on, modStyle = !on)
         }
     }
 
@@ -281,11 +292,10 @@ internal class TouchpadDecks(
         volTop.addView(lbl, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         val muteBtn = TextView(context).apply {
             text = "Mute"
-            setTextColor(C.text.toArgb())
             textSize = 12f
             typeface = monoRegular
             setPadding(ctx.dp(10), ctx.dp(4), ctx.dp(10), ctx.dp(4))
-            background = ctx.pillBg(C.surface.toArgb(), radiusDp = 0)
+            applyKeyStyle(accent = false, modStyle = false)
             setOnClickListener {
                 haptic(HapticKind.CLICK)
                 ctx.getSystemService(AudioManager::class.java)?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_TOGGLE_MUTE, 0)

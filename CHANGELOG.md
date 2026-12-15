@@ -12,6 +12,7 @@ Each `vX.Y.Z` tag publishes a GitHub Release whose notes are taken from the matc
 - Changed the default touchpad OLED power mode on open from **Dim** (`1`) to **Normal** (`0`).
 - Landscape keyboard now swaps dual-legend symbol keycaps and preview popups (e.g. `1` → `!`) when Shift is active.
 - Landscape keyboard `Enter` key now inverts (`surface` fill, `2dp` accent border, accent glyph) while pressed so visual feedback is unmistakable without haptics.
+- Touchpad `Keys`, `Media`, and `123` (Numpad) deck buttons now use consistent stateful pressed feedback (accent fill on regular/mod keys, inverted surface/accent border on accent buttons like `⏎` and `Play / Pause`).
 
 ## [0.1.0] - 2026-12-15
 
