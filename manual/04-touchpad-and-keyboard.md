@@ -21,14 +21,16 @@ When a monitor connects and no hardware mouse is attached, Omadesk automatically
 - **Bezel edge swipes:** swipe inward from the left edge for **Back**, or from the right edge for **Quick Settings**.
 - **Haptic feedback:** subtle tactile pulses for clicks, snaps, and gesture detents.
 
-## Portrait & Landscape Split Keyboard
+## Portrait, Landscape Keyboard & Virtual Gamepad
 
-- **Portrait decks:** switch the top bar mode pills between **Pad**, **Keys** (modifier & function deck), **Media** (transport + live volume slider), and **123** (numpad).
+- **Portrait decks:** switch the top bar mode pills between **Pad**, **Keys** (modifier & function deck), **Media** (transport + live volume slider), **123** (numpad), and **Game** (auto-rotates into full-screen landscape gamepad).
 - **Landscape split mode (`KB`):** rotates to a **16.0u ANSI 65% mechanical staggered keyboard** on the left alongside a **right-hand trackpad** with large thumb mouse buttons, or collapse into full-width **Pad** mode:
   - True staggered rows with an inverted-T arrow cluster (`PgUp`, `PgDn`, `Home`, `End`, `Del`).
   - **N-key modifier rollover:** hold `Ctrl`, `Sup` (Super), `Alt`, or `Shift` with one thumb while chording with the other, or tap-to-stick (one-shot latch).
   - Double-tap `Shift` or tap `Caps` for Caps Lock; hold/tap `Fn` for `F1–F12`, `` ` ``, and `~`.
   - Slide-to-correct / slide-to-cancel on key-up with magnified keycap popups.
+- **Full-screen Virtual Gamepad (`Game`):** hides the top bar, trackpad, and mouse buttons to present a zero-chrome dual-stick Xbox-style controller (`L2/L1/R1/R2`, `A/B/X/Y`, `L3/R3`, 8-way D-pad, `View/Home/Menu`, and a small top-center `✕` exit pill) backed by an on-demand `uinput` device (`"Omadesk Gamepad"`):
+  - **Zero conflict with physical controllers:** `"Omadesk Gamepad"` only exists while `Game` mode is active on screen and unregisters immediately on exit or background. If a physical USB or Bluetooth gamepad is already connected (or plugged in mid-session), the virtual controller pauses automatically so your hardware controller keeps Player 1—with an optional **Use as Player 2** button if you want both active.
 
 ## Live Tuning & OLED Power Modes
 

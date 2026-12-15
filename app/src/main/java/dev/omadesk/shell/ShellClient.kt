@@ -169,6 +169,23 @@ object ShellClient {
         }
     }
 
+    /** One-way event for the on-demand virtual USB gamepad. */
+    fun gamepad(kind: Int, a: Int, b: Int, c: Int = 0) {
+        val r = remote ?: return
+        val data = Parcel.obtain()
+        try {
+            data.writeInt(kind); data.writeInt(a); data.writeInt(b); data.writeInt(c)
+            r.transact(ShellServer.TRANSACT_GAMEPAD, data, null, IBinder.FLAG_ONEWAY)
+        } catch (_: Exception) {
+        } finally {
+            data.recycle()
+        }
+    }
+
+    fun startGamepad(cb: ((String?) -> Unit)? = null) = request("gamepad_start", cb = cb)
+
+    fun stopGamepad() = request("gamepad_stop")
+
     private val pending = HashMap<String, String>()
 
     /** Like [request], but while one is queued under [key] a newer one replaces it. For per-frame updates. */

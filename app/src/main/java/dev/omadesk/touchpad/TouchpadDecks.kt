@@ -32,6 +32,7 @@ internal enum class DeckMode(val label: String) {
     KEYS("Keys"),
     MEDIA("Media"),
     NUMPAD("123"),
+    GAME("Game"),
 }
 
 enum class HapticKind { CLICK, TICK, SNAP }

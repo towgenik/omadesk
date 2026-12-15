@@ -76,6 +76,7 @@ object ShellServer {
     const val TRANSACT_SNAPSHOT = 3
     const val TRANSACT_POINTER = 4
     const val TRANSACT_DISPLAY = 5
+    const val TRANSACT_GAMEPAD = 6
     private var appUid = -1
     @Volatile private var appLinked = false
     private val linkLock = Object()
@@ -109,6 +110,10 @@ object ShellServer {
                 }
                 TRANSACT_POINTER -> {
                     Pointer.event(data.readInt(), data.readInt(), data.readInt())
+                    return true
+                }
+                TRANSACT_GAMEPAD -> {
+                    Gamepad.event(data.readInt(), data.readInt(), data.readInt(), data.readInt())
                     return true
                 }
                 TRANSACT_DISPLAY -> {
@@ -210,6 +215,8 @@ object ShellServer {
         "pointer_start" -> Pointer.start(a[1].toInt())
         "pointer_stop" -> { Pointer.stop(); "" }
         "pointer" -> { Pointer.event(a[1].toInt(), a[2].toInt(), a[3].toInt()); "" }
+        "gamepad_start" -> Gamepad.start()
+        "gamepad_stop" -> { Gamepad.stop(); "" }
         "text" -> typeText(a[1].toInt(), a.drop(2).joinToString("\t"))
         "key" -> { key(a[1].toInt(), a[2].toInt(), a.getOrNull(3)?.toIntOrNull() ?: 0); "" }
         "clip" -> clip(a.getOrNull(1) ?: "get")
@@ -861,6 +868,83 @@ object ShellServer {
                 else -> return
             }
             write("""{"id":1,"command":"inject","events":[$ev]}""")
+        }
+    }
+
+    /**
+     * On-demand virtual USB gamepad registered through `uinput` only while the phone is in Game mode
+     * (and automatically torn down if a physical controller connects or Game mode closes).
+     */
+    object Gamepad {
+        const val KEY = 0
+        const val STICK = 1
+        const val HAT = 2
+        const val TRIGGER = 3
+        private var proc: Process? = null
+        private var out: java.io.Writer? = null
+
+        @Synchronized
+        fun start(): String {
+            if (proc?.isAlive == true) return "ok"
+            val p = ProcessBuilder("uinput", "-").redirectErrorStream(true).start()
+            proc = p
+            out = p.outputStream.writer()
+            thread(isDaemon = true) { try { p.inputStream.copyTo(java.io.OutputStream.nullOutputStream()) } catch (_: Throwable) {} }
+            // EV_KEY + EV_ABS; Xbox/HID buttons + dual analog sticks + L2/R2 triggers + D-pad hat.
+            write(
+                """{"id":2,"command":"register","name":"Omadesk Gamepad","vid":6353,"pid":20200,"bus":"usb",""" +
+                    """"configuration":[{"type":100,"data":[1,3]},{"type":101,"data":[304,305,307,308,310,311,312,313,314,315,316,317,318]},{"type":103,"data":[0,1,2,5,9,10,16,17]}],""" +
+                    """"abs_info":[""" +
+                    """{"code":0,"info":{"value":0,"minimum":-32768,"maximum":32767,"fuzz":16,"flat":128,"resolution":0}},""" +
+                    """{"code":1,"info":{"value":0,"minimum":-32768,"maximum":32767,"fuzz":16,"flat":128,"resolution":0}},""" +
+                    """{"code":2,"info":{"value":0,"minimum":-32768,"maximum":32767,"fuzz":16,"flat":128,"resolution":0}},""" +
+                    """{"code":5,"info":{"value":0,"minimum":-32768,"maximum":32767,"fuzz":16,"flat":128,"resolution":0}},""" +
+                    """{"code":9,"info":{"value":0,"minimum":0,"maximum":255,"fuzz":0,"flat":0,"resolution":0}},""" +
+                    """{"code":10,"info":{"value":0,"minimum":0,"maximum":255,"fuzz":0,"flat":0,"resolution":0}},""" +
+                    """{"code":16,"info":{"value":0,"minimum":-1,"maximum":1,"fuzz":0,"flat":0,"resolution":0}},""" +
+                    """{"code":17,"info":{"value":0,"minimum":-1,"maximum":1,"fuzz":0,"flat":0,"resolution":0}}]}""",
+            )
+            Thread.sleep(600)
+            return if (proc?.isAlive == true) "ok" else "err"
+        }
+
+        @Synchronized
+        fun stop() {
+            try { out?.close() } catch (_: Throwable) {}
+            try { proc?.destroy() } catch (_: Throwable) {}
+            proc = null
+            out = null
+        }
+
+        @Synchronized
+        private fun write(line: String) {
+            val o = out ?: return
+            try {
+                o.write(line)
+                o.write("\n")
+                o.flush()
+            } catch (_: Throwable) {
+                stop()
+            }
+        }
+
+        fun event(kind: Int, a: Int, b: Int, c: Int) {
+            val ev = when (kind) {
+                KEY -> "1,$a,$b,0,0,0"
+                STICK -> {
+                    val ax = if (a == 0) 0 else 2
+                    val ay = if (a == 0) 1 else 5
+                    "3,$ax,$b,3,$ay,$c,0,0,0"
+                }
+                HAT -> "3,16,$a,3,17,$b,0,0,0"
+                TRIGGER -> {
+                    val axis = if (a == 0) 10 else 9
+                    val key = if (a == 0) 312 else 313
+                    "3,$axis,$b,1,$key,${if (b > 0) 1 else 0},0,0,0"
+                }
+                else -> return
+            }
+            write("""{"id":2,"command":"inject","events":[$ev]}""")
         }
     }
 

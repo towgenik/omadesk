@@ -10,6 +10,7 @@ import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
+import android.hardware.input.InputManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -40,6 +41,8 @@ import dev.omadesk.touchpad.BTN_LEFT
 import dev.omadesk.touchpad.BTN_MIDDLE
 import dev.omadesk.touchpad.BTN_RIGHT
 import dev.omadesk.touchpad.DeckMode
+import dev.omadesk.touchpad.GamepadLayout
+import dev.omadesk.touchpad.GamepadView
 import dev.omadesk.touchpad.HapticKind
 import dev.omadesk.touchpad.LandscapeKeyboard
 import dev.omadesk.touchpad.PadHost
@@ -94,10 +97,24 @@ class TouchpadActivity : Activity(), PadHost {
     private var mediaDeck: LinearLayout? = null
     private var numpadDeck: LinearLayout? = null
     private var landscapeKeyboard: LandscapeKeyboard? = null
+    private lateinit var gamepadView: GamepadView
     private var preBlackoutDeck: DeckMode? = null
     private lateinit var tuningOverlay: TouchpadTuningOverlay
     private lateinit var decks: TouchpadDecks
     private lateinit var typer: EditText
+    private var inputManager: InputManager? = null
+    private var gamepadStarted = false
+    private var allowPlayer2 = false
+    private var autoRotatedForGame = false
+
+    private val inputDeviceListener = object : InputManager.InputDeviceListener {
+        override fun onInputDeviceAdded(deviceId: Int) = syncGamepadSession()
+        override fun onInputDeviceRemoved(deviceId: Int) {
+            if (findHardwareGamepadName() == null) allowPlayer2 = false
+            syncGamepadSession()
+        }
+        override fun onInputDeviceChanged(deviceId: Int) = syncGamepadSession()
+    }
 
     private var statusView: TextView? = null
     private var hudView: TextView? = null
@@ -125,7 +142,7 @@ class TouchpadActivity : Activity(), PadHost {
         hudView?.animate()?.alpha(0f)?.setDuration(240)?.start()
     }
     private val idleBlackoutRunnable = Runnable {
-        if (resumed && oledStage != 2 && Prefs.touchpadIdleBlackout > 0 && !tuningOverlay.isVisible) {
+        if (resumed && oledStage != 2 && deckMode != DeckMode.GAME && Prefs.touchpadIdleBlackout > 0 && !tuningOverlay.isVisible) {
             setOledStage(2)
         }
     }
@@ -155,17 +172,38 @@ class TouchpadActivity : Activity(), PadHost {
         super.onSaveInstanceState(outState)
         outState.putInt("oledStage", oledStage)
         outState.putInt("lastLitStage", lastLitStage)
+        outState.putString("deckMode", deckMode.name)
+        outState.putBoolean("autoRotatedForGame", autoRotatedForGame)
+        outState.putBoolean("allowPlayer2", allowPlayer2)
     }
 
     override fun onPause() {
         resumed = false
         ui.removeCallbacks(idleBlackoutRunnable)
         padView.cancelTransientState()
+        gamepadView.releaseAllInputs()
+        stopGamepadIfRunning()
+        try { inputManager?.unregisterInputDeviceListener(inputDeviceListener) } catch (_: Exception) {}
         super.onPause()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (tuningOverlay.isVisible) {
+            tuningOverlay.toggle(false)
+            return
+        }
+        if (deckMode == DeckMode.GAME) {
+            exitGameMode()
+            return
+        }
+        super.onBackPressed()
     }
 
     override fun onDestroy() {
         ui.removeCallbacksAndMessages(null)
+        stopGamepadIfRunning()
+        try { inputManager?.unregisterInputDeviceListener(inputDeviceListener) } catch (_: Exception) {}
         if (instance === this) instance = null
         super.onDestroy()
     }
@@ -561,6 +599,17 @@ class TouchpadActivity : Activity(), PadHost {
         outerFrame.addView(typer, FrameLayout.LayoutParams(1, 1))
         outerFrame.addView(rootLayout, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
+        gamepadView = GamepadView(
+            ctx = this,
+            hapticsEnabled = { Prefs.touchpadHaptics },
+            onExit = ::exitGameMode,
+            onAllowPlayer2 = {
+                allowPlayer2 = true
+                syncGamepadSession()
+            },
+        ).apply { visibility = View.GONE }
+        outerFrame.addView(gamepadView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+
         // Live Tuning Overlay
         tuningOverlay = TouchpadTuningOverlay(
             ctx = this,
@@ -591,8 +640,13 @@ class TouchpadActivity : Activity(), PadHost {
             insets
         }
 
+        inputManager = getSystemService(InputManager::class.java)
+        autoRotatedForGame = savedInstanceState?.getBoolean("autoRotatedForGame", false) ?: false
+        allowPlayer2 = savedInstanceState?.getBoolean("allowPlayer2", false) ?: false
+        val savedDeck = savedInstanceState?.getString("deckMode")?.let { runCatching { DeckMode.valueOf(it) }.getOrNull() }
+
         rebuildWorkspaces()
-        switchDeck(if (isLandscape) DeckMode.KB else DeckMode.PAD)
+        switchDeck(savedDeck ?: if (isLandscape) DeckMode.KB else DeckMode.PAD)
         val initialOled = savedInstanceState?.getInt("oledStage") ?: Prefs.touchpadDefaultOled
         lastLitStage = savedInstanceState?.getInt("lastLitStage") ?: if (initialOled != 2) initialOled else 0
         setOledStage(initialOled)
@@ -636,10 +690,68 @@ class TouchpadActivity : Activity(), PadHost {
         }
     }
 
+    private fun findHardwareGamepadName(): String? {
+        val im = inputManager ?: return null
+        for (id in im.inputDeviceIds) {
+            val dev = im.getInputDevice(id) ?: continue
+            if (GamepadLayout.isHardwareGamepad(dev.isVirtual, dev.name, dev.sources)) return dev.name
+        }
+        return null
+    }
+
+    private fun stopGamepadIfRunning() {
+        if (!gamepadStarted) return
+        gamepadStarted = false
+        ShellClient.stopGamepad()
+    }
+
+    private fun syncGamepadSession() {
+        val active = resumed && deckMode == DeckMode.GAME && isLandscape && oledStage != 2
+        if (!active) {
+            gamepadView.releaseAllInputs()
+            gamepadView.setHardwareControllerBlocked(null)
+            stopGamepadIfRunning()
+            return
+        }
+        val hw = if (allowPlayer2) null else findHardwareGamepadName()
+        if (hw != null) {
+            gamepadView.setHardwareControllerBlocked(hw)
+            stopGamepadIfRunning()
+        } else {
+            gamepadView.setHardwareControllerBlocked(null)
+            if (!gamepadStarted && ShellClient.connected) {
+                gamepadStarted = true
+                ShellClient.startGamepad { r -> if (r == null) gamepadStarted = false }
+            }
+        }
+    }
+
+    private fun exitGameMode() {
+        val wasAutoRotated = autoRotatedForGame
+        autoRotatedForGame = false
+        allowPlayer2 = false
+        switchDeck(if (isLandscape && !wasAutoRotated) DeckMode.KB else DeckMode.PAD)
+        if (wasAutoRotated) {
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
     private fun switchDeck(mode: DeckMode) {
+        if (mode == DeckMode.GAME && !isLandscape) {
+            deckMode = DeckMode.GAME
+            autoRotatedForGame = true
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            return
+        }
         deckMode = mode
+        if (mode == DeckMode.GAME && oledStage == 2) {
+            setOledStage(lastLitStage)
+        }
+        val gameFull = mode == DeckMode.GAME && isLandscape && oledStage != 2
+        rootLayout.visibility = if (gameFull) View.GONE else View.VISIBLE
+        gamepadView.visibility = if (gameFull) View.VISIBLE else View.GONE
         if (isLandscape) {
-            leftDeck?.visibility = if (mode == DeckMode.PAD) View.GONE else View.VISIBLE
+            leftDeck?.visibility = if (mode == DeckMode.PAD || mode == DeckMode.GAME) View.GONE else View.VISIBLE
             landscapeKeyboard?.visibility = if (mode == DeckMode.KB) View.VISIBLE else View.GONE
             (padContainer.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
                 val margin = if (mode == DeckMode.PAD) 0 else dp(8)
@@ -664,6 +776,7 @@ class TouchpadActivity : Activity(), PadHost {
                 strokeColor = if (on) C.accent.toArgb() else C.stroke.toArgb(),
             )
         }
+        syncGamepadSession()
     }
 
     private fun currentSystemLinearBrightness(): Float? {
@@ -739,6 +852,7 @@ class TouchpadActivity : Activity(), PadHost {
             return
         }
         resumed = true
+        try { inputManager?.registerInputDeviceListener(inputDeviceListener, ui) } catch (_: Exception) {}
         applyKeepAwake()
         rebuildWorkspaces()
         tuningOverlay.sync()
@@ -763,5 +877,6 @@ class TouchpadActivity : Activity(), PadHost {
                 }
             }
         }
+        syncGamepadSession()
     }
 }

@@ -7,6 +7,9 @@ Each `vX.Y.Z` tag publishes a GitHub Release whose notes are taken from the matc
 
 ## [Unreleased]
 
+### Added
+- **Full-screen virtual USB gamepad (`Game` deck):** on-demand `uinput` Xbox-style controller (`"Omadesk Gamepad"`, `ShellServer.Gamepad` + `GamepadView` + `GamepadLayout`) that hides all top/bottom bars and trackpad chrome, auto-rotates to landscape, and automatically pauses/unregisters whenever a physical USB or Bluetooth controller is connected so it never steals Player 1 (with an optional **Use as Player 2** override).
+
 ### Changed
 - Removed Discord from the shipped default window rules (`Rules.shipped`) so first-time installs only auto-float system settings, package installers, and permission prompts.
 - Changed the default touchpad OLED power mode on open from **Dim** (`1`) to **Normal** (`0`).
