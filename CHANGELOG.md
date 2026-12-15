@@ -7,6 +7,10 @@ Each `vX.Y.Z` tag publishes a GitHub Release whose notes are taken from the matc
 
 ## [Unreleased]
 
+### Changed
+- Removed Discord from the shipped default window rules (`Rules.shipped`) so first-time installs only auto-float system settings, package installers, and permission prompts.
+- Changed the default touchpad OLED power mode on open from **Dim** (`1`) to **Normal** (`0`).
+
 ## [0.1.0] - 2026-12-15
 
 Initial Omadesk release, evolved from [HyperDesk](https://github.com/3ig/hyperdesk) with [Omarchy](https://github.com/basecamp/omarchy) desktop ergonomics and [Shizuku-Next](https://github.com/rushiranpise/Shizuku-Next) provisioning.

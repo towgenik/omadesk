@@ -26,14 +26,13 @@ data class AppRule(
  * User rules beat the shipped defaults; within each list the first rule with an opinion wins.
  */
 object Rules {
-    /** The shipped rules: dialogs float, and wide-layout-broken apps keep a phone-sized max width. */
+    /** The shipped rules: system settings, installers, and permission prompts float automatically. */
     val shipped = listOf(
         AppRule("com.android.settings", float = FloatMode.Always),
         AppRule("com.android.packageinstaller", float = FloatMode.Always),
         AppRule("com.google.android.packageinstaller", float = FloatMode.Always),
         AppRule("com.miui.packageinstaller", float = FloatMode.Always),
         AppRule("com.android.permissioncontroller", float = FloatMode.Always),
-        AppRule("com.discord", maxWidth = 540),
     )
 
     /**

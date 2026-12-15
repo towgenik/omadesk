@@ -346,7 +346,7 @@ internal class TouchpadTuningOverlay(
                 Prefs.touchpadPinchZoom = true
                 Prefs.touchpadEdgeSwipes = true
                 Prefs.touchpadHaptics = true
-                Prefs.touchpadDefaultOled = 1
+                Prefs.touchpadDefaultOled = 0
                 Prefs.touchpadDimBrightness = 3
                 Prefs.touchpadIdleBlackout = 0
                 Prefs.touchpadTouchGlow = true

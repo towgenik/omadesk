@@ -115,9 +115,9 @@ class TouchpadActivity : Activity(), PadHost {
 
     private var deckMode = DeckMode.PAD
     /** 0 = normal, 1 = dim (custom %), 2 = pure black OLED blackout (1% brightness, zero chrome). */
-    override var oledStage = 1
+    override var oledStage = 0
         private set
-    private var lastLitStage = 1
+    private var lastLitStage = 0
     private var resumed = false
     private var wantKeyboard = false
 
@@ -594,7 +594,7 @@ class TouchpadActivity : Activity(), PadHost {
         rebuildWorkspaces()
         switchDeck(if (isLandscape) DeckMode.KB else DeckMode.PAD)
         val initialOled = savedInstanceState?.getInt("oledStage") ?: Prefs.touchpadDefaultOled
-        lastLitStage = savedInstanceState?.getInt("lastLitStage") ?: if (initialOled != 2) initialOled else 1
+        lastLitStage = savedInstanceState?.getInt("lastLitStage") ?: if (initialOled != 2) initialOled else 0
         setOledStage(initialOled)
     }
 

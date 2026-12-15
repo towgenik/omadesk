@@ -38,7 +38,7 @@ Tap the gear icon on the touchpad bar to open the **live tuning overlay** withou
 - **Scroll speed:** `25–250%` (default `100%`)
 - **Toggles:** pointer acceleration, natural scrolling, inertial scrolling, tap-to-click, 3-finger drag, pinch-to-zoom, edge swipes, haptics, pixel dither, keep screen awake.
 - **OLED power modes:**
-  - **Normal** — standard brightness.
-  - **Dim** *(default on open)* — scales brightness down (`1–50%`, default `3%`) relative to system brightness.
+  - **Normal** *(default on open)* — standard brightness.
+  - **Dim** — scales brightness down (`1–50%`, default `3%`) relative to system brightness.
   - **Blackout** — 100% buttonless pure-black screen at minimum brightness to save battery and prevent OLED burn-in (manual toggle or auto-idle after `15s`, `30s`, or `60s`). Single-tap the dim corner (top-right in landscape, bottom-right in portrait) to wake.
 - **Pixel dither:** animated Bayer 4×4 pixel-dither ripple and trail under your fingers while lit.

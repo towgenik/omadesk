@@ -132,7 +132,7 @@ object Prefs {
 
     /** Default OLED power mode when opening the touchpad: 0 = Normal, 1 = Dim, 2 = Blackout. */
     var touchpadDefaultOled: Int
-        get() = sp.getInt("touchpadDefaultOled", 1).coerceIn(0, 2)
+        get() = sp.getInt("touchpadDefaultOled", 0).coerceIn(0, 2)
         set(v) = sp.edit().putInt("touchpadDefaultOled", v.coerceIn(0, 2)).apply()
 
     /** Screen brightness percentage (1..50) used when the touchpad is in Dim mode. */

@@ -48,7 +48,7 @@ data class ConfigSnapshot(
     val touchpadTapClick: Boolean = true,
     val touchpadThreeFingerDrag: Boolean = false,
     val touchpadHaptics: Boolean = true,
-    val touchpadDefaultOled: Int = 1,
+    val touchpadDefaultOled: Int = 0,
     val touchpadDimBrightness: Int = 3,
     val touchpadIdleBlackout: Int = 0,
     val touchpadTouchGlow: Boolean = true,

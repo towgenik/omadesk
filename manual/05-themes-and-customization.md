@@ -31,7 +31,7 @@ Available per-app actions:
 - **Per-app DPI:** `0` (monitor default), `-1` (match phone screen DPI), or explicit DPI
 - **Max width (dp):** `0` (inherit), `-1` (unlimited, overrides shipped cap), or explicit max width in dp
 
-**Shipped defaults:** Android Settings, package installers, and Permission Controller float automatically; Discord is capped at `540dp` max width so it keeps a clean mobile column instead of stretching broken wide layouts.
+**Shipped defaults:** Android Settings, package installers, and Permission Controller float automatically.
 
 ## Configuration Export & Import
 

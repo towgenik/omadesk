@@ -12,8 +12,7 @@ class RulesTest {
     fun shippedRulesFloatSettingsAndPrompts() {
         assertEquals(FloatMode.Always, Rules.resolve("com.android.settings", emptyList())?.float)
         assertEquals(FloatMode.Always, Rules.resolve("com.android.permissioncontroller", emptyList())?.float)
-        assertEquals(540, Rules.resolve("com.discord", emptyList())?.maxWidth)
-        assertEquals(0, Rules.resolve("com.discord", emptyList())?.dpi)
+        assertNull(Rules.resolve("com.discord", emptyList()))
     }
 
     @Test
@@ -49,19 +48,21 @@ class RulesTest {
     }
 
     @Test
-    fun userDpiMergesWithShippedMaxWidth() {
-        val user = listOf(AppRule("com.discord", dpi = 320))
-        val r = Rules.resolve("com.discord", user)!!
+    fun userDpiMergesWithDefaultMaxWidth() {
+        val defaults = listOf(AppRule("com.example.wide", maxWidth = 540))
+        val user = listOf(AppRule("com.example.wide", dpi = 320))
+        val r = Rules.resolve("com.example.wide", user, defaults)!!
         assertEquals(320, r.dpi)
         assertEquals(540, r.maxWidth)
     }
 
     @Test
-    fun userCanDisableShippedMaxWidth() {
-        val list = Rules.put(emptyList(), AppRule("com.discord", maxWidth = -1))
+    fun userCanDisableDefaultMaxWidth() {
+        val defaults = listOf(AppRule("com.example.wide", maxWidth = 540))
+        val list = Rules.put(emptyList(), AppRule("com.example.wide", maxWidth = -1))
         assertEquals(1, list.size)
-        assertEquals(-1, Rules.resolve("com.discord", list)?.maxWidth)
-        assertEquals("no max width", Rules.summary(AppRule("com.discord", maxWidth = -1)))
+        assertEquals(-1, Rules.resolve("com.example.wide", list, defaults)?.maxWidth)
+        assertEquals("no max width", Rules.summary(AppRule("com.example.wide", maxWidth = -1)))
     }
 
     @Test
