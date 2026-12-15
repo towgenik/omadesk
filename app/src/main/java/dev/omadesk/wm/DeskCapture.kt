@@ -22,10 +22,14 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 fun Desk.screenshot() {
+    if (stopped) return
     hideQuick()
     // Let the panel disappear before the capture.
     ui.postDelayed({
-        ShellClient.request("shot", captureId) { path -> toast(if (path != null) "Screenshot saved to Pictures/Screenshots" else "Screenshot failed") }
+        if (stopped) return@postDelayed
+        ShellClient.request("shot", captureId) { path ->
+            if (!stopped) toast(if (path != null) "Screenshot saved to Pictures/Screenshots" else "Screenshot failed")
+        }
     }, 250)
 }
 
@@ -34,15 +38,17 @@ fun Desk.screenshot() {
 /** The helper records the monitor; ask it for the state, and check back when its time limit runs out. */
 fun Desk.refreshRecording() {
     ui.removeCallbacks(recordCheck)
+    if (stopped) return
     if (!helper) { recordingPath = null; return }
     val gen = ++recordGen
     ShellClient.request("record", "status") { r ->
-        if (gen != recordGen) return@request
+        if (gen != recordGen || stopped) return@request
         applyRecording(r)
     }
 }
 
 private fun Desk.applyRecording(r: String?) {
+    if (stopped) return
     val a = r?.split('\t')
     when (a?.getOrNull(0)) {
         "recording" -> {
@@ -61,6 +67,7 @@ private fun Desk.applyRecording(r: String?) {
 }
 
 fun Desk.toggleRecording() {
+    if (stopped) return
     if (!helper) { toast("Recording needs the helper"); return }
     recordGen++
     ui.removeCallbacks(recordCheck)
@@ -69,6 +76,7 @@ fun Desk.toggleRecording() {
         showOsd("Stopping recording", icon = Icon.Record, tint = C.danger)
         // The helper waits for the MP4 to be finalized: that runs on its own thread, never here.
         ShellClient.requestSlow("record", "stop") { r ->
+            if (stopped) return@requestSlow
             recordStopping = false
             recordingPath = null
             val a = r?.split('\t')
@@ -85,7 +93,9 @@ fun Desk.toggleRecording() {
     hideQuick()
     // Let the panel disappear before the first frames.
     ui.postDelayed({
+        if (stopped) return@postDelayed
         ShellClient.request("record", "start", captureId) { r ->
+            if (stopped) return@request
             val a = r?.split('\t')
             if (a == null) { toast("Recording needs the helper"); return@request }
             if (a.getOrNull(0) != "started" && a.getOrNull(0) != "recording") { toast("Recording failed"); return@request }
@@ -111,12 +121,14 @@ fun Desk.toggleRecording() {
 // show the frozen image in a full-screen overlay and read it themselves.
 
 fun Desk.regionScreenshot() {
+    if (stopped) return
     if (regionOpen) { closeRegion(); return }
     if (pickerOpen) closePicker()
     captureMonitor("Region screenshot") { showRegion(it) }
 }
 
 fun Desk.colourPicker() {
+    if (stopped) return
     if (pickerOpen) { closePicker(); return }
     if (regionOpen) closeRegion()
     captureMonitor("Colour picker") { showPicker(it) }
@@ -128,28 +140,43 @@ fun Desk.colourPicker() {
  * main thread.
  */
 private fun Desk.captureMonitor(what: String, onImage: (Bitmap) -> Unit) {
-    if (captureBusy) return
+    if (stopped || captureBusy) return
     if (!helper) { toast("$what needs the helper"); return }
     hideQuick(); hideMenu(); hideHelp(); hideThemePicker(); hideClipboard(); dismissPopup()
     captureBusy = true
     // Let the panels disappear before the capture.
     ui.postDelayed({
+        if (stopped) { captureBusy = false; return@postDelayed }
         val dir = svc.getExternalFilesDir(null)
         if (dir == null) { captureBusy = false; toast("$what failed"); return@postDelayed }
         val tmp = File(dir, "capture.png")
         ShellClient.request("capture", captureId, tmp.absolutePath) { r ->
-            if (stopped) { tmp.delete(); return@request }
+            if (stopped) { tmp.delete(); captureBusy = false; return@request }
             if (r == null) { captureBusy = false; toast("$what failed"); return@request }
             // A monitor-sized PNG is tens of megabytes once decoded: keep that off the main thread.
-            Thread {
-                val bmp = softCopy(BitmapFactory.decodeFile(tmp.absolutePath))
+            try {
+                Thread {
+                    val bmp = try {
+                        softCopy(BitmapFactory.decodeFile(tmp.absolutePath))
+                    } catch (_: Throwable) {
+                        null
+                    } finally {
+                        tmp.delete()
+                    }
+                    ui.post {
+                        try {
+                            if (stopped) { bmp?.recycle(); return@post }
+                            if (bmp == null) toast("$what failed") else onImage(bmp)
+                        } finally {
+                            captureBusy = false
+                        }
+                    }
+                }.start()
+            } catch (_: Throwable) {
                 tmp.delete()
-                ui.post {
-                    if (stopped) { bmp?.recycle(); return@post }
-                    captureBusy = false
-                    if (bmp == null) toast("$what failed") else onImage(bmp)
-                }
-            }.start()
+                captureBusy = false
+                toast("$what failed")
+            }
         }
     }, 250)
 }

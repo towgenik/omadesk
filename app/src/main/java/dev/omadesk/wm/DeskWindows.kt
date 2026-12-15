@@ -19,7 +19,9 @@ import dev.omadesk.shell.Task
 fun Desk.closeApp(pkg: String) = tasks.filter { it.pkg == pkg }.forEach(::close)
 
 fun Desk.setPanel(on: Boolean) {
-    ShellClient.request("panel", if (on) 2 else 0) { r -> if (r != null) panelOff = !on }
+    ShellClient.request("panel", if (on) 2 else 0) { r ->
+        if (!stopped && r != null) panelOff = !on
+    }
 }
 
 fun Desk.menuFor(e: BarEntry): List<MenuItem> {
@@ -200,6 +202,7 @@ fun Desk.refresh() {
                     if (fullscreenId !in ids || (settled && topId != fullscreenId)) exitFullscreen()
                 }
                 tasks = mine.sortedBy { order.indexOf(it.id) }
+                prunePreviews(ids)
                 // Workspace membership first, so adoption can target the window's tile.
                 syncWorkspaces()
                 syncGroups()
@@ -289,6 +292,7 @@ private fun Desk.adopt(t: Task) {
             val b = (if (tilingEnabled && t.id !in floating) tileFor(t) else null) ?: Rect(t.bounds)
             ShellClient.request("resize", t.id, b.left, b.top, b.right + 2, b.bottom)
             ui.postDelayed({
+                if (stopped) return@postDelayed
                 val live = tasks.firstOrNull { it.id == t.id } ?: return@postDelayed
                 if (live.id in minimized || live.id in wsParked || decor.owns(live.id)) return@postDelayed
                 val target = (if (tilingEnabled && live.id !in floating) tileFor(live) else null) ?: b

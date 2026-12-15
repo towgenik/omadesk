@@ -8,6 +8,7 @@ import dev.omadesk.wm.BarEdge
 import dev.omadesk.wm.Wallpaper
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.util.Base64
 
 /** Reads the running configuration into a [ConfigSnapshot] and puts an imported one back. */
@@ -51,18 +52,57 @@ object ConfigStore {
         panelOff = Prefs.panelOff,
         dockDnd = Prefs.dockDnd,
         fullScale = Prefs.fullScale,
+        reduceMotion = Prefs.reduceMotion,
+        iconMode = Prefs.iconMode,
+        keyOverrides = Prefs.keyOverrides,
+        rules = Prefs.rules,
+        gamepadPreset = Prefs.gamepadPreset,
+        gamepadDeadzone = Prefs.gamepadDeadzone,
+        gamepadCurve = Prefs.gamepadCurve,
+        gamepadFloatingStick = Prefs.gamepadFloatingStick,
+        gamepadTriggerMode = Prefs.gamepadTriggerMode,
+        gamepadSwapShoulders = Prefs.gamepadSwapShoulders,
+        gamepadDpadBias = Prefs.gamepadDpadBias,
+        gamepadL3Latch = Prefs.gamepadL3Latch,
+        gamepadMiniPad = Prefs.gamepadMiniPad,
     )
+
+    /** Decoded wallpaper payload from an imported snapshot; safe to build off the main thread. */
+    class PreparedPhoto internal constructor(
+        internal val bytes: ByteArray?,
+        internal val clearExisting: Boolean,
+    )
+
+    /** Decode and validate the base64 wallpaper photo without touching disk or [Prefs]. */
+    fun preparePhoto(encoded: String?): PreparedPhoto {
+        if (encoded == null) return PreparedPhoto(null, clearExisting = true)
+        return try {
+            val bytes = Base64.decode(encoded, Base64.DEFAULT)
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth > 0 && bounds.outHeight > 0) PreparedPhoto(bytes, clearExisting = false)
+            else PreparedPhoto(null, clearExisting = false)
+        } catch (_: Exception) {
+            PreparedPhoto(null, clearExisting = false)
+        }
+    }
 
     /**
      * Write an imported snapshot to [Prefs] and refresh the running desk: theme, wallpaper, dock, tiling,
      * interface size, gaps, bar background and night light all apply without a restart.
+     * Pass a [PreparedPhoto] to keep image decoding off the main thread.
      */
-    fun apply(ctx: Context, c: ConfigSnapshot) {
+    fun apply(ctx: Context, c: ConfigSnapshot, preparedPhoto: PreparedPhoto? = null) {
         Prefs.themeName = c.theme
         Prefs.wallpaper = c.wallpaper
-        if (c.wallpaperPhoto != null) try {
-            Wallpaper.photo.writeBytes(Base64.decode(c.wallpaperPhoto, Base64.DEFAULT))
-        } catch (_: Exception) {
+        val photo = preparedPhoto ?: preparePhoto(c.wallpaperPhoto)
+        if (photo.bytes != null) {
+            try {
+                Wallpaper.photo.writeBytes(photo.bytes)
+            } catch (_: Exception) {
+            }
+        } else if (photo.clearExisting && Wallpaper.photo.exists()) {
+            try { Wallpaper.photo.delete() } catch (_: Exception) {}
         }
         if (Prefs.wallpaper == -1 && !Wallpaper.photo.exists()) Prefs.wallpaper = 0
         Prefs.scale = c.scale
@@ -99,7 +139,21 @@ object ConfigStore {
         Prefs.panelOff = c.panelOff
         Prefs.dockDnd = c.dockDnd
         Prefs.fullScale = c.fullScale
+        Prefs.reduceMotion = c.reduceMotion
+        Prefs.iconMode = c.iconMode
+        Prefs.keyOverrides = c.keyOverrides
+        Prefs.rules = c.rules
+        Prefs.gamepadPreset = c.gamepadPreset
+        Prefs.gamepadDeadzone = c.gamepadDeadzone
+        Prefs.gamepadCurve = c.gamepadCurve
+        Prefs.gamepadFloatingStick = c.gamepadFloatingStick
+        Prefs.gamepadTriggerMode = c.gamepadTriggerMode
+        Prefs.gamepadSwapShoulders = c.gamepadSwapShoulders
+        Prefs.gamepadDpadBias = c.gamepadDpadBias
+        Prefs.gamepadL3Latch = c.gamepadL3Latch
+        Prefs.gamepadMiniPad = c.gamepadMiniPad
         C.applyTo(c.theme, ctx)
+        AppIcon.sync(ctx)
         DeskService.instance?.desk?.applyConfig()
     }
 }

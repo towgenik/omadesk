@@ -65,6 +65,19 @@ internal class TouchpadDecks(
     private var activeModifiers = 0
     private var volumeSeek: SeekBar? = null
     private var volumeLabel: TextView? = null
+    private val repeatStops = ArrayList<() -> Unit>()
+
+    /** Stop any held repeatable key from injecting after pause/deck/modal changes. */
+    fun cancelRepeats() {
+        for (stop in repeatStops.toList()) stop()
+    }
+
+    /** Drop latched deck modifiers so switching decks/pausing never leaks Ctrl/Alt/Shift into the next key. */
+    fun resetModifiers() {
+        if (activeModifiers == 0) return
+        activeModifiers = 0
+        refreshModifierChips()
+    }
 
     private fun TextView.applyKeyStyle(accent: Boolean, modStyle: Boolean) {
         val idleBg = when {
@@ -106,14 +119,23 @@ internal class TouchpadDecks(
         applyKeyStyle(accent = accent, modStyle = modStyle)
         if (repeatable) {
             var repeating = false
-            val repeatTask = object : Runnable {
+            var repeatTask: Runnable? = null
+            val stop: () -> Unit = {
+                repeating = false
+                isPressed = false
+                repeatTask?.let { removeCallbacks(it) }
+                Unit
+            }
+            val task = object : Runnable {
                 override fun run() {
-                    if (!repeating) return
+                    if (!repeating || !isAttachedToWindow) return
                     haptic(HapticKind.TICK)
                     onClick()
                     postDelayed(this, 60L)
                 }
             }
+            repeatTask = task
+            repeatStops.add(stop)
             setOnTouchListener { v, e ->
                 when (e.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
@@ -121,13 +143,10 @@ internal class TouchpadDecks(
                         haptic(HapticKind.CLICK)
                         onClick()
                         repeating = true
-                        postDelayed(repeatTask, 380L)
+                        removeCallbacks(task)
+                        postDelayed(task, 380L)
                     }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        v.isPressed = false
-                        repeating = false
-                        removeCallbacks(repeatTask)
-                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> stop()
                 }
                 true
             }
@@ -203,7 +222,10 @@ internal class TouchpadDecks(
         addView(makeRow(
             makeActionKey("Esc", modStyle = true) { sendShortcutKey(KeyEvent.KEYCODE_ESCAPE) },
             makeActionKey("Tab", modStyle = true) { sendShortcutKey(KeyEvent.KEYCODE_TAB) },
-            makeActionKey("Alt+Tab", weight = 1.25f, modStyle = true) { desk()?.switchNextAutoCommit(false) },
+            makeActionKey("Alt+Tab", weight = 1.25f, modStyle = true) {
+                resetModifiers()
+                desk()?.switchNextAutoCommit(false)
+            },
             makeActionKey("⌫", modStyle = true, repeatable = true) { sendShortcutKey(KeyEvent.KEYCODE_DEL) },
             makeActionKey("Del", modStyle = true, repeatable = true) { sendShortcutKey(KeyEvent.KEYCODE_FORWARD_DEL) },
             makeActionKey("⏎", weight = 1.2f, accent = true) { sendShortcutKey(KeyEvent.KEYCODE_ENTER) },

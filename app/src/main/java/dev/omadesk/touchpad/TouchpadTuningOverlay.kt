@@ -16,7 +16,7 @@ import dev.omadesk.config.Prefs
 import dev.omadesk.ui.C
 
 /**
- * Inline live-tuning sheet for pointer sensitivity, scrolling, gestures, and OLED display options.
+ * Inline live-tuning sheet for pointer sensitivity, scrolling, gestures, gamepad, and OLED options.
  */
 internal class TouchpadTuningOverlay(
     private val ctx: Context,
@@ -28,6 +28,8 @@ internal class TouchpadTuningOverlay(
     private val applyDimBrightness: (Float) -> Unit,
     private val onPixelDitherChanged: (Boolean) -> Unit,
     private val haptic: (HapticKind) -> Unit,
+    private val refreshGamepadConfig: () -> Unit = {},
+    private val ensureHelperBindings: () -> Unit = {},
 ) {
     private val monoRegular = Typeface.MONOSPACE
     private val monoBold = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
@@ -38,15 +40,25 @@ internal class TouchpadTuningOverlay(
     private var scrVal: TextView? = null
     private var dimSeek: SeekBar? = null
     private var dimVal: TextView? = null
+    private var dzSeek: SeekBar? = null
+    private var dzVal: TextView? = null
     private val tuningSyncs = ArrayList<() -> Unit>()
 
     val view: FrameLayout = build()
     val isVisible: Boolean get() = view.visibility == View.VISIBLE
 
+    /** Set by the Activity so scrim/Done clicks run through its wake/cancel/reset wrapper. */
+    var onCloseRequest: (() -> Unit)? = null
+
+    private fun closeRequested() {
+        val cb = onCloseRequest
+        if (cb != null) cb() else hide()
+    }
+
     private fun build(): FrameLayout {
         val scrim = FrameLayout(ctx).apply {
             setBackgroundColor(Color.argb(180, 0, 0, 0))
-            setOnClickListener { toggle(false) }
+            setOnClickListener { closeRequested() }
         }
         val scroll = ScrollView(ctx).apply {
             isVerticalScrollBarEnabled = false
@@ -96,6 +108,7 @@ internal class TouchpadTuningOverlay(
             step: Int = 5,
             get: () -> Int,
             set: (Int) -> Unit,
+            preview: ((Int) -> Unit)? = null,
             onRefs: (SeekBar, TextView) -> Unit,
         ) {
             val row = LinearLayout(ctx).apply {
@@ -144,14 +157,21 @@ internal class TouchpadTuningOverlay(
                 thumbTintList = tint
                 this.max = max - min
                 progress = (get() - min).coerceIn(0, this.max)
+                var tracking = false
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
                         val v = min + p
-                        set(v)
+                        if (fromUser) {
+                            if (tracking && preview != null) preview(v) else set(v)
+                        }
                         valTv.text = "$v%"
                     }
-                    override fun onStartTrackingTouch(s: SeekBar?) {}
-                    override fun onStopTrackingTouch(s: SeekBar?) { haptic(HapticKind.TICK) }
+                    override fun onStartTrackingTouch(s: SeekBar?) { tracking = true }
+                    override fun onStopTrackingTouch(s: SeekBar?) {
+                        tracking = false
+                        set(min + (s?.progress ?: 0))
+                        haptic(HapticKind.TICK)
+                    }
                 })
             }
             minus.setOnClickListener {
@@ -265,6 +285,7 @@ internal class TouchpadTuningOverlay(
             step = 5,
             get = { Prefs.touchpadSensitivity },
             set = { Prefs.touchpadSensitivity = it },
+            preview = { Prefs.previewTouchpadSensitivity(it) },
         ) { s, t -> ptrSeek = s; ptrVal = t }
 
         addLiveSlider(
@@ -274,6 +295,7 @@ internal class TouchpadTuningOverlay(
             step = 5,
             get = { Prefs.touchpadScrollSpeed },
             set = { Prefs.touchpadScrollSpeed = it },
+            preview = { Prefs.previewTouchpadScrollSpeed(it) },
         ) { s, t -> scrSeek = s; scrVal = t }
 
         addChipGrid(listOf(
@@ -291,6 +313,62 @@ internal class TouchpadTuningOverlay(
             Triple("Haptics", { Prefs.touchpadHaptics }, { v: Boolean -> Prefs.touchpadHaptics = v }),
         ))
 
+        addSection("Gamepad")
+        addChoiceRow(
+            "Layout preset",
+            listOf(0 to "Modern (Xbox)", 1 to "Retro", 2 to "Dual-Stick"),
+            { Prefs.gamepadPreset },
+        ) {
+            Prefs.gamepadPreset = it
+            refreshGamepadConfig()
+        }
+        addLiveSlider(
+            "Stick deadzone",
+            GamepadMath.MIN_DEADZONE_PCT,
+            GamepadMath.MAX_DEADZONE_PCT,
+            step = 2,
+            get = { Prefs.gamepadDeadzone },
+            set = {
+                Prefs.gamepadDeadzone = it
+                refreshGamepadConfig()
+            },
+            preview = {
+                Prefs.previewGamepadDeadzone(it)
+                refreshGamepadConfig()
+            },
+        ) { s, t -> dzSeek = s; dzVal = t }
+        addChoiceRow("Stick curve", listOf(0 to "Linear", 1 to "Balanced", 2 to "Fine Aim"), { Prefs.gamepadCurve }) {
+            Prefs.gamepadCurve = it
+            refreshGamepadConfig()
+        }
+        addChoiceRow("Trigger mode", listOf(0 to "Quick Full", 1 to "Slide Analog"), { Prefs.gamepadTriggerMode }) {
+            Prefs.gamepadTriggerMode = it
+            refreshGamepadConfig()
+        }
+        addChoiceRow("D-pad bias", listOf(0 to "8-Way", 1 to "4-Bias"), { Prefs.gamepadDpadBias }) {
+            Prefs.gamepadDpadBias = it
+            refreshGamepadConfig()
+        }
+        addChipGrid(listOf(
+            Triple("Floating Stick", { Prefs.gamepadFloatingStick }, { v: Boolean ->
+                Prefs.gamepadFloatingStick = v
+                refreshGamepadConfig()
+            }),
+            Triple("Swap L1/L2", { Prefs.gamepadSwapShoulders }, { v: Boolean ->
+                Prefs.gamepadSwapShoulders = v
+                refreshGamepadConfig()
+            }),
+            Triple("L3 Sprint Latch", { Prefs.gamepadL3Latch }, { v: Boolean ->
+                Prefs.gamepadL3Latch = v
+                refreshGamepadConfig()
+            }),
+            Triple("Mini Trackpad", { Prefs.gamepadMiniPad }, { v: Boolean ->
+                Prefs.gamepadMiniPad = v
+                refreshGamepadConfig()
+                if (v) ensureHelperBindings()
+            }),
+        ))
+
         addSection("OLED display & battery")
         addChoiceRow("Default mode on open", listOf(0 to "Normal", 1 to "Dim", 2 to "Blackout"), { Prefs.touchpadDefaultOled }) {
             Prefs.touchpadDefaultOled = it
@@ -306,6 +384,9 @@ internal class TouchpadTuningOverlay(
                 if (oledStage() == 1) {
                     applyDimBrightness(TouchpadMath.dimBrightness(v, currentSystemLinearBrightness()))
                 }
+            },
+            preview = { v ->
+                Prefs.previewTouchpadDimBrightness(v)
             },
         ) { s, t -> dimSeek = s; dimVal = t }
         addChoiceRow("Idle OLED blackout", listOf(0 to "Off", 15 to "15s", 30 to "30s", 60 to "60s"), { Prefs.touchpadIdleBlackout }) {
@@ -351,6 +432,16 @@ internal class TouchpadTuningOverlay(
                 Prefs.touchpadIdleBlackout = 0
                 Prefs.touchpadTouchGlow = true
                 Prefs.touchpadKeepAwake = true
+                Prefs.gamepadPreset = 0
+                Prefs.gamepadDeadzone = 14
+                Prefs.gamepadCurve = 1
+                Prefs.gamepadFloatingStick = true
+                Prefs.gamepadTriggerMode = 0
+                Prefs.gamepadSwapShoulders = false
+                Prefs.gamepadDpadBias = 0
+                Prefs.gamepadL3Latch = false
+                Prefs.gamepadMiniPad = false
+                refreshGamepadConfig()
                 applyKeepAwake()
                 resetIdleTimer()
                 if (oledStage() == 1) setOledStage(1)
@@ -366,7 +457,7 @@ internal class TouchpadTuningOverlay(
             typeface = monoBold
             setPadding(ctx.dp(12), ctx.dp(10), ctx.dp(12), ctx.dp(10))
             background = ctx.pillBg(C.accent.toArgb(), radiusDp = 0, strokeColor = C.accent.toArgb())
-            setOnClickListener { toggle(false) }
+            setOnClickListener { closeRequested() }
         }
         actions.addView(resetBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = ctx.dp(8) })
         actions.addView(doneBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
@@ -392,17 +483,23 @@ internal class TouchpadTuningOverlay(
         scrVal?.text = "${Prefs.touchpadScrollSpeed}%"
         dimSeek?.progress = (Prefs.touchpadDimBrightness - 1).coerceAtLeast(0)
         dimVal?.text = "${Prefs.touchpadDimBrightness}%"
+        dzSeek?.progress = (Prefs.gamepadDeadzone - GamepadMath.MIN_DEADZONE_PCT).coerceAtLeast(0)
+        dzVal?.text = "${Prefs.gamepadDeadzone}%"
         tuningSyncs.forEach { it() }
     }
 
+    fun show() {
+        sync()
+        view.visibility = View.VISIBLE
+    }
+
+    fun hide() {
+        view.visibility = View.GONE
+        resetIdleTimer()
+    }
+
     fun toggle(force: Boolean? = null) {
-        val show = force ?: (view.visibility != View.VISIBLE)
-        if (show) {
-            sync()
-            view.visibility = View.VISIBLE
-        } else {
-            view.visibility = View.GONE
-            resetIdleTimer()
-        }
+        val show = force ?: !isVisible
+        if (show) show() else hide()
     }
 }

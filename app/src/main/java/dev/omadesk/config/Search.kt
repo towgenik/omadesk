@@ -61,20 +61,44 @@ object Search {
     /** Evaluates + - * / ^ % and brackets. Null if the text is not a sum (or is just a number). */
     fun calc(text: String): Double? {
         val s = text.replace(" ", "").replace(',', '.').replace('×', '*').replace('÷', '/')
-        if (s.isEmpty() || !s.any { it in "+-*/^%" } || !s.all { it.isDigit() || it in "+-*/^%.()" }) return null
+        if (s.isEmpty() || s.length > 256 || !s.any { it in "+-*/^%" } || !s.all { it.isDigit() || it in "+-*/^%.()" }) return null
         var i = 0
+        var depth = 0
+        fun enter() {
+            depth++
+            if (depth > 64) throw IllegalArgumentException("too deep")
+        }
+        fun leave() { depth-- }
         fun expr(): Double {
             fun atom(): Double {
-                if (i < s.length && s[i] == '(') { i++; val v = expr(); if (i < s.length && s[i] == ')') i++ else throw IllegalArgumentException(); return v }
-                if (i < s.length && s[i] == '-') { i++; return -atom() }
-                val start = i
-                while (i < s.length && (s[i].isDigit() || s[i] == '.')) i++
-                if (start == i) throw IllegalArgumentException()
-                var v = s.substring(start, i).toDouble()
-                if (i < s.length && s[i] == '%') { i++; v /= 100 }
-                return v
+                enter()
+                try {
+                    if (i < s.length && s[i] == '(') { i++; val v = expr(); if (i < s.length && s[i] == ')') i++ else throw IllegalArgumentException(); return v }
+                    if (i < s.length && s[i] == '-') { i++; return -atom() }
+                    val start = i
+                    while (i < s.length && (s[i].isDigit() || s[i] == '.')) i++
+                    if (start == i) throw IllegalArgumentException()
+                    var v = s.substring(start, i).toDouble()
+                    if (i < s.length && s[i] == '%') { i++; v /= 100 }
+                    return v
+                } finally {
+                    leave()
+                }
             }
-            fun power(): Double { val b = atom(); return if (i < s.length && s[i] == '^') { i++; Math.pow(b, power()) } else b }
+            fun power(): Double {
+                val bases = ArrayList<Double>()
+                bases.add(atom())
+                while (i < s.length && s[i] == '^') {
+                    i++
+                    if (bases.size >= 64) throw IllegalArgumentException("too deep")
+                    bases.add(atom())
+                }
+                var value = bases[bases.size - 1]
+                for (idx in bases.size - 2 downTo 0) {
+                    value = Math.pow(bases[idx], value)
+                }
+                return value
+            }
             fun term(): Double {
                 var v = power()
                 while (i < s.length && (s[i] == '*' || s[i] == '/')) { val op = s[i++]; val r = power(); v = if (op == '*') v * r else v / r }
@@ -87,6 +111,6 @@ object Search {
         return try {
             val v = expr()
             if (i != s.length || v.isNaN() || v.isInfinite()) null else v
-        } catch (e: Exception) { null }
+        } catch (_: Throwable) { null }
     }
 }

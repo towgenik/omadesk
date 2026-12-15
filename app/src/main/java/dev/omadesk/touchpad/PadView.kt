@@ -26,6 +26,7 @@ import kotlin.math.sqrt
 
 internal interface PadHost {
     val oledStage: Int
+    val lastLitStage: Int
     val isLandscape: Boolean
     fun desk(): Desk?
     fun haptic(kind: HapticKind)
@@ -180,14 +181,15 @@ internal class PadView(ctx: Context, private val host: PadHost) : View(ctx) {
                 return
             }
             invalidate()
-            postOnAnimation(this)
+            // ~30fps decay for trail ripples cuts RenderThread/GPU wakeups 4x vs 120Hz VSYNC.
+            postDelayed(this, 33L)
         }
     }
 
     private fun ensureDitherLoop() {
         if (!ditherAnimating && Prefs.touchpadTouchGlow && host.oledStage != 2) {
             ditherAnimating = true
-            postOnAnimation(ditherFrame)
+            postDelayed(ditherFrame, 33L)
         }
     }
 
@@ -221,8 +223,16 @@ internal class PadView(ctx: Context, private val host: PadHost) : View(ctx) {
         velTracker = null
         clearDither()
         padTouching = false
+        palmIgnored = false
+        edgeSide = 0
+        moved = false
+        maxFingers = 0
+        mode2F = 0
+        lastTapUp = 0L
         invalidate()
     }
+
+    fun isInteracting(): Boolean = padTouching || dragging || threeFingerDragging || inertiaRunning
 
     override fun onDraw(c: Canvas) {
         if (host.oledStage == 2) {
@@ -485,6 +495,7 @@ internal class PadView(ctx: Context, private val host: PadHost) : View(ctx) {
             var count = 0
             val skipIdx = if (action == MotionEvent.ACTION_POINTER_UP) e.actionIndex else -1
             val stepThreshold = dp(6).toFloat()
+            var pushedTrail = false
             for (i in 0 until e.pointerCount) {
                 if (i == skipIdx || count >= touchXs.size) continue
                 val tx = e.getX(i)
@@ -495,16 +506,18 @@ internal class PadView(ctx: Context, private val host: PadHost) : View(ctx) {
                     pushTrail(tx, ty, dp(76).toFloat(), now)
                     lastTrailX[count] = tx
                     lastTrailY[count] = ty
+                    pushedTrail = true
                 } else if (count >= prevTouchCount || hypot(tx - lastTrailX[count], ty - lastTrailY[count]) >= stepThreshold) {
                     pushTrail(tx, ty, dp(54).toFloat(), now)
                     lastTrailX[count] = tx
                     lastTrailY[count] = ty
+                    pushedTrail = true
                 }
                 count++
             }
             touchCount = count
             prevTouchCount = count
-            ensureDitherLoop()
+            if (pushedTrail) ensureDitherLoop()
             invalidate()
         } else {
             touchCount = 0
@@ -514,11 +527,43 @@ internal class PadView(ctx: Context, private val host: PadHost) : View(ctx) {
         }
     }
 
+    private var blackoutArmed = false
+
     override fun onTouchEvent(e: MotionEvent): Boolean {
         val now = SystemClock.uptimeMillis()
         host.resetIdleTimer()
+        val act = e.actionMasked
+        // OLED Blackout is a hidden, inert surface: only a short tap in the wake corner wakes it.
+        if (host.oledStage == 2) {
+            when (act) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = e.x; downY = e.y; downTime = now
+                    blackoutArmed = isBlackoutWakeCorner(e.x, e.y)
+                    maxFingers = 1
+                    moved = false
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    maxFingers = maxOf(maxFingers, e.pointerCount)
+                    blackoutArmed = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (hypot(e.x - downX, e.y - downY) > slop) blackoutArmed = false
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (blackoutArmed && !moved && maxFingers == 1 && now - downTime < 350 &&
+                        isBlackoutWakeCorner(downX, downY) && isBlackoutWakeCorner(e.x, e.y)
+                    ) {
+                        host.haptic(HapticKind.SNAP)
+                        host.setOledStage(host.lastLitStage)
+                    }
+                    blackoutArmed = false
+                }
+                MotionEvent.ACTION_CANCEL -> blackoutArmed = false
+            }
+            return true
+        }
         syncHalos(e, now)
-        when (e.actionMasked) {
+        when (act) {
             MotionEvent.ACTION_DOWN -> {
                 stopInertia()
                 palmIgnored = !(host.oledStage == 2 && isBlackoutWakeCorner(e.x, e.y)) &&
@@ -547,22 +592,29 @@ internal class PadView(ctx: Context, private val host: PadHost) : View(ctx) {
                 mode2F = 0
                 startSpan4 = 0f
                 endSpan4 = 0f
-                velTracker?.recycle()
-                velTracker = VelocityTracker.obtain().apply { addMovement(e) }
+                velTracker?.clear()
 
-                // Re-catch a drag within 280ms, or start a double-tap drag.
-                if (dragging || threeFingerDragging) {
-                    removeCallbacks(endDragLock)
-                } else if (now - lastTapUp < 280) {
-                    dragging = true
-                    ShellClient.pointer(Pointer.BUTTON, BTN_LEFT, 1)
-                    host.haptic(HapticKind.CLICK)
+                // Re-catch a drag within 280ms, or start a double-tap drag. Never arm a drag for a
+                // palm, bezel edge-swipe, or OLED wake-corner tap; otherwise lifting early leaves BTN_LEFT down.
+                val wakeCorner = host.oledStage == 2 && isBlackoutWakeCorner(e.x, e.y)
+                if (!palmIgnored && edgeSide == 0 && !wakeCorner) {
+                    if (dragging || threeFingerDragging) {
+                        removeCallbacks(endDragLock)
+                    } else if (now - lastTapUp < 280) {
+                        dragging = true
+                        ShellClient.pointer(Pointer.BUTTON, BTN_LEFT, 1)
+                        host.haptic(HapticKind.CLICK)
+                    }
                 }
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
-                palmIgnored = false
                 edgeSide = 0
+                stopInertia()
+                if (dragging) {
+                    endDragLock.run()
+                    lastTapUp = 0
+                }
                 maxFingers = maxOf(maxFingers, e.pointerCount)
                 val (cx, cy) = centroid(e)
                 lastX = cx
@@ -576,12 +628,15 @@ internal class PadView(ctx: Context, private val host: PadHost) : View(ctx) {
                     lastPinchSpan = startSpan2
                     panDist2 = 0f
                     mode2F = 0
+                    if (Prefs.touchpadInertia) {
+                        val vt = velTracker ?: VelocityTracker.obtain().also { velTracker = it }
+                        vt.clear()
+                        vt.addMovement(e)
+                    }
                 } else if (e.pointerCount == 4) {
                     startSpan4 = spanAll(e)
                     endSpan4 = startSpan4
                 }
-                velTracker?.clear()
-                velTracker?.addMovement(e)
             }
 
             MotionEvent.ACTION_POINTER_UP -> {
@@ -590,21 +645,11 @@ internal class PadView(ctx: Context, private val host: PadHost) : View(ctx) {
                 lastY = cy
                 scrollX = 0f
                 scrollY = 0f
-                if (mode2F == 1 && Prefs.touchpadInertia && e.pointerCount == 2) {
-                    velTracker?.computeCurrentVelocity(1000, dp(4500).toFloat())
-                    inertiaVx = velTracker?.xVelocity ?: 0f
-                    inertiaVy = velTracker?.yVelocity ?: 0f
-                    if (hypot(inertiaVx, inertiaVy) > dp(180)) {
-                        inertiaLastMs = SystemClock.uptimeMillis()
-                        inertiaRunning = true
-                        postOnAnimation(inertiaFrame)
-                    }
-                }
             }
 
             MotionEvent.ACTION_MOVE -> {
                 if (palmIgnored) return true
-                velTracker?.addMovement(e)
+                if (e.pointerCount == 2 && Prefs.touchpadInertia) velTracker?.addMovement(e)
                 val (x, y) = centroid(e)
                 val dx = x - lastX
                 val dy = y - lastY
@@ -685,9 +730,29 @@ internal class PadView(ctx: Context, private val host: PadHost) : View(ctx) {
                 movePointer(dx, dy)
             }
 
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+            MotionEvent.ACTION_CANCEL -> {
+                cancelTransientState()
+                palmIgnored = false
+                edgeSide = 0
+                moved = false
+                maxFingers = 0
+                mode2F = 0
+                lastTapUp = 0L
+                return true
+            }
+
+            MotionEvent.ACTION_UP -> {
                 if (palmIgnored) {
                     palmIgnored = false
+                    endDragLock.run()
+                    velTracker?.recycle()
+                    velTracker = null
+                    touchCount = 0
+                    padTouching = false
+                    moved = false
+                    maxFingers = 0
+                    mode2F = 0
+                    if (host.oledStage != 2) invalidate()
                     return true
                 }
                 val totalDx = e.x - downX
@@ -704,6 +769,7 @@ internal class PadView(ctx: Context, private val host: PadHost) : View(ctx) {
                         host.flashHud("Quick settings")
                         host.haptic(HapticKind.SNAP)
                     }
+                    endDragLock.run()
                     velTracker?.recycle()
                     velTracker = null
                     touchCount = 0
@@ -715,12 +781,13 @@ internal class PadView(ctx: Context, private val host: PadHost) : View(ctx) {
                 if (host.oledStage == 2 && !moved && maxFingers == 1 && now - downTime < 350 &&
                     isBlackoutWakeCorner(downX, downY) && isBlackoutWakeCorner(e.x, e.y)
                 ) {
+                    endDragLock.run()
                     velTracker?.recycle()
                     velTracker = null
                     touchCount = 0
                     padTouching = false
                     host.haptic(HapticKind.SNAP)
-                    host.setOledStage(0)
+                    host.setOledStage(host.lastLitStage)
                     return true
                 }
 
@@ -739,7 +806,7 @@ internal class PadView(ctx: Context, private val host: PadHost) : View(ctx) {
                     }
                 } else if (maxFingers >= 3 && moved) {
                     runMultiGesture(maxFingers)
-                } else if (!moved && now - downTime < 260 && e.actionMasked == MotionEvent.ACTION_UP) {
+                } else if (!moved && now - downTime < 260) {
                     when (maxFingers) {
                         4 -> {
                             host.desk()?.toggleMenu()

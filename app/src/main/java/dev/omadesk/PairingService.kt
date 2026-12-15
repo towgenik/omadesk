@@ -1,6 +1,7 @@
 package dev.omadesk
 
 import dev.omadesk.adb.Adb
+import dev.omadesk.adb.isPortListening
 import dev.omadesk.config.Prefs
 
 import android.app.ForegroundServiceStartNotAllowedException
@@ -21,6 +22,7 @@ import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.util.concurrent.Executors
 
 /**
  * Event-driven heads-up notification flow for Wireless debugging pairing (mirroring Shizuku-Next):
@@ -38,11 +40,22 @@ class PairingService : Service() {
         const val ACTION_START = "dev.omadesk.PAIR_START"
         const val ACTION_STOP = "dev.omadesk.PAIR_STOP"
         const val ACTION_REPLY = "dev.omadesk.PAIR_REPLY"
+        // Kept for source compatibility only: reply intents never carry or trust these extras.
         const val EXTRA_HOST = "host"
         const val EXTRA_PORT = "port"
 
-        var running by mutableStateOf(false)
-            private set
+        @Volatile private var runningFlag = false
+        private var runningState by mutableStateOf(false)
+
+        var running: Boolean
+            get() {
+                if (runningState) return true
+                return runningFlag
+            }
+            private set(value) {
+                runningFlag = value
+                runningState = value
+            }
 
         fun notificationsEnabled(ctx: Context): Boolean {
             val nm = ctx.getSystemService(NotificationManager::class.java) ?: return false
@@ -70,7 +83,12 @@ class PairingService : Service() {
     }
 
     private val handler = Handler(Looper.getMainLooper())
+    private val io = Executors.newSingleThreadExecutor()
     private var watching = false
+    private var activeHost = "127.0.0.1"
+    private var activePort = 0
+    private var pairingInFlight = false
+    private var shownInput: Pair<String, Int>? = null
     private val timeoutRunnable = Runnable {
         Toast.makeText(this, "Pairing timed out.", Toast.LENGTH_SHORT).show()
         stopSearch()
@@ -80,8 +98,13 @@ class PairingService : Service() {
 
     private val onFound: (String, Int) -> Unit = { host, port ->
         handler.post {
-            if (running && !Adb.working) {
-                nm()?.notify(ID, buildInputNotification(host, port))
+            if (running && watching) {
+                activeHost = host
+                activePort = port
+                if (!Adb.working && !pairingInFlight && shownInput != (host to port)) {
+                    shownInput = host to port
+                    nm()?.notify(ID, buildInputNotification())
+                }
             }
         }
     }
@@ -92,6 +115,7 @@ class PairingService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        Prefs.init(this)
         running = true
         nm()?.createNotificationChannel(
             NotificationChannel(CHANNEL, "Wireless debugging pairing", NotificationManager.IMPORTANCE_HIGH).apply {
@@ -105,45 +129,60 @@ class PairingService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             null, ACTION_START -> {
+                if (pairingInFlight) return START_NOT_STICKY
                 startSearch()
+                if (!watching) return START_NOT_STICKY
+                shownInput = null
                 promoteForeground(buildSearchingNotification())
+                val host = Adb.pairingHost
                 val port = Adb.pairingPort
-                if (port > 0) {
-                    nm()?.notify(ID, buildInputNotification(Adb.pairingHost, port))
-                }
+                if (port > 0) confirmPairingPort(host, port)
                 rescheduleTimeout()
                 return START_NOT_STICKY
             }
             ACTION_REPLY -> {
+                if (Adb.working || pairingInFlight) {
+                    // A duplicate reply arrived while pairing/setup is already running: keep the working notification.
+                    return START_NOT_STICKY
+                }
                 val code = RemoteInput.getResultsFromIntent(intent)
                     ?.getCharSequence(KEY_CODE)
                     ?.toString()
                     .orEmpty()
                     .filter(Char::isDigit)
-                val host = intent.getStringExtra(EXTRA_HOST) ?: Adb.pairingHost
-                val port = intent.getIntExtra(EXTRA_PORT, 0).let { if (it > 0) it else Adb.pairingPort }
+                val host = activeHost
+                val port = activePort
                 when {
                     port <= 0 -> {
                         startSearch()
+                        shownInput = null
                         promoteForeground(buildSearchingNotification("Open “Pair device with pairing code” and keep it open."))
                         rescheduleTimeout()
                     }
                     code.length != 6 -> {
-                        promoteForeground(buildInputNotification(host, port, "Enter all six digits from the pairing dialog."))
+                        shownInput = host to port
+                        promoteForeground(buildInputNotification("Enter all six digits from the pairing dialog."))
                         rescheduleTimeout()
                     }
                     else -> {
+                        pairingInFlight = true
                         stopSearch()
+                        shownInput = null
                         promoteForeground(buildWorkingNotification())
                         handler.removeCallbacks(timeoutRunnable)
                         Adb.pair(this, port, code, host) { ok, msg ->
-                            handler.post { finishPairing(ok, msg) }
+                            handler.post { if (running) finishPairing(ok, msg) }
                         }
                     }
                 }
                 return START_NOT_STICKY
             }
             ACTION_STOP -> {
+                running = false
+                pairingInFlight = false
+                activeHost = "127.0.0.1"
+                activePort = 0
+                shownInput = null
                 stopSearch()
                 handler.removeCallbacksAndMessages(null)
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -163,16 +202,50 @@ class PairingService : Service() {
 
     override fun onDestroy() {
         running = false
+        pairingInFlight = false
+        activeHost = "127.0.0.1"
+        activePort = 0
+        shownInput = null
         handler.removeCallbacksAndMessages(null)
         stopSearch()
+        io.shutdownNow()
         super.onDestroy()
+    }
+
+    /**
+     * Re-check an already discovered pairing port off the main thread before reusing it. The
+     * message extras of the mutable reply PendingIntent are never trusted for host/port.
+     */
+    private fun confirmPairingPort(host: String, port: Int) {
+        if (port !in 1..65535) return
+        io.execute {
+            val listening = isPortListening(port, host, 250)
+            handler.post {
+                if (!running || !watching || Adb.working || !listening) return@post
+                if (Adb.pairingPort != port || Adb.pairingHost != host) return@post
+                if (shownInput == (host to port)) return@post
+                activeHost = host
+                activePort = port
+                shownInput = host to port
+                nm()?.notify(ID, buildInputNotification())
+            }
+        }
     }
 
     private fun startSearch() {
         if (watching) return
-        watching = true
         Adb.onPairingFound.add(onFound)
-        Adb.watchPairingPort(this)
+        watching = Adb.watchPairingPort(this)
+        if (!watching) {
+            Adb.onPairingFound.remove(onFound)
+            handler.post {
+                if (running) {
+                    Toast.makeText(this, "Could not search for the pairing service. Check local-network permission and try again.", Toast.LENGTH_LONG).show()
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+            }
+        }
     }
 
     private fun stopSearch() {
@@ -202,6 +275,11 @@ class PairingService : Service() {
     }
 
     private fun finishPairing(ok: Boolean, msg: String) {
+        running = false
+        pairingInFlight = false
+        activeHost = "127.0.0.1"
+        activePort = 0
+        shownInput = null
         stopSearch()
         handler.removeCallbacksAndMessages(null)
         stopForeground(STOP_FOREGROUND_DETACH)
@@ -264,14 +342,10 @@ class PairingService : Service() {
 
     // No setOnlyAlertOnce(true) here so it pops up as a silent heads-up banner over the system dialog.
     private fun buildInputNotification(
-        host: String,
-        port: Int,
         text: String = "Tap Enter pairing code and type the six digits.",
     ): Notification {
         val replyIntent = Intent(this, PairingService::class.java)
             .setAction(ACTION_REPLY)
-            .putExtra(EXTRA_HOST, host)
-            .putExtra(EXTRA_PORT, port)
         val reply = PendingIntent.getForegroundService(
             this,
             1,

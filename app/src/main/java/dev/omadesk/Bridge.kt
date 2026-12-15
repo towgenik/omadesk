@@ -32,6 +32,11 @@ class Bridge(private val svc: DeskService, val monitor: Display, private val cha
     private var message: TextView? = null
     private var surface: Surface? = null
     private var requesting = false
+    private var generation = 0
+    private var holderGeneration = 0
+    private var retries = 0
+    private var stopped = false
+    private val ui = android.os.Handler(android.os.Looper.getMainLooper())
 
     /** The desktop display, once the helper has created it; -1 until then. */
     var displayId = -1
@@ -41,7 +46,10 @@ class Bridge(private val svc: DeskService, val monitor: Display, private val cha
     private val height get() = wm.maximumWindowMetrics.bounds.height()
     private val dpi get() = ctx.resources.displayMetrics.densityDpi
 
-    fun start() = addWindow()
+    fun start() {
+        stopped = false
+        addWindow()
+    }
 
     private fun addWindow() {
         val r = FrameLayout(ctx)
@@ -52,8 +60,11 @@ class Bridge(private val svc: DeskService, val monitor: Display, private val cha
         sv.setZOrderOnTop(true)
         sv.holder.setFormat(PixelFormat.RGBA_8888)
         sv.holder.setFixedSize(width, height)
+        val hg = ++holderGeneration
+        retries = 0
         sv.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) {
+                if (stopped || hg != holderGeneration) return
                 surface = holder.surface
                 request()
             }
@@ -61,7 +72,10 @@ class Bridge(private val svc: DeskService, val monitor: Display, private val cha
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, w: Int, h: Int) {}
 
             override fun surfaceDestroyed(holder: SurfaceHolder) {
+                if (hg != holderGeneration) return
                 surface = null
+                generation++
+                requesting = false
                 releaseDisplay()
             }
         })
@@ -92,15 +106,23 @@ class Bridge(private val svc: DeskService, val monitor: Display, private val cha
             root = r
         } catch (e: Exception) {
             android.util.Log.e("Omadesk", "bridge window failed", e)
+            root = null
+            if (!stopped) ui.postDelayed({ if (!stopped && root == null) addWindow() }, 1000L)
         }
     }
 
     fun stop() {
+        stopped = true
+        generation++
+        requesting = false
         releaseDisplay()
         removeWindow()
     }
 
     private fun removeWindow() {
+        holderGeneration++
+        generation++
+        requesting = false
         root?.let { try { wm.removeViewImmediate(it) } catch (_: Exception) {} }
         root = null
         surface = null
@@ -108,6 +130,13 @@ class Bridge(private val svc: DeskService, val monitor: Display, private val cha
 
     /** The helper has (re)connected: create the desktop display if we have somewhere to draw it. */
     fun onHelperConnected() {
+        if (stopped) return
+        val old = displayId
+        generation++
+        requesting = false
+        displayId = -1
+        retries = 0
+        if (old > 0) ShellClient.request("display_release", old)
         showStatus()
         request()
     }
@@ -117,27 +146,51 @@ class Bridge(private val svc: DeskService, val monitor: Display, private val cha
      * surface: a new virtual display on the surface the old one used is not drawn on HyperOS.
      */
     fun displayLost() {
+        val old = displayId
+        generation++
+        requesting = false
         displayId = -1
         removeWindow()
-        addWindow()
+        if (old > 0) ShellClient.request("display_release", old)
+        if (!stopped) addWindow()
     }
 
     private fun request() {
+        if (stopped) return
         val s = surface ?: return
         if (requesting || displayId > 0 || !ShellClient.connected) return
         requesting = true
+        val gen = generation
         ShellClient.createDisplay(s, width, height, dpi) { id ->
-            requesting = false
-            displayId = id
-            showStatus(if (id <= 0) "Omadesk could not create its desktop display." else null)
-            changed()
+            if (stopped || gen != generation) {
+                if (id > 0) ShellClient.request("display_release", id)
+                return@createDisplay
+            }
+            if (id > 0) {
+                requesting = false
+                retries = 0
+                displayId = id
+                showStatus(null)
+                changed()
+            } else {
+                requesting = false
+                displayId = -1
+                showStatus("Starting the desktop…")
+                if (!stopped && ShellClient.connected && surface != null) {
+                    retries++
+                    ui.postDelayed({ if (!stopped && gen == generation) request() }, 1500L)
+                } else {
+                    showStatus("Omadesk could not create its desktop display.")
+                    changed()
+                }
+            }
         }
     }
 
     private fun releaseDisplay() {
-        if (displayId > 0) ShellClient.request("display_release")
+        if (displayId > 0) ShellClient.request("display_release", displayId)
         displayId = -1
-        changed()
+        if (!stopped) changed()
     }
 
     private fun showStatus(error: String? = null) {

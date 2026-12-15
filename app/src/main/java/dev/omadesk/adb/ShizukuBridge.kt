@@ -22,6 +22,7 @@ import java.io.ByteArrayOutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /** Shizuku binder IPC bridge for receiving the server binder, requesting permission, and running commands. */
 object ShizukuBridge {
@@ -163,13 +164,41 @@ object ShizukuBridge {
 
         return try {
             val timeoutToken = Any()
+            val startedAt = android.os.SystemClock.uptimeMillis()
             main.postDelayed({ Thread { runCatching { proc.destroy() } }.start() }, timeoutToken, timeoutMs)
             try {
                 runCatching { proc.outputStream?.close() }
-                val stdout = readBounded(runCatching { proc.inputStream }.getOrNull())
-                val output = stdout.ifEmpty {
-                    readBounded(runCatching { proc.errorStream }.getOrNull())
+                val stdoutPfd = runCatching { proc.inputStream }.getOrNull()
+                val stderrPfd = runCatching { proc.errorStream }.getOrNull()
+                val stdoutRef = AtomicReference("")
+                val stderrRef = AtomicReference("")
+                // Drain both pipes concurrently so a chatty stderr cannot fill the pipe and block the child.
+                val stdoutReader = Thread(
+                    { stdoutRef.set(readBounded(stdoutPfd)) },
+                    "Omadesk-Shizuku-stdout",
+                ).apply { isDaemon = true }
+                val stderrReader = Thread(
+                    { stderrRef.set(readBounded(stderrPfd)) },
+                    "Omadesk-Shizuku-stderr",
+                ).apply { isDaemon = true }
+                stdoutReader.start()
+                stderrReader.start()
+
+                val readDeadline = startedAt + timeoutMs + 250L
+                fun joinReader(reader: Thread) {
+                    val remaining = readDeadline - android.os.SystemClock.uptimeMillis()
+                    if (remaining > 0L) runCatching { reader.join(remaining) }
                 }
+                joinReader(stdoutReader)
+                joinReader(stderrReader)
+                if (stdoutReader.isAlive || stderrReader.isAlive) {
+                    runCatching { proc.destroy() }
+                    runCatching { stdoutPfd?.close() }
+                    runCatching { stderrPfd?.close() }
+                    runCatching { stdoutReader.join(500L) }
+                    runCatching { stderrReader.join(500L) }
+                }
+
                 val waitResult = runCatching { proc.waitForTimeout(timeoutMs, "MILLISECONDS") }
                 if (waitResult.isFailure) {
                     val err = waitResult.exceptionOrNull()
@@ -177,7 +206,8 @@ object ShizukuBridge {
                         runCatching { proc.waitFor() }
                     }
                 }
-                output.trim()
+                val stdout = stdoutRef.get()
+                stdout.ifEmpty { stderrRef.get() }.trim()
             } finally {
                 main.removeCallbacksAndMessages(timeoutToken)
             }
@@ -190,18 +220,25 @@ object ShizukuBridge {
 
     private fun readBounded(pfd: ParcelFileDescriptor?): String {
         if (pfd == null) return ""
-        return ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
-            val out = ByteArrayOutputStream()
-            val buf = ByteArray(8192)
-            var total = 0
-            while (total < MAX_OUTPUT_BYTES) {
-                val n = input.read(buf, 0, minOf(buf.size, MAX_OUTPUT_BYTES - total))
-                if (n <= 0) break
-                out.write(buf, 0, n)
-                total += n
+        val out = ByteArrayOutputStream()
+        try {
+            ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
+                val buf = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    if (total < MAX_OUTPUT_BYTES) {
+                        val keep = minOf(n, MAX_OUTPUT_BYTES - total)
+                        out.write(buf, 0, keep)
+                        total += keep
+                    }
+                }
             }
-            out.toString(Charsets.UTF_8.name())
+        } catch (_: Throwable) {
+            // Keep whatever was drained before the pipe closed or timeout cleanup closed it.
         }
+        return out.toString(Charsets.UTF_8.name())
     }
 
     private fun clearIfSame(binder: IBinder) {

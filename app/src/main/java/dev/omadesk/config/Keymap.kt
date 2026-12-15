@@ -269,19 +269,44 @@ object Keymap {
         }
     }
 
-    // ---- user overrides: a map from binding id to chord, kept in [Prefs] ----
+    // ---- user overrides: cached to keep every keystroke zero-allocation ----
 
-    /** The table with the user's overrides applied, in table order: what the dispatcher and the help use. */
-    fun effective(): List<KeyBinding> {
-        val over = overrides()
-        return if (over.isEmpty()) bindings else bindings.map { b -> over[b.id]?.let(b::with) ?: b }
+    /** One immutable snapshot of the overrides and the resulting bindings, published atomically. */
+    private class Cache(
+        val raw: String,
+        val overrides: Map<String, Chord>,
+        val effective: List<KeyBinding>,
+    )
+
+    private val cacheLock = Any()
+    @Volatile private var cache: Cache? = null
+
+    private fun buildCache(raw: String): Cache {
+        val over = raw.split(',').mapNotNull { entry ->
+            val i = entry.indexOf('=')
+            if (i <= 0) return@mapNotNull null
+            Chord.decode(entry.substring(i + 1))?.let { entry.substring(0, i) to it }
+        }.toMap()
+        val eff = if (over.isEmpty()) bindings else bindings.map { b -> over[b.id]?.let(b::with) ?: b }
+        return Cache(raw, over, eff)
     }
 
-    fun overrides(): Map<String, Chord> = Prefs.keyOverrides.split(',').mapNotNull { entry ->
-        val i = entry.indexOf('=')
-        if (i <= 0) return@mapNotNull null
-        Chord.decode(entry.substring(i + 1))?.let { entry.substring(0, i) to it }
-    }.toMap()
+    private fun ensureCache(): Cache {
+        val raw = Prefs.keyOverrides
+        val cached = cache
+        if (cached != null && cached.raw == raw) return cached
+        return synchronized(cacheLock) {
+            val latestRaw = Prefs.keyOverrides
+            val current = cache
+            if (current != null && current.raw == latestRaw) current
+            else buildCache(latestRaw).also { cache = it }
+        }
+    }
+
+    /** The table with the user's overrides applied, in table order: what the dispatcher and the help use. */
+    fun effective(): List<KeyBinding> = ensureCache().effective
+
+    fun overrides(): Map<String, Chord> = ensureCache().overrides
 
     fun setOverride(id: String, c: Chord) {
         val b = bindings.firstOrNull { it.id == id } ?: return
@@ -295,10 +320,21 @@ object Keymap {
     fun resetOverrides() = save(emptyMap())
 
     private fun save(map: Map<String, Chord>) {
-        Prefs.keyOverrides = map.entries.joinToString(",") { "${it.key}=${it.value.encode()}" }
+        synchronized(cacheLock) {
+            val raw = map.entries.joinToString(",") { "${it.key}=${it.value.encode()}" }
+            Prefs.keyOverrides = raw
+            cache = buildCache(raw)
+        }
     }
 
-    fun match(event: KeyEvent): KeyBinding? = effective().firstOrNull { it.chord().matches(event) }
+    fun match(event: KeyEvent): KeyBinding? {
+        val list = ensureCache().effective
+        for (i in list.indices) {
+            val b = list[i]
+            if (b.chord().matches(event)) return b
+        }
+        return null
+    }
 
     /** Why [c] cannot become the shortcut of [id], or null when it can. */
     fun rejected(c: Chord, id: String): String? = when {

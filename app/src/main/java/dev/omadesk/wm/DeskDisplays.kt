@@ -23,13 +23,16 @@ private fun Desk.phoneLabel(t: Task): String = Apps.get(ctx, t.pkg)?.label ?: t.
 
 /** List the phone's app windows in the menu and bring the chosen one back. */
 fun Desk.openPhonePicker() {
+    if (stopped) return
     if (!helper) { toast("The window helper is offline"); return }
     ShellClient.tasks(Display.DEFAULT_DISPLAY) { list ->
+        if (stopped) return@tasks
         if (list == null) { toast("The window helper is offline"); return@tasks }
         val usable = list.filter { it.pkg.isNotEmpty() && !isHome(it.pkg) && it.pkg != ctx.packageName }
         if (usable.isEmpty()) { toast("No app windows on the phone"); return@tasks }
         // After showMenu(): it starts by hiding every menu, which clears the picker.
         showMenu()
+        if (!menuOpen) return@tasks
         phoneTasks = usable
         phonePicker = true
         menuIndex = menuSelectable().firstOrNull() ?: 0
@@ -54,8 +57,9 @@ fun Desk.bringToMonitor(t: Task) {
     hideMenu()
     if (!helper) { toast("The window helper is offline"); return }
     pullTarget = t.id
-    ui.postDelayed({ if (pullTarget == t.id) pullTarget = -1 }, 6000)
+    ui.postDelayed({ if (!stopped && pullTarget == t.id) pullTarget = -1 }, 6000)
     ShellClient.request("move", t.id, id) { r ->
+        if (stopped) return@request
         if (r == null) {
             pullTarget = -1
             toast("Could not bring the window back")
@@ -85,6 +89,7 @@ private fun Desk.detachForMove(t: Task) {
 }
 
 fun Desk.moveToPhone(t: Task) {
+    if (stopped) return
     if (!helper) { toast("The window helper is offline"); return }
     detachForMove(t)
     inTransit[t.id] = SystemClock.uptimeMillis()
@@ -92,6 +97,7 @@ fun Desk.moveToPhone(t: Task) {
     updateDock()
     updateDesktop()
     ShellClient.request("move", t.id, Display.DEFAULT_DISPLAY) { r ->
+        if (stopped) return@request
         if (r == null) {
             inTransit.remove(t.id)
             toast("Could not move the window to the phone")
@@ -115,6 +121,7 @@ fun Desk.moveToPhone(t: Task) {
 
 fun Desk.refreshDisplays(cb: ((List<DisplayEntry>?) -> Unit)? = null) {
     ShellClient.displays { list ->
+        if (stopped) return@displays
         if (list != null) displays = list
         cb?.invoke(list)
     }
@@ -173,13 +180,14 @@ private fun Desk.sendToDisplay(t: Task, target: DisplayEntry) {
     updateDock()
     updateDesktop()
     ShellClient.request("move", live.id, target.id) { r ->
+        if (stopped) return@request
         if (r == null) {
             inTransit.remove(live.id)
-            if (!stopped) toast("Could not move the window to ${displayLabel(target)}")
+            toast("Could not move the window to ${displayLabel(target)}")
             svc.scheduleRefresh(80)
         } else {
             ui.postDelayed({ inTransit.remove(live.id) }, 3000)
-            if (!stopped) toast("Sent to ${displayLabel(target)}")
+            toast("Sent to ${displayLabel(target)}")
             svc.scheduleRefresh(150)
         }
     }

@@ -1,22 +1,21 @@
 package dev.omadesk.adb
 
-import dev.omadesk.wm.*
-
-import dev.omadesk.DeskService
-import dev.omadesk.NotifService
-import dev.omadesk.config.Prefs
-import dev.omadesk.config.Sys
-import dev.omadesk.shell.ShellServer
-
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import android.provider.Settings
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.omadesk.DeskService
+import dev.omadesk.NotifService
+import dev.omadesk.PairingService
+import dev.omadesk.config.Prefs
+import dev.omadesk.config.Sys
 import dev.omadesk.shell.ShellClient
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
 import android.sun.security.x509.AlgorithmId
@@ -47,6 +46,73 @@ import java.util.Random
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+private const val ADB_KEY_FILE = "adb_key.pk8"
+private const val ADB_CERT_FILE = "adb_cert.der"
+private val adbKeyMigrationLock = Any()
+
+private fun adbKeyDir(ctx: Context): File {
+    val dir = ctx.noBackupFilesDir
+    if (!dir.exists()) dir.mkdirs()
+    return dir
+}
+
+private fun adbKeyFile(ctx: Context): File = File(adbKeyDir(ctx), ADB_KEY_FILE)
+private fun adbCertFile(ctx: Context): File = File(adbKeyDir(ctx), ADB_CERT_FILE)
+
+private fun restrictToOwner(file: File) {
+    runCatching {
+        file.setReadable(false, false)
+        file.setWritable(false, false)
+        file.setExecutable(false, false)
+        file.setReadable(true, true)
+        file.setWritable(true, true)
+    }
+}
+
+private fun moveLegacyFile(src: File, dst: File) {
+    if (dst.exists() || !src.exists()) return
+    var moved = runCatching { src.renameTo(dst) }.getOrDefault(false)
+    if (!moved) {
+        moved = runCatching {
+            dst.parentFile?.let { if (!it.exists()) it.mkdirs() }
+            val tmp = File(dst.parentFile, dst.name + ".tmp")
+            src.copyTo(tmp, overwrite = true)
+            restrictToOwner(tmp)
+            if (!tmp.renameTo(dst)) {
+                dst.writeBytes(tmp.readBytes())
+                tmp.delete()
+            }
+            if (dst.exists()) {
+                src.delete()
+                true
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+    }
+    if (moved) restrictToOwner(dst)
+}
+
+private fun migrateLegacyKeyFiles(ctx: Context, keyFile: File, certFile: File) {
+    synchronized(adbKeyMigrationLock) {
+        val legacyKey = File(ctx.filesDir, ADB_KEY_FILE)
+        val legacyCert = File(ctx.filesDir, ADB_CERT_FILE)
+        moveLegacyFile(legacyKey, keyFile)
+        moveLegacyFile(legacyCert, certFile)
+        // Once the new copy exists, remove any legacy files so backup/D2D cannot pick them up.
+        if (keyFile.exists() && legacyKey.exists()) runCatching { legacyKey.delete() }
+        if (certFile.exists() && legacyCert.exists()) runCatching { legacyCert.delete() }
+    }
+}
+
+private fun hasAdbKey(ctx: Context): Boolean {
+    val key = adbKeyFile(ctx)
+    val cert = adbCertFile(ctx)
+    migrateLegacyKeyFiles(ctx, key, cert)
+    return key.exists()
+}
 
 /**
  * Starts the shell helper from the phone itself, with no computer: uses Shizuku when available and
@@ -71,9 +137,40 @@ object Adb {
     /** Listeners invoked immediately (on the NSD callback thread) when a local pairing service resolves. */
     val onPairingFound = CopyOnWriteArrayList<(String, Int) -> Unit>()
 
+    private val main = Handler(Looper.getMainLooper())
+    private val busy = AtomicBoolean(false)
     private val io = Executors.newSingleThreadExecutor()
     @Volatile private var lastAttempt = 0L
     @Volatile private var quietFailures = 0
+
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) block() else main.post(block)
+    }
+
+    private fun updateStatus(text: String) = runOnMain { status = text }
+    private fun updateTransport(value: AdbTransport) = runOnMain { transport = value }
+    private fun updateSteps(value: List<Step>) = runOnMain { steps = value }
+    private fun updateNeedsSecurityToggle(value: Boolean) = runOnMain { needsSecurityToggle = value }
+
+    private fun clearPairing() {
+        runOnMain {
+            pairingPort = 0
+            pairingHost = "127.0.0.1"
+        }
+    }
+
+    private fun beginOperation(): Boolean {
+        if (!busy.compareAndSet(false, true)) return false
+        runOnMain { working = true }
+        return true
+    }
+
+    private fun endOperation() {
+        runOnMain {
+            working = false
+            busy.set(false)
+        }
+    }
 
     fun resetBackoff() {
         quietFailures = 0
@@ -81,7 +178,7 @@ object Adb {
     }
 
     fun markExternalHelper() {
-        if (transport == AdbTransport.NONE) transport = AdbTransport.EXTERNAL
+        runOnMain { if (transport == AdbTransport.NONE) transport = AdbTransport.EXTERNAL }
     }
 
     private class Manager(ctx: Context) : AbsAdbConnectionManager() {
@@ -91,8 +188,9 @@ object Adb {
         init {
             setApi(Build.VERSION.SDK_INT)
             setTimeout(6, TimeUnit.SECONDS)
-            val keyFile = File(ctx.filesDir, "adb_key.pk8")
-            val certFile = File(ctx.filesDir, "adb_cert.der")
+            val keyFile = adbKeyFile(ctx)
+            val certFile = adbCertFile(ctx)
+            migrateLegacyKeyFiles(ctx, keyFile, certFile)
             if (keyFile.exists() && certFile.exists()) {
                 key = KeyFactory.getInstance("RSA").generatePrivate(PKCS8EncodedKeySpec(keyFile.readBytes()))
                 cert = certFile.inputStream().use { CertificateFactory.getInstance("X.509").generateCertificate(it) }
@@ -121,6 +219,8 @@ object Adb {
                 keyFile.writeBytes(pair.private.encoded)
                 certFile.writeBytes(impl.encoded)
             }
+            restrictToOwner(keyFile)
+            restrictToOwner(certFile)
         }
 
         override fun getPrivateKey(): PrivateKey = key
@@ -360,18 +460,23 @@ object Adb {
      */
     fun start(ctx: Context, quiet: Boolean = false) {
         val now = android.os.SystemClock.uptimeMillis()
-        if (working || ShellClient.connected) return
+        if (busy.get() || ShellClient.connected) return
+        if (quiet && PairingService.running) return
         val app = ctx.applicationContext
-        if (quiet && !Prefs.paired && !ShizukuBridge.ready && !File(app.filesDir, "adb_key.pk8").exists()) return
+        if (quiet && !Prefs.paired && !ShizukuBridge.ready && !hasAdbKey(app)) return
         if (!quiet) {
             resetBackoff()
         } else if (lastAttempt != 0L) {
             val wait = AdbBackoff.delayMs(quietFailures).coerceAtLeast(15_000L)
             if (now - lastAttempt < wait) return
         }
+        if (!beginOperation()) return
+        if (ShellClient.connected || (quiet && PairingService.running)) {
+            endOperation()
+            return
+        }
         lastAttempt = now
-        working = true
-        if (!quiet) status = if (ShizukuBridge.ready) "Starting helper via Shizuku…" else "Connecting to Wireless debugging…"
+        if (!quiet) updateStatus(if (ShizukuBridge.ready) "Starting helper via Shizuku…" else "Connecting to Wireless debugging…")
         io.execute {
             var link: Link? = null
             var succeeded = false
@@ -379,10 +484,10 @@ object Adb {
                 if (ShizukuBridge.ready) {
                     val out = ShizukuBridge.exec(startCommand(app))
                     if (out != null && waitForHelper()) {
-                        transport = AdbTransport.SHIZUKU
+                        updateTransport(AdbTransport.SHIZUKU)
                         quietFailures = 0
                         succeeded = true
-                        status = "Helper started via Shizuku."
+                        updateStatus("Helper started via Shizuku.")
                         return@execute
                     }
                 }
@@ -390,22 +495,22 @@ object Adb {
                 shell(link.m, startCommand(app))
                 val up = waitForHelper()
                 if (up) {
-                    transport = if (link.viaTcp) AdbTransport.TCP else AdbTransport.WIRELESS
+                    updateTransport(if (link.viaTcp) AdbTransport.TCP else AdbTransport.WIRELESS)
                     quietFailures = 0
                     succeeded = true
-                    status = if (link.viaTcp) "Helper started over TCP." else "Helper started."
+                    updateStatus(if (link.viaTcp) "Helper started over TCP." else "Helper started.")
                 } else {
                     if (quiet) quietFailures++
-                    if (!quiet) status = "Sent the start command, but the helper has not connected yet."
+                    if (!quiet) updateStatus("Sent the start command, but the helper has not connected yet.")
                 }
             } catch (t: Throwable) {
                 if (quiet) quietFailures++
                 if (classifyAdbError(t) == AdbErrorKind.PAIRING_REQUIRED) Prefs.paired = false
-                if (!quiet) status = (t.message ?: t.toString()).take(200)
+                if (!quiet) updateStatus((t.message ?: t.toString()).take(200))
             } finally {
                 if (link != null) release(app, link)
                 if (!succeeded && quiet) lastAttempt = android.os.SystemClock.uptimeMillis()
-                working = false
+                endOperation()
             }
         }
     }
@@ -416,16 +521,26 @@ object Adb {
      * ask the system not to put us to sleep, and start the helper.
      */
     fun provision(ctx: Context) {
-        if (working) return
+        if (!beginOperation()) return
         resetBackoff()
-        working = true
         val app = ctx.applicationContext
-        io.execute { provisionOnIo(app, null) }
+        io.execute {
+            try {
+                provisionOnIo(app)
+            } finally {
+                endOperation()
+            }
+        }
     }
 
-    private fun provisionOnIo(app: Context, onComplete: ((Boolean, String) -> Unit)?) {
-        needsSecurityToggle = false
-        status = ""
+    private fun provisionOnIo(app: Context): Pair<Boolean, String> {
+        var message = ""
+        fun publishStatus(value: String) {
+            message = value
+            updateStatus(value)
+        }
+        updateNeedsSecurityToggle(false)
+        publishStatus("")
         val labels = listOf(
             "Permission to change settings",
             "Desktop mode",
@@ -435,7 +550,10 @@ object Adb {
             "Window helper",
         )
         val state = IntArray(labels.size)
-        fun publish() { steps = labels.mapIndexed { i, l -> Step(l, state[i]) } }
+        fun publish() {
+            val snapshot = labels.mapIndexed { i, l -> Step(l, state[i]) }
+            updateSteps(snapshot)
+        }
         publish()
         var link: Link? = null
         var provisionOk = false
@@ -445,7 +563,7 @@ object Adb {
             state[i] = 1; publish()
             val ok = block()
             state[i] = if (ok) 2 else 3; publish()
-            if (!ok) throw IllegalStateException(status.ifEmpty { labels[i] + " could not be set up." })
+            if (!ok) throw IllegalStateException(message.ifEmpty { labels[i] + " could not be set up." })
         }
         try {
             val useShizuku = ShizukuBridge.ready
@@ -462,9 +580,12 @@ object Adb {
                 val out = runPrivileged("pm grant $pkg android.permission.WRITE_SECURE_SETTINGS 2>&1")
                 Thread.sleep(400)
                 if (Sys.canWrite(app)) return@step true
-                needsSecurityToggle = out.contains("Security", ignoreCase = true) || out.contains("GRANT_RUNTIME_PERMISSIONS")
-                status = if (needsSecurityToggle) "The phone refused the permission. Turn on “USB debugging (Security settings)” in Developer options, then try again."
-                else "The permission was not granted: " + out.take(140)
+                val needsToggle = out.contains("Security", ignoreCase = true) || out.contains("GRANT_RUNTIME_PERMISSIONS")
+                updateNeedsSecurityToggle(needsToggle)
+                publishStatus(
+                    if (needsToggle) "The phone refused the permission. Turn on “USB debugging (Security settings)” in Developer options, then try again."
+                    else "The permission was not granted: " + out.take(140),
+                )
                 false
             }
             step(1) { Sys.enableFlags(app); Sys.flagsOn(app) }
@@ -491,42 +612,50 @@ object Adb {
                 runPrivileged(startCommand(app))
                 waitForHelper().also { ok ->
                     if (ok) {
-                        transport = when {
+                        updateTransport(when {
                             useShizuku -> AdbTransport.SHIZUKU
                             link?.viaTcp == true -> AdbTransport.TCP
                             else -> AdbTransport.WIRELESS
-                        }
+                        })
                     } else {
-                        status = "The helper was started but has not connected yet. Try again in a moment."
+                        publishStatus("The helper was started but has not connected yet. Try again in a moment.")
                     }
                 }
             }
             provisionOk = true
-            status = "Setup finished."
+            publishStatus("Setup finished.")
         } catch (t: Throwable) {
             if (state.none { it == 3 } && at < state.size) { state[at] = 3; publish() }
-            if (status.isEmpty()) status = (t.message ?: t.toString()).take(200)
+            if (message.isEmpty()) publishStatus((t.message ?: t.toString()).take(200))
         } finally {
             if (link != null) release(app, link)
             if (provisionOk && Prefs.hideDevOptions && Sys.canWrite(app)) Sys.applyHideDevOptions(app, true)
-            working = false
-            onComplete?.invoke(provisionOk, status)
         }
+        return provisionOk to message
     }
 
-    /** Quietly check whether we are already paired (records the answer in [Prefs.paired]). Changes nothing else. */
+    /** Quietly check whether we are already paired (records the answer in [Prefs.paired]); shares the operation gate with start/pair. */
     fun probe(ctx: Context) {
         val app = ctx.applicationContext
+        if (PairingService.running || busy.get()) return
         val tlsUp = wirelessState(app) == DebugSwitchState.ON || readSystemPropInt("service.adb.tls.port", -1) > 0
-        if (working || !File(app.filesDir, "adb_key.pk8").exists() || !tlsUp) return
+        if (!tlsUp || !hasAdbKey(app)) return
+        if (!beginOperation()) return
         io.execute {
+            if (PairingService.running) {
+                endOperation()
+                return@execute
+            }
             var link: Link? = null
-            try { link = connect(app) } catch (_: Throwable) {} finally { if (link != null) release(app, link) }
+            try { link = connect(app) } catch (_: Throwable) {} finally {
+                if (link != null) release(app, link)
+                endOperation()
+            }
         }
     }
 
     /** Show a message from outside. */
-    fun note(text: String) { status = text }
+    fun note(text: String) { updateStatus(text) }
 
     /** Pair with the code shown under Wireless debugging → "Pair device with pairing code", then finish setup. */
     fun pair(
@@ -536,26 +665,37 @@ object Adb {
         host: String = "127.0.0.1",
         onComplete: ((Boolean, String) -> Unit)? = null,
     ) {
-        if (working) {
+        if (!isLocalHost(host)) {
+            val msg = "Pairing host must be on this device."
+            updateStatus(msg)
+            onComplete?.invoke(false, msg)
+            return
+        }
+        if (!beginOperation()) {
             onComplete?.invoke(false, "Already working…")
             return
         }
         resetBackoff()
-        working = true
-        status = "Pairing…"
+        updateStatus("Pairing…")
         val app = ctx.applicationContext
         io.execute {
+            var ok = false
+            var message = ""
             try {
-                val ok = manager(app).pair(host, port, code.trim())
-                if (!ok) throw IllegalStateException("Pairing was refused. Check the six-digit code and try again.")
+                val paired = manager(app).pair(host, port, code.trim())
+                if (!paired) throw IllegalStateException("Pairing was refused. Check the six-digit code and try again.")
                 Prefs.paired = true
-                status = "Paired. Finishing setup…"
-                provisionOnIo(app, onComplete)
+                updateStatus("Paired. Finishing setup…")
+                val result = provisionOnIo(app)
+                ok = result.first
+                message = result.second
             } catch (t: Throwable) {
-                val msg = friendlyPairingError(t)
-                status = msg
-                working = false
-                onComplete?.invoke(false, msg)
+                message = friendlyPairingError(t)
+                updateStatus(message)
+            } finally {
+                clearPairing()
+                endOperation()
+                onComplete?.invoke(ok, message)
             }
         }
     }
@@ -581,21 +721,31 @@ object Adb {
     private var pairingServiceName: String? = null
 
     private fun localAddresses(): Set<String> = try {
-        java.net.NetworkInterface.getNetworkInterfaces().toList()
-            .flatMap { it.inetAddresses.toList() }
-            .mapNotNull { it.hostAddress }
+        java.net.NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+            .flatMap { ni -> runCatching { ni.inetAddresses.toList() }.getOrDefault(emptyList()) }
+            .mapNotNull { it.hostAddress?.substringBefore('%') }
             .toSet()
     } catch (_: Throwable) {
         emptySet()
     }
 
-    fun watchPairingPort(ctx: Context) {
+    private fun isLocalHost(host: String): Boolean {
+        val normalized = host.trim().removePrefix("[").removeSuffix("]").substringBefore('%')
+        return normalized == "127.0.0.1" || normalized == "::1" || normalized in localAddresses()
+    }
+
+    fun watchPairingPort(ctx: Context): Boolean {
         val app = ctx.applicationContext
-        val nsd = app.getSystemService(NsdManager::class.java) ?: return
+        val nsd = app.getSystemService(NsdManager::class.java)
+        if (nsd == null) {
+            clearPairing()
+            return false
+        }
+        var startFailed = false
         synchronized(watchLock) {
             if (discovery != null) {
                 watchCount++
-                return
+                return true
             }
 
             lateinit var session: NsdManager.DiscoveryListener
@@ -619,17 +769,24 @@ object Adb {
                             @Suppress("DEPRECATION")
                             val host = i.host?.hostAddress
                             val port = i.port
-                            if (host != null && port > 0 && host in localAddresses() && isPortListening(port, host, 250)) {
+                            if (host != null && port > 0 && isLocalHost(host) && isPortListening(port, host, 250)) {
                                 var matched = false
                                 synchronized(watchLock) {
                                     if (discovery === session) {
                                         pairingServiceName = i.serviceName
-                                        pairingHost = host
-                                        pairingPort = port
                                         matched = true
                                     }
                                 }
-                                if (matched) onPairingFound.forEach { it(host, port) }
+                                if (matched) {
+                                    runOnMain {
+                                        val current = synchronized(watchLock) { discovery === session }
+                                        if (current) {
+                                            pairingHost = host
+                                            pairingPort = port
+                                        }
+                                    }
+                                    onPairingFound.forEach { it(host, port) }
+                                }
                             }
                             resolveNext()
                         }
@@ -643,6 +800,7 @@ object Adb {
                 override fun onDiscoveryStarted(type: String) {}
                 override fun onDiscoveryStopped(type: String) {}
                 override fun onStartDiscoveryFailed(type: String, code: Int) {
+                    var reset = false
                     synchronized(watchLock) {
                         if (discovery === this) {
                             discovery = null
@@ -650,15 +808,27 @@ object Adb {
                             resolving = false
                             resolveQueue.clear()
                             pairingServiceName = null
+                            reset = true
                         }
                     }
+                    if (reset) clearPairing()
                 }
                 override fun onStopDiscoveryFailed(type: String, code: Int) {}
                 override fun onServiceLost(info: NsdServiceInfo) {
+                    var reset = false
                     synchronized(watchLock) {
                         if (discovery === this && (pairingServiceName == null || info.serviceName == pairingServiceName)) {
-                            pairingPort = 0
                             pairingServiceName = null
+                            reset = true
+                        }
+                    }
+                    if (reset) {
+                        runOnMain {
+                            val current = synchronized(watchLock) { discovery === this && pairingServiceName == null }
+                            if (current) {
+                                pairingPort = 0
+                                pairingHost = "127.0.0.1"
+                            }
                         }
                     }
                 }
@@ -681,24 +851,39 @@ object Adb {
             } catch (_: Throwable) {
                 discovery = null
                 watchCount = 0
+                resolving = false
+                resolveQueue.clear()
+                pairingServiceName = null
+                startFailed = true
             }
         }
+        if (startFailed) {
+            clearPairing()
+            return false
+        }
+        return true
     }
 
     fun stopWatching(ctx: Context) {
-        val l: NsdManager.DiscoveryListener?
+        var l: NsdManager.DiscoveryListener? = null
+        var clear = false
         synchronized(watchLock) {
             if (watchCount > 0) watchCount--
             if (watchCount > 0) return
-            l = discovery ?: return
+            l = discovery
             discovery = null
             resolving = false
             resolveQueue.clear()
             pairingServiceName = null
+            clear = true
         }
-        try {
-            ctx.applicationContext.getSystemService(NsdManager::class.java)?.stopServiceDiscovery(l)
-        } catch (_: Throwable) {
+        if (clear) clearPairing()
+        val toStop = l
+        if (toStop != null) {
+            try {
+                ctx.applicationContext.getSystemService(NsdManager::class.java)?.stopServiceDiscovery(toStop)
+            } catch (_: Throwable) {
+            }
         }
     }
 }

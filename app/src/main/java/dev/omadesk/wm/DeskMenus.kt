@@ -26,22 +26,24 @@ fun Desk.toggleMenu() = if (menuOpen) hideMenu() else showMenu()
 fun Desk.toggleApps() = if (appsOpen) hideMenu() else showApps()
 
 fun Desk.showMenu() {
+    if (stopped) return
     dismissPopup(); hideQuick(); hideHelp(); hideMenu(); hideQuake(); hideClipboard()
     menuCategory = null
     menuQuery = ""
     menuIndex = menuSelectable().firstOrNull() ?: 0
     menuWin.show(dp(380), WindowManager.LayoutParams.WRAP_CONTENT, Gravity.CENTER, 0, 0)
-    menuOpen = true
+    menuOpen = menuWin.showing
 }
 
 fun Desk.showApps() {
+    if (stopped) return
     // Cheap safety net in case an install was missed (the list updates in place when the list arrives).
     Apps.load(svc)
     dismissPopup(); hideQuick(); hideHelp(); hideMenu(); hideQuake(); hideClipboard()
     appsQuery = ""
     appsIndex = 0
     appsWin.show(dp(460), minOf(dp(540), deskArea.height() - dp(48)), Gravity.CENTER, 0, 0)
-    appsOpen = true
+    appsOpen = appsWin.showing
 }
 
 fun Desk.hideMenu() {
@@ -217,6 +219,7 @@ private fun Desk.allMenuLeafRows(): List<MenuRow> =
         styleMenuRows() + captureMenuRows() + windowsMenuRows() + setupMenuRows() + systemMenuRows()
 
 fun Desk.showPopup(anchorX: Int, items: List<MenuItem>, fromBottom: Boolean = false) {
+    if (stopped) return
     dismissPopup()
     hideTip()
     val w = OverlayWindow(this, focusable = false, onOutside = { dismissPopup() }) {
@@ -231,7 +234,7 @@ fun Desk.showPopup(anchorX: Int, items: List<MenuItem>, fromBottom: Boolean = fa
     }
     val gravity = if (fromBottom) Gravity.TOP or Gravity.LEFT else barGravity(Gravity.LEFT)
     w.show(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, gravity, x, y)
-    popup = w
+    popup = w.takeIf { it.showing }
 }
 
 fun Desk.dismissPopup() {
@@ -279,9 +282,10 @@ fun Desk.switchCancel() {
 fun Desk.toggleHelp() = if (helpOpen) hideHelp() else showHelp()
 
 fun Desk.showHelp() {
+    if (stopped) return
     hideMenu(); hideQuick(); hideClipboard(); dismissPopup()
     helpWin.show(dp(640), minOf(dp(780), deskArea.height() - dp(40)), Gravity.CENTER, 0, 0)
-    helpOpen = true
+    helpOpen = helpWin.showing
 }
 
 fun Desk.hideHelp() {
@@ -292,9 +296,10 @@ fun Desk.hideHelp() {
 fun Desk.toggleThemePicker() = if (themeOpen) hideThemePicker() else showThemePicker()
 
 fun Desk.showThemePicker() {
+    if (stopped) return
     dismissPopup(); hideQuick(); hideHelp(); hideMenu(); hideClipboard()
     themeWin.show(dp(640), minOf(dp(760), deskArea.height() - dp(40)), Gravity.CENTER, 0, 0)
-    themeOpen = true
+    themeOpen = themeWin.showing
 }
 
 fun Desk.hideThemePicker() {
@@ -388,16 +393,21 @@ fun Desk.applyDockMode(mode: Int) {
 
 /** Re-read the settings an imported configuration changed (Settings → Configuration), without a restart. */
 fun Desk.applyConfig() {
+    if (stopped) return
     C.applyTo(Prefs.themeName, svc)
     decor.reloadWallpaper()
     barBackground = Prefs.barBackground
     barOrder = BarLayout.parse(Prefs.barOrder)
     applyBarEdge(Prefs.barEdge)
+    wsRatio.clear()
+    applyDockDnd()
+    entries = computeEntries()
     if (gapsEnabled != Prefs.gaps) toggleGaps()
     if (nightLight != Prefs.nightLight) applyNightLight()
     if (workspace > Prefs.wsCount) switchWorkspace(Prefs.wsCount)
     applyDockMode(Prefs.dockMode)
     setTiling(Prefs.tiling)
+    layoutNow()
     applyScale()
 }
 
@@ -535,13 +545,14 @@ fun Desk.appInfo(pkg: String) {
 
 /** A context menu at a point on the desk, shared by the desktop, icon and window menus. */
 internal fun Desk.popupAt(x: Int, y: Int, items: List<MenuItem>) {
+    if (stopped) return
     dismissPopup()
     hideTip()
     val w = OverlayWindow(this, focusable = false, onOutside = { dismissPopup() }) { PopupContent(items) { dismissPopup() } }
     val px = x.coerceIn(dp(8), maxOf(dp(8), screen.width() - dp(260)))
     val py = y.coerceIn(dp(8), maxOf(dp(8), deskArea.bottom - dp(44) * items.size - dp(24)))
     w.show(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.LEFT, px, py)
-    popup = w
+    popup = w.takeIf { it.showing }
 }
 
 fun Desk.cycleTheme() {
@@ -578,18 +589,24 @@ fun Desk.stepScale(dir: Int) {
  * density they were created at, so the desk is rebuilt once when it actually changes.
  */
 fun Desk.applyScale() {
-    if (scaleBusy) return
+    if (stopped || scaleBusy) return
     scaleBusy = true
     ShellClient.request("density", id) { out ->
+        if (stopped) { scaleBusy = false; return@request }
         val v = out?.split(' ')?.mapNotNull { it.toIntOrNull() }
         if (v == null || v.size != 2) { scaleBusy = false; return@request }
         val (native, current) = v
         val want = (native * Prefs.scale.coerceIn(70, 200) / 100).coerceIn(96, 640)
         if (abs(current - want) <= 1) { scaleBusy = false; return@request }
         ShellClient.request("density", id, if (want == native) 0 else want) { r ->
+            if (stopped) { scaleBusy = false; return@request }
             // Rebuild only if the change really happened; otherwise we would loop.
             val now = r?.split(' ')?.getOrNull(1)?.toIntOrNull()
-            if (now != null && abs(now - want) <= 1) ui.postDelayed({ svc.restartDesk() }, 700) else scaleBusy = false
+            if (now != null && abs(now - want) <= 1) {
+                ui.postDelayed({ if (!stopped) svc.restartDesk() }, 700)
+            } else {
+                scaleBusy = false
+            }
         }
     }
 }

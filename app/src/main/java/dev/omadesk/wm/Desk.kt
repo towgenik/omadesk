@@ -99,6 +99,10 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
         internal set
     var helper by mutableStateOf(false)
         internal set
+
+    fun visibleCount(): Int = tasks.count {
+        it.visible && it.id !in minimized && it.id !in wsParked && it.id !in groupHidden
+    }
     var entries by mutableStateOf(listOf<BarEntry>())
         internal set
     var menuOpen by mutableStateOf(false)
@@ -277,10 +281,13 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
     var clipIndex by mutableStateOf(0)
         internal set
     internal val clipListener = ClipboardManager.OnPrimaryClipChangedListener { captureClipboard() }
+    internal var clipboardListening = false
     internal val clipPoll = object : Runnable {
         override fun run() {
-            if (!clipboardOpen) return
-            if (helper) ShellClient.request("clip", "get") { r -> if (clipboardOpen && !r.isNullOrEmpty()) rememberClip(r) }
+            if (stopped || !clipboardOpen) return
+            if (helper) ShellClient.request("clip", "get") { r ->
+                if (!stopped && clipboardOpen && !r.isNullOrEmpty()) rememberClip(r)
+            }
             ui.postDelayed(this, 2000)
         }
     }
@@ -432,6 +439,7 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
     )
 
     fun start() {
+        stopped = false
         setXiaomiDots(false)
         decor.start()
         // 1×1 off screen until refresh() knows what the workspace holds: a full-screen touchable
@@ -451,6 +459,17 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
         refresh()
     }
 
+    /**
+     * Clear the helper's virtual-gamepad→display association when this desk goes away, without stopping
+     * the pad itself (TouchpadActivity may still be in Game mode). gamepad_start with a negative display
+     * would also start a stopped pad, so only ask for it when the helper reports the pad is running.
+     * If a replacement desk is already up, point the running pad at its display instead.
+     */
+    private fun clearGamepadDisplay() {
+        if (!ShellClient.connected) return
+        ShellClient.request("gamepad_disassociate")
+    }
+
     fun stop() {
         stopped = true
         captureBusy = false
@@ -460,6 +479,8 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
         hideMenu()
         hideQuick()
         hideClipboard()
+        hideHelp()
+        hideThemePicker()
         hideTip()
         hideOverview()
         hideQuake()
@@ -469,6 +490,7 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
         notifWin.hide()
         callWin.hide()
         callNotif = null
+        toastNotif = null
         fsEdge.hide()
         fsPill.hide()
         fullscreenId = -1
@@ -481,14 +503,17 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
         dockEdge.hide()
         nightWin.hide()
         setXiaomiDots(true)
+        previews = emptyMap()
         ShellClient.request("mouse", -1)
         ShellClient.request("pointer_stop")
+        clearGamepadDisplay()
         setMonitorIme(false)
         setDockDnd(false)
         if (panelOff) setPanel(true)
     }
 
     fun onHelperConnected() {
+        if (stopped) return
         if (fullscreenId == -1) hideSystemNav(false)
         ShellClient.request("fixnav")
         ensureNotificationAccess()
@@ -506,6 +531,7 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
     private fun bindMice(offerTouchpad: Boolean) {
         if (!Prefs.autoMouse) return
         ShellClient.request("mouse", id) { n ->
+            if (stopped) return@request
             if (offerTouchpad && n == "0" && Prefs.autoTouchpad && !touchpadOffered) {
                 touchpadOffered = true
                 TouchpadActivity.open(svc)
@@ -534,7 +560,9 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
     private fun setDockDnd(docked: Boolean) {
         if (docked) {
             if (Prefs.dockDnd && !Prefs.dndManaged) {
-                ShellClient.request("sh", "cmd notification set_dnd priority") { r -> if (r != null) Prefs.dndManaged = true }
+                ShellClient.request("sh", "cmd notification set_dnd priority") { r ->
+                    if (!stopped && r != null) Prefs.dndManaged = true
+                }
             }
         } else if (Prefs.dndManaged) {
             ShellClient.request("sh", "cmd notification set_dnd off")
@@ -576,7 +604,7 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
 
     /** Type text into whatever has keyboard focus on the monitor: as key presses if possible, otherwise by pasting. */
     fun typeText(text: String) {
-        ShellClient.request("text", id, text) { r -> if (r != "ok") svc.pasteOn(id, text) }
+        ShellClient.request("text", id, text) { r -> if (!stopped && r != "ok") svc.pasteOn(id, text) }
     }
 
     fun sendKey(code: Int, meta: Int = 0) = ShellClient.request("key", id, code, meta)

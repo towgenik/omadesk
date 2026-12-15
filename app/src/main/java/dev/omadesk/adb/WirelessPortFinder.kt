@@ -41,10 +41,10 @@ class WirelessPortFinder(ctx: Context) : Closeable {
         val fresh = runCatching {
             NetworkInterface.getNetworkInterfaces()
                 ?.toList()
-                ?.flatMap { it.inetAddresses.toList() }
-                ?.mapNotNull { it.hostAddress }
-                ?.toSet()
                 .orEmpty()
+                .flatMap { ni -> runCatching { ni.inetAddresses.toList() }.getOrDefault(emptyList()) }
+                .mapNotNull { it.hostAddress?.substringBefore('%') }
+                .toSet()
         }.getOrDefault(emptySet())
         lock.withLock {
             if (fresh.isNotEmpty()) {
@@ -111,7 +111,7 @@ class WirelessPortFinder(ctx: Context) : Closeable {
                         @Suppress("DEPRECATION")
                         val host = serviceInfo.host?.hostAddress
                         val port = serviceInfo.port
-                        if (port > 0 && host != null && host in localAddresses()) {
+                        if (port > 0 && host != null && host.substringBefore('%') in localAddresses()) {
                             recordPort(port)
                         }
                         resolveNext()

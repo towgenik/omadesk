@@ -328,6 +328,7 @@ class Decor(private val desk: Desk) {
         val to = if (noTitle) Rect(targetBody) else frameOf(targetBody)
         if (Prefs.reduceMotion || s == null || find(t.id) == null || !managed(t) || busy) { desk.applyBounds(t, targetBody); return }
         ShellClient.snapshot(t.id) { shot ->
+            if (desk.stopped || stage !== s) return@snapshot
             if (shot == null || stage == null) { desk.applyBounds(t, targetBody); return@snapshot }
             liftedId = t.id
             s.showProxy(
@@ -337,6 +338,7 @@ class Decor(private val desk: Desk) {
             park(t)
             pushScene()
             s.animateProxy(to, 1f, 170) {
+                if (desk.stopped || stage !== s) { liftedId = -1; return@animateProxy }
                 liftedId = -1
                 holdAt(t.id, to)
                 desk.applyBounds(t, targetBody)
@@ -351,6 +353,7 @@ class Decor(private val desk: Desk) {
         if (Prefs.reduceMotion || s == null || find(t.id) == null || !managed(t) || busy) { action(); return }
         val from = frame(t)
         ShellClient.snapshot(t.id) { shot ->
+            if (desk.stopped || stage !== s) return@snapshot
             if (shot == null || stage == null) { action(); return@snapshot }
             liftedId = t.id
             s.showProxy(from, shot, label(t), icon(t), crop = false, noTitle = tiled(t))
@@ -358,6 +361,7 @@ class Decor(private val desk: Desk) {
             pushScene()
             val to = toward ?: Rect(from).apply { inset(from.width() / 40, from.height() / 40) }
             s.animateProxy(to, 0f, if (toward != null) 200 else 130) {
+                if (desk.stopped || stage !== s) { liftedId = -1; return@animateProxy }
                 s.clear()
                 liftedId = -1
                 relayout()
@@ -399,6 +403,11 @@ class Decor(private val desk: Desk) {
         }
 
         override fun onTouchEvent(e: MotionEvent): Boolean {
+            if (desk.stopped) {
+                if (moved) busy = false
+                moved = false; pressed = -1; tabPressed = -1; liftedId = -1
+                return true
+            }
             val t = (if (e.actionMasked == MotionEvent.ACTION_DOWN) find(taskId) else grabbed) ?: return false
             if (e.actionMasked == MotionEvent.ACTION_DOWN) grabbed = t
             val s = stage ?: return false
@@ -448,7 +457,7 @@ class Decor(private val desk: Desk) {
                             start = Rect(left, start.top, left + normal.width(), start.top + normal.height())
                         }
                         ShellClient.snapshot(taskId) { shot ->
-                            if (!busy || !moved) return@snapshot
+                            if (desk.stopped || stage !== s || !busy || !moved) return@snapshot
                             lifted = true
                             liftedId = taskId
                             s.showProxy(cur, shot, label(t), icon(t), crop = true, naturalW = origin.width(), naturalH = origin.height() - barH)
@@ -542,6 +551,7 @@ class Decor(private val desk: Desk) {
         private var grabbed: Task? = null
 
         override fun onTouch(v: View, e: MotionEvent): Boolean {
+            if (desk.stopped) { busy = false; shot = null; return true }
             val s = stage ?: return false
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -553,7 +563,7 @@ class Decor(private val desk: Desk) {
                     cur = Rect(start)
                     busy = true
                     shot = null
-                    ShellClient.snapshot(id) { b -> if (busy) shot = b }
+                    ShellClient.snapshot(id) { b -> if (!desk.stopped && stage === s && busy) shot = b }
                     s.outline(cur)
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -572,14 +582,14 @@ class Decor(private val desk: Desk) {
                     busy = false
                     s.clearOutline()
                     val t = grabbed
-                    if (t != null && cur != start && e.actionMasked == MotionEvent.ACTION_UP) {
+                    if (!desk.stopped && t != null && cur != start && e.actionMasked == MotionEvent.ACTION_UP) {
                         // Cover the window with what it showed before, cropped to the new size, until it has redrawn.
                         s.showProxy(cur, shot, label(t), icon(t), crop = true, naturalW = start.width(), naturalH = start.height() - barH)
                         holdAt(id, cur)
                         desk.applyBounds(t, bodyOf(cur))
                     }
                     shot = null
-                    relayout()
+                    if (!desk.stopped) relayout()
                 }
             }
             return true

@@ -2,6 +2,7 @@ package dev.omadesk.config
 
 import dev.omadesk.wm.*
 
+import dev.omadesk.touchpad.GamepadMath
 import dev.omadesk.touchpad.TouchpadMath
 import dev.omadesk.ui.C
 import dev.omadesk.ui.Themes
@@ -32,223 +33,388 @@ object Prefs {
     lateinit var files: java.io.File
         private set
 
+    private val initLock = Any()
+    @Volatile private var ready = false
+    @Volatile private var keyOverridesPreInit: String? = null
+
+    @Volatile private var _tpSensitivity = 100
+    @Volatile private var _tpScrollSpeed = 100
+    @Volatile private var _tpAccel = true
+    @Volatile private var _tpNaturalScroll = true
+    @Volatile private var _tpInertia = true
+    @Volatile private var _tpTapClick = true
+    @Volatile private var _tpThreeFingerDrag = false
+    @Volatile private var _tpHaptics = true
+    @Volatile private var _tpDefaultOled = 0
+    @Volatile private var _tpDimBrightness = 3
+    @Volatile private var _tpIdleBlackout = 0
+    @Volatile private var _tpTouchGlow = true
+    @Volatile private var _tpKeepAwake = true
+    @Volatile private var _tpPinchZoom = true
+    @Volatile private var _tpEdgeSwipes = true
+
+    @Volatile private var _gpPreset = 0
+    @Volatile private var _gpDeadzone = 14
+    @Volatile private var _gpCurve = 1
+    @Volatile private var _gpFloatingStick = true
+    @Volatile private var _gpTriggerMode = 0
+    @Volatile private var _gpSwapShoulders = false
+    @Volatile private var _gpDpadBias = 0
+    @Volatile private var _gpL3Latch = false
+    @Volatile private var _gpMiniPad = false
+
     fun init(ctx: Context) {
-        if (!::sp.isInitialized) {
-            sp = ctx.applicationContext.getSharedPreferences("omadesk", Context.MODE_PRIVATE)
-            files = ctx.applicationContext.filesDir
-            C.apply(ctx)
+        if (ready) return
+        synchronized(initLock) {
+            if (ready) return
+            val app = ctx.applicationContext
+            val prefs = app.getSharedPreferences("omadesk", Context.MODE_PRIVATE)
+            val dir = app.filesDir
+            // Publish the hot caches, files and SharedPreferences before ready so anyone observing
+            // ready or entering init sees a complete configuration.
+            loadHotCaches(prefs)
+            keyOverridesPreInit?.let { prefs.edit().putString("keyOverrides", it).apply() }
+            keyOverridesPreInit = null
+            rulesCache?.let { prefs.edit().putString("rules", encodeRules(it)).apply() }
+            files = dir
+            sp = prefs
+            C.apply(app)
+            ready = true
         }
+    }
+
+    private fun persist(block: SharedPreferences.Editor.() -> Unit) {
+        if (!ready) return
+        val editor = sp.edit()
+        editor.block()
+        editor.apply()
+    }
+
+    private fun loadHotCaches(prefs: SharedPreferences) {
+        _tpSensitivity = prefs.getInt("touchpadSensitivity", 100).coerceIn(TouchpadMath.MIN_SENSITIVITY, TouchpadMath.MAX_SENSITIVITY)
+        _tpScrollSpeed = prefs.getInt("touchpadScrollSpeed", 100).coerceIn(TouchpadMath.MIN_SCROLL_SPEED, TouchpadMath.MAX_SCROLL_SPEED)
+        _tpAccel = prefs.getBoolean("touchpadAccel", true)
+        _tpNaturalScroll = prefs.getBoolean("touchpadNaturalScroll", true)
+        _tpInertia = prefs.getBoolean("touchpadInertia", true)
+        _tpTapClick = prefs.getBoolean("touchpadTapClick", true)
+        _tpThreeFingerDrag = prefs.getBoolean("touchpadThreeFingerDrag", false)
+        _tpHaptics = prefs.getBoolean("touchpadHaptics", true)
+        _tpDefaultOled = prefs.getInt("touchpadDefaultOled", 0).coerceIn(0, 2)
+        _tpDimBrightness = prefs.getInt("touchpadDimBrightness", 3).coerceIn(1, 50)
+        _tpIdleBlackout = prefs.getInt("touchpadIdleBlackout", 0).coerceIn(0, 300)
+        _tpTouchGlow = prefs.getBoolean("touchpadTouchGlow", true)
+        _tpKeepAwake = prefs.getBoolean("touchpadKeepAwake", true)
+        _tpPinchZoom = prefs.getBoolean("touchpadPinchZoom", true)
+        _tpEdgeSwipes = prefs.getBoolean("touchpadEdgeSwipes", true)
+
+        _gpPreset = prefs.getInt("gamepadPreset", 0).coerceIn(0, 2)
+        _gpDeadzone = prefs.getInt("gamepadDeadzone", 14).coerceIn(GamepadMath.MIN_DEADZONE_PCT, GamepadMath.MAX_DEADZONE_PCT)
+        _gpCurve = prefs.getInt("gamepadCurve", 1).coerceIn(0, 2)
+        _gpFloatingStick = prefs.getBoolean("gamepadFloatingStick", true)
+        _gpTriggerMode = prefs.getInt("gamepadTriggerMode", 0).coerceIn(0, 1)
+        _gpSwapShoulders = prefs.getBoolean("gamepadSwapShoulders", false)
+        _gpDpadBias = prefs.getInt("gamepadDpadBias", 0).coerceIn(0, 1)
+        _gpL3Latch = prefs.getBoolean("gamepadL3Latch", false)
+        _gpMiniPad = prefs.getBoolean("gamepadMiniPad", false)
     }
 
     var pinned: List<String>
         get() = (sp.getString("pinned", null) ?: "com.android.chrome,com.android.settings,com.android.fileexplorer,com.mi.android.globalFileexplorer")
             .split(',').filter { it.isNotEmpty() }
-        set(v) = sp.edit().putString("pinned", v.joinToString(",")).apply()
+        set(v) = persist { putString("pinned", v.joinToString(",")) }
 
     /** Bind external mice and touchpads to the monitor while it is connected. */
     var autoMouse: Boolean
         get() = sp.getBoolean("autoMouse", true)
-        set(v) = sp.edit().putBoolean("autoMouse", v).apply()
+        set(v) = persist { putBoolean("autoMouse", v) }
 
     /** Force every new window on the monitor to 1:1 scale instead of Xiaomi's shrunken floating window. */
     var fullScale: Boolean
         get() = sp.getBoolean("fullScale", true)
-        set(v) = sp.edit().putBoolean("fullScale", v).apply()
+        set(v) = persist { putBoolean("fullScale", v) }
 
     /** Turn the phone panel off while the monitor is connected. */
     var panelOff: Boolean
         get() = sp.getBoolean("panelOff", false)
-        set(v) = sp.edit().putBoolean("panelOff", v).apply()
+        set(v) = persist { putBoolean("panelOff", v) }
 
     /** Keep the warm night-light tint over the monitor. */
     var nightLight: Boolean
         get() = sp.getBoolean("nightLight", false)
-        set(v) = sp.edit().putBoolean("nightLight", v).apply()
+        set(v) = persist { putBoolean("nightLight", v) }
 
     /** True while we are the ones holding Xiaomi's window dots off, so we know to turn them back on. */
     var dotsManaged: Boolean
         get() = sp.getBoolean("dotsManaged", false)
-        set(v) = sp.edit().putBoolean("dotsManaged", v).apply()
+        set(v) = persist { putBoolean("dotsManaged", v) }
 
     /** Interface size on the monitor, in percent of its native density. */
     var scale: Int
         get() = sp.getInt("scale", 100)
-        set(v) = sp.edit().putInt("scale", v).apply()
+        set(v) = persist { putInt("scale", v) }
 
     /** Show the phone's notifications on the monitor. */
     var notifications: Boolean
         get() = sp.getBoolean("notifications", true)
-        set(v) = sp.edit().putBoolean("notifications", v).apply()
+        set(v) = persist { putBoolean("notifications", v) }
 
     /** Turn off the desktop's window animations (open, maximize, minimize) for motion sensitivity. */
     var reduceMotion: Boolean
         get() = sp.getBoolean("reduceMotion", false)
-        set(v) = sp.edit().putBoolean("reduceMotion", v).apply()
+        set(v) = persist { putBoolean("reduceMotion", v) }
 
     /** Open the touchpad on the phone when a monitor is connected and no mouse is attached. */
     var autoTouchpad: Boolean
         get() = sp.getBoolean("autoTouchpad", true)
-        set(v) = sp.edit().putBoolean("autoTouchpad", v).apply()
+        set(v) = persist { putBoolean("autoTouchpad", v) }
 
     /** On-screen touchpad pointer speed in percent (20..300, 100 is default). */
     var touchpadSensitivity: Int
-        get() = sp.getInt("touchpadSensitivity", 100).coerceIn(TouchpadMath.MIN_SENSITIVITY, TouchpadMath.MAX_SENSITIVITY)
-        set(v) = sp.edit().putInt("touchpadSensitivity", v.coerceIn(TouchpadMath.MIN_SENSITIVITY, TouchpadMath.MAX_SENSITIVITY)).apply()
+        get() = _tpSensitivity
+        set(v) {
+            val c = v.coerceIn(TouchpadMath.MIN_SENSITIVITY, TouchpadMath.MAX_SENSITIVITY)
+            _tpSensitivity = c
+            persist { putInt("touchpadSensitivity", c) }
+        }
+
+    fun previewTouchpadSensitivity(v: Int) {
+        if (!ready) return
+        _tpSensitivity = v.coerceIn(TouchpadMath.MIN_SENSITIVITY, TouchpadMath.MAX_SENSITIVITY)
+    }
 
     /** Two-finger scroll speed in percent (25..250, 100 is default). */
     var touchpadScrollSpeed: Int
-        get() = sp.getInt("touchpadScrollSpeed", 100).coerceIn(TouchpadMath.MIN_SCROLL_SPEED, TouchpadMath.MAX_SCROLL_SPEED)
-        set(v) = sp.edit().putInt("touchpadScrollSpeed", v.coerceIn(TouchpadMath.MIN_SCROLL_SPEED, TouchpadMath.MAX_SCROLL_SPEED)).apply()
+        get() = _tpScrollSpeed
+        set(v) {
+            val c = v.coerceIn(TouchpadMath.MIN_SCROLL_SPEED, TouchpadMath.MAX_SCROLL_SPEED)
+            _tpScrollSpeed = c
+            persist { putInt("touchpadScrollSpeed", c) }
+        }
+
+    fun previewTouchpadScrollSpeed(v: Int) {
+        if (!ready) return
+        _tpScrollSpeed = v.coerceIn(TouchpadMath.MIN_SCROLL_SPEED, TouchpadMath.MAX_SCROLL_SPEED)
+    }
 
     /** MacBook-style speed curve: slow moves are extra precise, fast flicks cross the monitor. */
     var touchpadAccel: Boolean
-        get() = sp.getBoolean("touchpadAccel", true)
-        set(v) = sp.edit().putBoolean("touchpadAccel", v).apply()
+        get() = _tpAccel
+        set(v) { _tpAccel = v; persist { putBoolean("touchpadAccel", v) } }
 
     /** Content follows your fingers (macOS / phone style). */
     var touchpadNaturalScroll: Boolean
-        get() = sp.getBoolean("touchpadNaturalScroll", true)
-        set(v) = sp.edit().putBoolean("touchpadNaturalScroll", v).apply()
+        get() = _tpNaturalScroll
+        set(v) { _tpNaturalScroll = v; persist { putBoolean("touchpadNaturalScroll", v) } }
 
     /** Glide briefly after lifting two fingers from a fast scroll. */
     var touchpadInertia: Boolean
-        get() = sp.getBoolean("touchpadInertia", true)
-        set(v) = sp.edit().putBoolean("touchpadInertia", v).apply()
+        get() = _tpInertia
+        set(v) { _tpInertia = v; persist { putBoolean("touchpadInertia", v) } }
 
     /** Tap the touchpad surface to click instead of pressing the bottom buttons. */
     var touchpadTapClick: Boolean
-        get() = sp.getBoolean("touchpadTapClick", true)
-        set(v) = sp.edit().putBoolean("touchpadTapClick", v).apply()
+        get() = _tpTapClick
+        set(v) { _tpTapClick = v; persist { putBoolean("touchpadTapClick", v) } }
 
     /** Drag windows and selections with three fingers without holding a button. */
     var touchpadThreeFingerDrag: Boolean
-        get() = sp.getBoolean("touchpadThreeFingerDrag", false)
-        set(v) = sp.edit().putBoolean("touchpadThreeFingerDrag", v).apply()
+        get() = _tpThreeFingerDrag
+        set(v) { _tpThreeFingerDrag = v; persist { putBoolean("touchpadThreeFingerDrag", v) } }
 
     /** Taptic-style micro vibrations on clicks, snaps, and gesture detents. */
     var touchpadHaptics: Boolean
-        get() = sp.getBoolean("touchpadHaptics", true)
-        set(v) = sp.edit().putBoolean("touchpadHaptics", v).apply()
+        get() = _tpHaptics
+        set(v) { _tpHaptics = v; persist { putBoolean("touchpadHaptics", v) } }
 
     /** Default OLED power mode when opening the touchpad: 0 = Normal, 1 = Dim, 2 = Blackout. */
     var touchpadDefaultOled: Int
-        get() = sp.getInt("touchpadDefaultOled", 0).coerceIn(0, 2)
-        set(v) = sp.edit().putInt("touchpadDefaultOled", v.coerceIn(0, 2)).apply()
+        get() = _tpDefaultOled
+        set(v) { val c = v.coerceIn(0, 2); _tpDefaultOled = c; persist { putInt("touchpadDefaultOled", c) } }
 
     /** Screen brightness percentage (1..50) used when the touchpad is in Dim mode. */
     var touchpadDimBrightness: Int
-        get() = sp.getInt("touchpadDimBrightness", 3).coerceIn(1, 50)
-        set(v) = sp.edit().putInt("touchpadDimBrightness", v.coerceIn(1, 50)).apply()
+        get() = _tpDimBrightness
+        set(v) { val c = v.coerceIn(1, 50); _tpDimBrightness = c; persist { putInt("touchpadDimBrightness", c) } }
+
+    fun previewTouchpadDimBrightness(v: Int) {
+        if (!ready) return
+        _tpDimBrightness = v.coerceIn(1, 50)
+    }
 
     /** Auto-enter OLED Blackout after N seconds of no touch (0 = off, up to 300). */
     var touchpadIdleBlackout: Int
-        get() = sp.getInt("touchpadIdleBlackout", 0).coerceIn(0, 300)
-        set(v) = sp.edit().putInt("touchpadIdleBlackout", v.coerceIn(0, 300)).apply()
+        get() = _tpIdleBlackout
+        set(v) { val c = v.coerceIn(0, 300); _tpIdleBlackout = c; persist { putInt("touchpadIdleBlackout", c) } }
 
     /** Draw subtle accent halos only while fingers are touching the pad. */
     var touchpadTouchGlow: Boolean
-        get() = sp.getBoolean("touchpadTouchGlow", true)
-        set(v) = sp.edit().putBoolean("touchpadTouchGlow", v).apply()
+        get() = _tpTouchGlow
+        set(v) { _tpTouchGlow = v; persist { putBoolean("touchpadTouchGlow", v) } }
 
     /** Prevent the phone display from sleeping while the touchpad screen is open. */
     var touchpadKeepAwake: Boolean
-        get() = sp.getBoolean("touchpadKeepAwake", true)
-        set(v) = sp.edit().putBoolean("touchpadKeepAwake", v).apply()
+        get() = _tpKeepAwake
+        set(v) { _tpKeepAwake = v; persist { putBoolean("touchpadKeepAwake", v) } }
 
     /** Allow two-finger pinch/spread to send Ctrl+- / Ctrl+= zoom shortcuts. */
     var touchpadPinchZoom: Boolean
-        get() = sp.getBoolean("touchpadPinchZoom", true)
-        set(v) = sp.edit().putBoolean("touchpadPinchZoom", v).apply()
+        get() = _tpPinchZoom
+        set(v) { _tpPinchZoom = v; persist { putBoolean("touchpadPinchZoom", v) } }
 
     /** Allow inward bezel swipes from the left/right edges (Back / Quick Settings). */
     var touchpadEdgeSwipes: Boolean
-        get() = sp.getBoolean("touchpadEdgeSwipes", true)
-        set(v) = sp.edit().putBoolean("touchpadEdgeSwipes", v).apply()
+        get() = _tpEdgeSwipes
+        set(v) { _tpEdgeSwipes = v; persist { putBoolean("touchpadEdgeSwipes", v) } }
+
+    // ---- virtual gamepad preferences ----
+
+    var gamepadPreset: Int
+        get() = _gpPreset
+        set(v) { val c = v.coerceIn(0, 2); _gpPreset = c; persist { putInt("gamepadPreset", c) } }
+
+    var gamepadDeadzone: Int
+        get() = _gpDeadzone
+        set(v) {
+            val c = v.coerceIn(GamepadMath.MIN_DEADZONE_PCT, GamepadMath.MAX_DEADZONE_PCT)
+            _gpDeadzone = c
+            persist { putInt("gamepadDeadzone", c) }
+        }
+
+    fun previewGamepadDeadzone(v: Int) {
+        if (!ready) return
+        _gpDeadzone = v.coerceIn(GamepadMath.MIN_DEADZONE_PCT, GamepadMath.MAX_DEADZONE_PCT)
+    }
+
+    var gamepadCurve: Int
+        get() = _gpCurve
+        set(v) { val c = v.coerceIn(0, 2); _gpCurve = c; persist { putInt("gamepadCurve", c) } }
+
+    var gamepadFloatingStick: Boolean
+        get() = _gpFloatingStick
+        set(v) { _gpFloatingStick = v; persist { putBoolean("gamepadFloatingStick", v) } }
+
+    var gamepadTriggerMode: Int
+        get() = _gpTriggerMode
+        set(v) { val c = v.coerceIn(0, 1); _gpTriggerMode = c; persist { putInt("gamepadTriggerMode", c) } }
+
+    var gamepadSwapShoulders: Boolean
+        get() = _gpSwapShoulders
+        set(v) { _gpSwapShoulders = v; persist { putBoolean("gamepadSwapShoulders", v) } }
+
+    var gamepadDpadBias: Int
+        get() = _gpDpadBias
+        set(v) { val c = v.coerceIn(0, 1); _gpDpadBias = c; persist { putInt("gamepadDpadBias", c) } }
+
+    var gamepadL3Latch: Boolean
+        get() = _gpL3Latch
+        set(v) { _gpL3Latch = v; persist { putBoolean("gamepadL3Latch", v) } }
+
+    var gamepadMiniPad: Boolean
+        get() = _gpMiniPad
+        set(v) { _gpMiniPad = v; persist { putBoolean("gamepadMiniPad", v) } }
 
     /** Bring up the phone's keyboard when a text field is picked on the monitor and no keyboard is attached. */
     var autoKeyboard: Boolean
         get() = sp.getBoolean("autoKeyboard", false)
-        set(v) = sp.edit().putBoolean("autoKeyboard", v).apply()
+        set(v) = persist { putBoolean("autoKeyboard", v) }
 
     /** Omadesk has paired with the phone's Wireless debugging at least once. */
     var paired: Boolean
-        get() = sp.getBoolean("paired", false)
-        set(v) { if (paired != v) sp.edit().putBoolean("paired", v).apply() }
+        get() = if (::sp.isInitialized) sp.getBoolean("paired", false) else false
+        set(v) { if (paired != v) persist { putBoolean("paired", v) } }
 
     /** The first-run setup guide has been finished or skipped. */
     var onboarded: Boolean
-        get() = sp.getBoolean("onboarded", false)
-        set(v) = sp.edit().putBoolean("onboarded", v).apply()
+        get() = if (::sp.isInitialized) sp.getBoolean("onboarded", false) else false
+        set(v) = persist { putBoolean("onboarded", v) }
 
 
     /** Recent Quake console commands, oldest first. */
     var shellHistory: List<String>
         get() = (sp.getString("shellHistory", "") ?: "").split('\n').filter { it.isNotEmpty() }
-        set(v) = sp.edit().putString("shellHistory", v.joinToString("\n")).apply()
+        set(v) = persist { putString("shellHistory", v.joinToString("\n")) }
 
     /** Shortcut overrides as `id=key:mods` pairs; the keymap reads and writes them. */
     var keyOverrides: String
-        get() = sp.getString("keyOverrides", "") ?: ""
-        set(v) = sp.edit().putString("keyOverrides", v).apply()
+        get() {
+            if (ready) return sp.getString("keyOverrides", "") ?: ""
+            return synchronized(initLock) {
+                if (ready) sp.getString("keyOverrides", "") ?: "" else keyOverridesPreInit ?: ""
+            }
+        }
+        set(v) {
+            synchronized(initLock) {
+                if (ready) sp.edit().putString("keyOverrides", v).apply()
+                else keyOverridesPreInit = v
+            }
+        }
 
     /** The chosen desktop theme: an Omarchy theme id, or "dynamic" for the OS palette. */
     var themeName: String
         get() = sp.getString("themeName", Themes.DEFAULT) ?: Themes.DEFAULT
-        set(v) = sp.edit().putString("themeName", v).apply()
+        set(v) = persist { putString("themeName", v) }
 
     /** Bar background: 0 clear, 1 glassy, 2 opaque. */
     var barBackground: Int
         get() = sp.getInt("barBackground", 0)
-        set(v) = sp.edit().putInt("barBackground", v).apply()
+        set(v) = persist { putInt("barBackground", v) }
 
     /** Which edge of the monitor the bar sits on. */
     var barEdge: BarEdge
         get() = BarEdge.entries.firstOrNull { it.name == sp.getString("barEdge", null) } ?: BarEdge.TOP
-        set(v) = sp.edit().putString("barEdge", v.name).apply()
+        set(v) = persist { putString("barEdge", v.name) }
 
     /** Widget order per bar section (see [BarLayout]); empty means the default order. */
     var barOrder: String
         get() = sp.getString("barOrder", "") ?: ""
-        set(v) = sp.edit().putString("barOrder", v).apply()
+        set(v) = persist { putString("barOrder", v) }
 
     /** Dock behaviour: [DOCK_AUTO], [DOCK_ALWAYS] or [DOCK_OFF]. */
     var dockMode: Int
         get() = sp.getInt("dockMode", DOCK_AUTO)
-        set(v) = sp.edit().putInt("dockMode", v).apply()
+        set(v) = persist { putInt("dockMode", v) }
 
     /** Window gaps between tiles. */
     var gaps: Boolean
         get() = sp.getBoolean("gaps", true)
-        set(v) = sp.edit().putBoolean("gaps", v).apply()
+        set(v) = persist { putBoolean("gaps", v) }
 
     /** Tiling window manager on the monitor. */
     var tiling: Boolean
         get() = sp.getBoolean("tiling", true)
-        set(v) = sp.edit().putBoolean("tiling", v).apply()
+        set(v) = persist { putBoolean("tiling", v) }
 
     /** Number of virtual workspaces on the monitor. */
     var wsCount: Int
         get() = sp.getInt("wsCount", 5)
-        set(v) = sp.edit().putInt("wsCount", v).apply()
+        set(v) = persist { putInt("wsCount", v) }
 
     /** Workspace shown last, restored when the desktop comes back. */
     var activeWorkspace: Int
         get() = sp.getInt("activeWorkspace", 1)
-        set(v) = sp.edit().putInt("activeWorkspace", v).apply()
+        set(v) = persist { putInt("activeWorkspace", v) }
 
     /** Workspace remembered for an app (0 = none yet). */
-    fun workspaceOf(pkg: String) = sp.getInt("ws:$pkg", 0)
-    fun setWorkspace(pkg: String, ws: Int) = sp.edit().putInt("ws:$pkg", ws).apply()
+    fun workspaceOf(pkg: String) = if (ready) sp.getInt("ws:$pkg", 0) else 0
+    fun setWorkspace(pkg: String, ws: Int) = persist { putInt("ws:$pkg", ws) }
 
     // Rules are read on every window refresh, so the decoded list is kept until it changes.
-    private var rulesCache: List<AppRule>? = null
+    private val rulesLock = Any()
+    @Volatile private var rulesCache: List<AppRule>? = null
 
     /** Per-app window rules the user set; the shipped defaults live in [Rules]. */
     var rules: List<AppRule>
-        get() = rulesCache ?: decodeRules(sp.getString("rules", null)).also { rulesCache = it }
+        get() {
+            rulesCache?.let { return it }
+            if (!ready) return emptyList()
+            return synchronized(rulesLock) {
+                rulesCache ?: decodeRules(sp.getString("rules", null)).also { rulesCache = it }
+            }
+        }
         set(v) {
-            rulesCache = v
-            sp.edit().putString("rules", encodeRules(v)).apply()
+            val copy = v.toList()
+            synchronized(rulesLock) { rulesCache = copy }
+            persist { putString("rules", encodeRules(copy)) }
         }
 
     fun setRule(rule: AppRule) { rules = Rules.put(rules, rule) }
@@ -296,58 +462,58 @@ object Prefs {
     }
 
     /** Layout of a workspace, as a LayoutKind index. */
-    fun wsLayout(ws: Int) = sp.getInt("wsLayout:$ws", LayoutKind.Dwindle.ordinal)
-    fun setWsLayout(ws: Int, v: Int) = sp.edit().putInt("wsLayout:$ws", v).apply()
+    fun wsLayout(ws: Int) = if (ready) sp.getInt("wsLayout:$ws", LayoutKind.Dwindle.ordinal) else LayoutKind.Dwindle.ordinal
+    fun setWsLayout(ws: Int, v: Int) = persist { putInt("wsLayout:$ws", v) }
 
     /** Master split of a workspace, 0.25..0.75. */
-    fun wsRatio(ws: Int) = sp.getFloat("wsRatio:$ws", 0.5f)
-    fun setWsRatio(ws: Int, v: Float) = sp.edit().putFloat("wsRatio:$ws", v).apply()
+    fun wsRatio(ws: Int) = if (ready) sp.getFloat("wsRatio:$ws", 0.5f) else 0.5f
+    fun setWsRatio(ws: Int, v: Float) = persist { putFloat("wsRatio:$ws", v) }
 
 
     /** Switch the phone to do-not-disturb while a monitor is connected. */
     var dockDnd: Boolean
         get() = sp.getBoolean("dockDnd", false)
-        set(v) = sp.edit().putBoolean("dockDnd", v).apply()
+        set(v) = persist { putBoolean("dockDnd", v) }
 
     /** Navigation settings as they were before full screen changed them ("" = nothing to restore). */
     var navSaved: String
         get() = sp.getString("navSaved", "") ?: ""
-        set(v) = sp.edit().putString("navSaved", v).apply()
+        set(v) = persist { putString("navSaved", v) }
 
     var dndManaged: Boolean
         get() = sp.getBoolean("dndManaged", false)
-        set(v) = sp.edit().putBoolean("dndManaged", v).apply()
+        set(v) = persist { putBoolean("dndManaged", v) }
 
     /** Apps the user last left maximized open maximized again. */
-    fun maximized(pkg: String) = sp.getBoolean("m:$pkg", false)
-    fun setMaximized(pkg: String, v: Boolean) { if (maximized(pkg) != v) sp.edit().putBoolean("m:$pkg", v).apply() }
+    fun maximized(pkg: String) = if (ready) sp.getBoolean("m:$pkg", false) else false
+    fun setMaximized(pkg: String, v: Boolean) { if (maximized(pkg) != v) persist { putBoolean("m:$pkg", v) } }
 
     /** -1 = the user's own photo (stored as wallpaper.jpg), otherwise a built-in preset. */
     var wallpaper: Int
         get() = sp.getInt("wallpaper", 0)
-        set(v) = sp.edit().putInt("wallpaper", v).apply()
+        set(v) = persist { putInt("wallpaper", v) }
 
     /** Launcher icon variant: [ICON_AUTO], [ICON_LIGHT], or [ICON_DARK]. */
     var iconMode: Int
         get() = sp.getInt("iconMode", ICON_AUTO).coerceIn(ICON_AUTO, ICON_DARK)
-        set(v) = sp.edit().putInt("iconMode", v.coerceIn(ICON_AUTO, ICON_DARK)).apply()
+        set(v) = persist { putInt("iconMode", v.coerceIn(ICON_AUTO, ICON_DARK)) }
 
     /** Most recent ADB port that connected, paired with [lastAdbPortBoot] to avoid stale reuse across reboots. */
     var lastAdbPort: Int
         get() = sp.getInt("lastAdbPort", 0)
-        set(v) = sp.edit().putInt("lastAdbPort", v).apply()
+        set(v) = persist { putInt("lastAdbPort", v) }
 
     /** Boot count corresponding to [lastAdbPort]. */
     var lastAdbPortBoot: Int
         get() = sp.getInt("lastAdbPortBoot", -1)
-        set(v) = sp.edit().putInt("lastAdbPortBoot", v).apply()
+        set(v) = persist { putInt("lastAdbPortBoot", v) }
 
     /** Keep Developer options switched off for sensitive apps while keeping ADB toggles usable. */
     var hideDevOptions: Boolean
         get() = sp.getBoolean("hideDevOptions", false)
-        set(v) = sp.edit().putBoolean("hideDevOptions", v).apply()
+        set(v) = persist { putBoolean("hideDevOptions", v) }
 
-    fun bounds(pkg: String): Rect? = sp.getString("b3:$pkg", null)?.let(Rect::unflattenFromString)
+    fun bounds(pkg: String): Rect? = if (ready) sp.getString("b3:$pkg", null)?.let(Rect::unflattenFromString) else null
 
-    fun saveBounds(pkg: String, r: Rect) = sp.edit().putString("b3:$pkg", r.flattenToString()).apply()
+    fun saveBounds(pkg: String, r: Rect) = persist { putString("b3:$pkg", r.flattenToString()) }
 }

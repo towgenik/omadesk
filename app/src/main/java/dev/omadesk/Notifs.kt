@@ -26,8 +26,9 @@ object Notifs {
     var list by mutableStateOf(listOf<Notif>())
         private set
 
-    fun allowed(ctx: Context) =
-        (Settings.Secure.getString(ctx.contentResolver, "enabled_notification_listeners") ?: "").contains(ctx.packageName + "/")
+    fun allowed(ctx: Context): Boolean = (Settings.Secure.getString(ctx.contentResolver, "enabled_notification_listeners") ?: "")
+        .split(':')
+        .any { it.substringBefore('/') == ctx.packageName }
 
     internal fun put(n: Notif) { list = (listOf(n) + list.filter { it.key != n.key }).take(30) }
     internal fun drop(key: String) { list = list.filter { it.key != key } }
@@ -87,8 +88,9 @@ class NotifService : NotificationListenerService() {
         if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return null
         // A ringing call is ongoing: the call banner takes it even though the notification list leaves it out.
         if (sbn.isOngoing && !call) return null
-        val title = n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
-        val text = n.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+        val extras: android.os.Bundle? = n.extras
+        val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val text = extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
         if (title.isEmpty() && text.isEmpty()) return null
         val actions = if (call) {
             n.actions?.mapNotNull { a ->
@@ -115,18 +117,30 @@ class NotifService : NotificationListenerService() {
 
     override fun onListenerDisconnected() { instance = null }
 
+    override fun onDestroy() {
+        if (instance === this) instance = null
+        super.onDestroy()
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        val desk = DeskService.instance?.desk
-        // Calls first: they may be ongoing, which the notification list below leaves out.
-        if (isCall(sbn)) convert(sbn, call = true)?.let { desk?.showCall(it) } else desk?.hideCall(sbn.key)
-        val n = convert(sbn) ?: return
-        val known = Notifs.list.any { it.key == n.key && it.title == n.title && it.text == n.text }
-        Notifs.put(n)
-        if (!known) desk?.showNotification(n)
+        try {
+            val desk = DeskService.instance?.desk
+            // Calls first: they may be ongoing, which the notification list below leaves out.
+            if (isCall(sbn)) convert(sbn, call = true)?.let { desk?.showCall(it) } else desk?.hideCall(sbn.key)
+            val n = convert(sbn) ?: return
+            val known = Notifs.list.any { it.key == n.key && it.title == n.title && it.text == n.text }
+            Notifs.put(n)
+            if (!known) desk?.showNotification(n)
+        } catch (_: Throwable) {
+            // A malformed platform notification must never crash the listener process.
+        }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
-        Notifs.drop(sbn.key)
-        DeskService.instance?.desk?.hideCall(sbn.key)
+        try {
+            Notifs.drop(sbn.key)
+            DeskService.instance?.desk?.hideCall(sbn.key)
+        } catch (_: Throwable) {
+        }
     }
 }

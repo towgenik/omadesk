@@ -27,6 +27,10 @@ object ShellServer {
     const val VERSION = 1
 
     private val associated = HashSet<String>()
+    @Volatile private var appUid = -1
+
+    private fun isAllowedUid(uid: Int): Boolean =
+        uid >= 0 && (uid == 0 || uid == 2000 || (appUid > 0 && uid == appUid))
 
     @JvmStatic
     fun main(args: Array<String>) {
@@ -35,15 +39,19 @@ object ShellServer {
             return
         }
         val allowedUid = args.firstOrNull()?.toIntOrNull() ?: -1
+        if (allowedUid <= 0) {
+            System.err.println("invalid allowed uid: $allowedUid")
+            return
+        }
         if (Looper.myLooper() == null) Looper.prepareMainLooper()
+        appUid = allowedUid
         val server = try {
             LocalServerSocket(SOCKET)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             System.err.println("already running? $e")
             return
         }
         println("omadesk shell server v$VERSION up, serving uid $allowedUid")
-        appUid = allowedUid
         thread(isDaemon = true) {
             while (true) {
                 synchronized(linkLock) {
@@ -59,9 +67,9 @@ object ShellServer {
         }
         while (true) {
             val s = server.accept()
-            val uid = try { s.peerCredentials.uid } catch (e: Exception) { -1 }
-            if (uid != allowedUid && uid != 0 && uid != 2000) {
-                s.close()
+            val uid = try { s.peerCredentials.uid } catch (_: Throwable) { -1 }
+            if (!isAllowedUid(uid)) {
+                try { s.close() } catch (_: Throwable) {}
                 continue
             }
             thread(isDaemon = true) { serve(s) }
@@ -77,14 +85,15 @@ object ShellServer {
     const val TRANSACT_POINTER = 4
     const val TRANSACT_DISPLAY = 5
     const val TRANSACT_GAMEPAD = 6
-    private var appUid = -1
     @Volatile private var appLinked = false
     private val linkLock = Object()
+    private var appClient: IBinder? = null
+    private var appDeath: IBinder.DeathRecipient? = null
 
     private val service = object : android.os.Binder() {
         override fun onTransact(code: Int, data: android.os.Parcel, reply: android.os.Parcel?, flags: Int): Boolean {
             val uid = getCallingUid()
-            if (uid != appUid && uid != 0 && uid != 2000) return false
+            if (!isAllowedUid(uid)) return false
             when (code) {
                 TRANSACT_REQUEST -> {
                     val line = data.readString() ?: ""
@@ -102,9 +111,17 @@ object ShellServer {
                         val snap = atmCall("takeTaskSnapshot", data.readInt(), false)
                         snap?.javaClass?.getMethod("getHardwareBuffer")?.invoke(snap) as? android.hardware.HardwareBuffer
                     } catch (t: Throwable) { null }
-                    if (buffer == null) reply?.writeInt(0) else {
-                        reply?.writeInt(1)
-                        buffer.writeToParcel(reply!!, 0)
+                    if (buffer == null) {
+                        reply?.writeInt(0)
+                    } else {
+                        try {
+                            if (reply != null) {
+                                reply.writeInt(1)
+                                buffer.writeToParcel(reply, 0)
+                            }
+                        } finally {
+                            try { buffer.close() } catch (_: Throwable) {}
+                        }
                     }
                     return true
                 }
@@ -113,28 +130,84 @@ object ShellServer {
                     return true
                 }
                 TRANSACT_GAMEPAD -> {
-                    Gamepad.event(data.readInt(), data.readInt(), data.readInt(), data.readInt())
+                    val buttons = data.readInt()
+                    val hatAndLt = data.readInt()
+                    val lxy = data.readInt()
+                    val rxy = data.readInt()
+                    val rt = data.readInt()
+                    Gamepad.report(
+                        buttons = buttons,
+                        hat = hatAndLt and 0xFF,
+                        lx = lxy and 0xFFFF,
+                        ly = (lxy ushr 16) and 0xFFFF,
+                        rx = rxy and 0xFFFF,
+                        ry = (rxy ushr 16) and 0xFFFF,
+                        lt = (hatAndLt ushr 8) and 0x7FFF,
+                        rt = rt and 0x7FFF,
+                    )
                     return true
                 }
                 TRANSACT_DISPLAY -> {
+                    var surface: android.view.Surface? = null
                     val id = try {
-                        val surface = android.view.Surface.CREATOR.createFromParcel(data)
-                        DesktopDisplay.create(surface, data.readInt(), data.readInt(), data.readInt())
+                        val s = android.view.Surface.CREATOR.createFromParcel(data)
+                        surface = s
+                        DesktopDisplay.create(s, data.readInt(), data.readInt(), data.readInt())
                     } catch (t: Throwable) {
                         val c = (t as? java.lang.reflect.InvocationTargetException)?.targetException ?: t
                         System.err.println("desktop display: $c")
                         -1
+                    } finally {
+                        try { surface?.release() } catch (_: Throwable) {}
                     }
                     reply?.writeInt(id)
                     return true
                 }
                 TRANSACT_REGISTER -> {
-                    val client = data.readStrongBinder()
-                    appLinked = true
-                    client?.linkToDeath({
-                        appLinked = false
-                        synchronized(linkLock) { linkLock.notifyAll() }
-                    }, 0)
+                    val client = try { data.readStrongBinder() } catch (_: Throwable) { null }
+                    if (client == null) {
+                        synchronized(linkLock) {
+                            appLinked = false
+                            linkLock.notifyAll()
+                        }
+                        return true
+                    }
+                    val recipient = IBinder.DeathRecipient {
+                        synchronized(linkLock) {
+                            if (appClient === client) {
+                                appClient = null
+                                appDeath = null
+                                appLinked = false
+                                linkLock.notifyAll()
+                            }
+                        }
+                    }
+                    var linked = false
+                    try {
+                        client.linkToDeath(recipient, 0)
+                        linked = true
+                    } catch (_: android.os.RemoteException) {
+                    } catch (_: Throwable) {
+                    }
+                    var oldClient: IBinder? = null
+                    var oldDeath: IBinder.DeathRecipient? = null
+                    synchronized(linkLock) {
+                        if (linked) {
+                            oldClient = appClient
+                            oldDeath = appDeath
+                            appClient = client
+                            appDeath = recipient
+                            appLinked = true
+                        } else {
+                            appLinked = false
+                            linkLock.notifyAll()
+                        }
+                    }
+                    val oc = oldClient
+                    val od = oldDeath
+                    if (oc != null && od != null && oc !== client) {
+                        try { oc.unlinkToDeath(od, 0) } catch (_: Throwable) {}
+                    }
                     return true
                 }
             }
@@ -144,11 +217,15 @@ object ShellServer {
 
     /** Hands our binder to the app by calling its content provider (which also starts the app if needed). */
     private fun sendBinder() {
+        if (appUid <= 0) return
         val am = Class.forName("android.app.ActivityManager").getMethod("getService").invoke(null)!!
         val token = android.os.Binder()
         val get = am.javaClass.methods.first { it.name == "getContentProviderExternal" && it.parameterTypes.size == 4 }
         val holder = get.invoke(am, AUTHORITY, 0, token, "omadesk") ?: return
         try {
+            val info = field(holder, "info")
+            val appInfo = field(info, "applicationInfo")
+            if ((field(appInfo, "uid") as? Int) != appUid) return
             val provider = field(holder, "provider") ?: return
             val extras = android.os.Bundle()
             extras.putBinder("binder", service)
@@ -164,12 +241,17 @@ object ShellServer {
 
     private fun call(line: String): String {
         val s = LocalSocket()
-        s.connect(LocalSocketAddress(SOCKET, LocalSocketAddress.Namespace.ABSTRACT))
-        val out = PrintWriter(s.outputStream, true)
-        out.println(line)
-        val r = BufferedReader(InputStreamReader(s.inputStream)).readLine()
-        s.close()
-        return r ?: "err\tno reply"
+        try {
+            s.connect(LocalSocketAddress(SOCKET, LocalSocketAddress.Namespace.ABSTRACT))
+            val peerUid = try { s.peerCredentials.uid } catch (_: Throwable) { -1 }
+            if (peerUid != 0 && peerUid != 2000) throw SecurityException("untrusted helper uid $peerUid")
+            val out = PrintWriter(s.outputStream, true)
+            out.println(line)
+            val r = BufferedReader(InputStreamReader(s.inputStream)).readLine()
+            return r ?: "err\tno reply"
+        } finally {
+            try { s.close() } catch (_: Throwable) {}
+        }
     }
 
     private fun serve(s: LocalSocket) {
@@ -208,22 +290,24 @@ object ShellServer {
         "panel" -> { panel(a[1].toInt()); "" }
         "fixnav" -> fixNav()
         "displays" -> displays()
-        "display_release" -> { DesktopDisplay.release(); "" }
+        "display_release" -> { DesktopDisplay.release(a.getOrNull(1)?.toIntOrNull() ?: -1); "" }
         "display_resize" -> { DesktopDisplay.resize(a[1].toInt(), a[2].toInt(), a[3].toInt()); "" }
         "density" -> density(a[1].toInt(), a.getOrNull(2)?.toIntOrNull())
         "imepolicy" -> imePolicy(a[1].toInt(), a.getOrNull(2)?.toIntOrNull())
         "pointer_start" -> Pointer.start(a[1].toInt())
         "pointer_stop" -> { Pointer.stop(); "" }
         "pointer" -> { Pointer.event(a[1].toInt(), a[2].toInt(), a[3].toInt()); "" }
-        "gamepad_start" -> Gamepad.start()
+        "gamepad_start" -> Gamepad.start(a.getOrNull(1)?.toIntOrNull() ?: -1)
         "gamepad_stop" -> { Gamepad.stop(); "" }
+        "gamepad_disassociate" -> { Gamepad.disassociate(); "" }
+        "gamepad_status" -> Gamepad.status()
         "text" -> typeText(a[1].toInt(), a.drop(2).joinToString("\t"))
         "key" -> { key(a[1].toInt(), a[2].toInt(), a.getOrNull(3)?.toIntOrNull() ?: 0); "" }
         "clip" -> clip(a.getOrNull(1) ?: "get")
         "shot" -> shot(a[1].toInt())
         "capture" -> capture(a[1].toInt(), a[2])
         "record" -> Recorder.command(a.drop(1))
-        "sh" -> sh(a.drop(1).joinToString(" "))
+        "sh" -> sh(a.drop(1).joinToString("\t"))
         else -> throw IllegalArgumentException("unknown command ${a[0]}")
     }
 
@@ -233,8 +317,13 @@ object ShellServer {
         Class.forName("android.app.ActivityTaskManager").getMethod("getService").invoke(null)!!
     }
 
+    private val atmMethodCache = java.util.concurrent.ConcurrentHashMap<String, java.lang.reflect.Method>()
+
     private fun atmCall(name: String, vararg args: Any?): Any? {
-        val m = atm.javaClass.methods.first { it.name == name && it.parameterTypes.size == args.size }
+        val key = "$name#${args.size}"
+        val m = atmMethodCache.getOrPut(key) {
+            atm.javaClass.methods.first { it.name == name && it.parameterTypes.size == args.size }
+        }
         return m.invoke(atm, *args)
     }
 
@@ -398,22 +487,38 @@ object ShellServer {
         480
     }
 
+    private val displayIdRegex = Regex("[0-9]+")
+
     /** Resolve the SurfaceFlinger display ID for screencap/screenrecord, supporting both physical and virtual displays. */
     private fun sfDisplayId(displayId: Int): String {
         val unique = displayUniqueId(displayId) ?: throw IllegalStateException("no display")
-        if (unique.startsWith("local:")) return unique.substringAfter("local:")
+        if (unique.startsWith("local:")) {
+            val id = unique.substringAfter("local:")
+            require(displayIdRegex.matches(id)) { "bad display id" }
+            return id
+        }
         val dump = sh("dumpsys SurfaceFlinger --display-id")
         val rx = Regex("""Display\s+(\d+)\s+\(Virtual display\)""")
         val virtuals = rx.findAll(dump).map { it.groupValues[1] }.toList()
-        return virtuals.lastOrNull() ?: throw IllegalStateException("no surfaceflinger id for display $displayId")
+        val id = virtuals.lastOrNull() ?: throw IllegalStateException("no surfaceflinger id for display $displayId")
+        require(displayIdRegex.matches(id)) { "bad display id" }
+        return id
     }
 
     /** Saves a PNG of one display to the phone's Pictures/Screenshots folder and returns its path. */
     private fun shot(displayId: Int): String {
         val physical = sfDisplayId(displayId)
         val name = "Omadesk_" + java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date()) + ".png"
-        val path = "/sdcard/Pictures/Screenshots/$name"
-        sh("mkdir -p /sdcard/Pictures/Screenshots; screencap -d $physical -p $path; am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://$path >/dev/null 2>&1")
+        val dir = "/sdcard/Pictures/Screenshots"
+        val path = "$dir/$name"
+        try { java.io.File(dir).mkdirs() } catch (_: Throwable) {}
+        val r = runProcess(15_000L, 64 * 1024, "screencap", "-d", physical, "-p", path)
+        if (r.timedOut || r.exit != 0 || java.io.File(path).length() <= 0) {
+            throw IllegalStateException("screencap failed")
+        }
+        try {
+            runProcess(10_000L, 16 * 1024, "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE", "-d", "file://$path")
+        } catch (_: Throwable) {}
         return path
     }
 
@@ -423,11 +528,31 @@ object ShellServer {
      * publishes the result itself.
      */
     private fun capture(displayId: Int, path: String): String {
-        if (path.contains('\'') || path.contains('\n')) throw IllegalArgumentException("bad path")
+        val canonical = validateCapturePath(path)
         val physical = sfDisplayId(displayId)
-        val out = sh("screencap -d $physical -p '$path' && test -s '$path' || echo failed")
-        if (out.contains("failed")) throw IllegalStateException("screencap failed")
+        val r = runProcess(15_000L, 64 * 1024, "screencap", "-d", physical, "-p", canonical)
+        if (r.timedOut || r.exit != 0 || java.io.File(canonical).length() <= 0) {
+            throw IllegalStateException("screencap failed")
+        }
         return path
+    }
+
+    private fun validateCapturePath(path: String): String {
+        if (path.isEmpty() || path.indexOf('\u0000') >= 0) throw IllegalArgumentException("bad path")
+        val target = try {
+            java.io.File(path).canonicalFile
+        } catch (_: Throwable) {
+            throw IllegalArgumentException("bad path")
+        }
+        val base = try {
+            java.io.File(android.os.Environment.getExternalStorageDirectory(), "Android/data/dev.omadesk/files").canonicalFile
+        } catch (_: Throwable) {
+            throw IllegalStateException("no external storage")
+        }
+        if (target.path != base.path && !target.path.startsWith(base.path + java.io.File.separator)) {
+            throw SecurityException("capture path outside app files")
+        }
+        return target.path
     }
 
     /**
@@ -439,26 +564,35 @@ object ShellServer {
     object Recorder {
         private const val DIR = "/sdcard/Movies/Omadesk"
         private const val DEFAULT_LIMIT = 180
-        private var proc: Process? = null
-        private var path: String? = null
-        private var pid = -1
-        private var endsAt = 0L
+
+        private class Session(
+            val p: Process,
+            val pid: Int,
+            val file: String,
+            val endsAt: Long,
+        ) {
+            @Volatile var running = true
+            @Volatile var stopRequested = false
+            var result: String? = null
+            val done = java.util.concurrent.CountDownLatch(1)
+        }
+
+        private var session: Session? = null
         private var lastSaved: String? = null
         private var displayIdSupported: Boolean? = null
 
-        @Synchronized
         fun command(args: List<String>): String = when (args.firstOrNull()) {
             "start" -> start(args.getOrNull(1)?.toIntOrNull() ?: throw IllegalArgumentException("no display"), args.getOrNull(2)?.toIntOrNull())
             "stop" -> stop()
             else -> status()
         }
 
-        private fun secondsLeft() = ((endsAt - android.os.SystemClock.uptimeMillis()) / 1000).coerceAtLeast(0)
+        private fun secondsLeft(s: Session) = ((s.endsAt - android.os.SystemClock.uptimeMillis()) / 1000).coerceAtLeast(0)
 
         @Synchronized
         private fun status(): String {
-            val p = proc
-            if (p != null && p.isAlive) return "recording\t$path\t${secondsLeft()}"
+            val s = session
+            if (s != null && s.running) return "recording\t${s.file}\t${secondsLeft(s)}"
             val saved = lastSaved
             lastSaved = null
             return if (saved != null) "saved\t$saved" else "idle"
@@ -466,77 +600,143 @@ object ShellServer {
 
         @Synchronized
         private fun start(displayId: Int, seconds: Int?): String {
-            val p = proc
-            if (p != null && p.isAlive) return "recording\t$path\t${secondsLeft()}"
-            proc = null
-            path = null
-            pid = -1
+            val cur = session
+            if (cur != null && cur.running) return "recording\t${cur.file}\t${secondsLeft(cur)}"
+            session = null
             lastSaved = null
             val limit = (seconds ?: DEFAULT_LIMIT).coerceIn(5, DEFAULT_LIMIT)
             val physical = sfDisplayId(displayId)
-            sh("mkdir -p $DIR")
+            try { java.io.File(DIR).mkdirs() } catch (_: Throwable) {}
             val file = "$DIR/Omadesk_" + java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date()) + ".mp4"
             // Without --display-id screenrecord falls back to the phone's screen: record anyway, and say which.
             val onMonitor = supportsDisplayId()
-            val display = if (onMonitor) "--display-id $physical " else ""
             // sh prints its pid and execs screenrecord, so that pid is the recorder's own (no pidof guessing).
-            val child = ProcessBuilder("sh", "-c", "echo \$\$; exec screenrecord $display--time-limit $limit '$file'")
-                .redirectErrorStream(true).start()
-            val out = child.inputStream.bufferedReader()
-            pid = out.readLine()?.trim()?.toIntOrNull() ?: -1
-            proc = child
-            path = file
-            endsAt = android.os.SystemClock.uptimeMillis() + limit * 1000L
-            thread(isDaemon = true) { try { val buf = CharArray(4096); while (out.read(buf) >= 0) {} } catch (_: Throwable) {} }
-            thread(isDaemon = true) { finish(child, file) }
+            // All arguments after "_" are passed positionally; nothing is interpolated into the shell script.
+            val argv = ArrayList<String>()
+            argv += "sh"
+            argv += "-c"
+            argv += "echo \$\$; exec \"\$@\""
+            argv += "_"
+            argv += "screenrecord"
+            if (onMonitor) {
+                argv += "--display-id"
+                argv += physical
+            }
+            argv += "--time-limit"
+            argv += limit.toString()
+            argv += file
+            val child = ProcessBuilder(argv).redirectErrorStream(true).start()
+            val reader = child.inputStream.bufferedReader()
+            val childPid = try { reader.readLine()?.trim()?.toIntOrNull() ?: -1 } catch (_: Throwable) { -1 }
+            val s = Session(child, childPid, file, android.os.SystemClock.uptimeMillis() + limit * 1000L)
+            session = s
+            thread(isDaemon = true, name = "screenrecord-drain") {
+                try {
+                    reader.use { r ->
+                        val buf = CharArray(4096)
+                        while (r.read(buf) >= 0) {}
+                    }
+                } catch (_: Throwable) {}
+            }
+            thread(isDaemon = true, name = "screenrecord-finish") { runSession(s) }
             return "started\t$file\t$limit\t${if (onMonitor) "monitor" else "phone"}"
+        }
+
+        /**
+         * Owns every waitFor()/signal for one recording, so a PID is never signalled after it can have been
+         * reaped and reused. stop() only sets stopRequested and waits on the session latch.
+         */
+        private fun runSession(s: Session) {
+            var stopped = false
+            try {
+                while (true) {
+                    val exited = try {
+                        s.p.waitFor(100, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    } catch (_: Throwable) {
+                        true
+                    }
+                    if (exited) break
+                    val requested = synchronized(this) { s.stopRequested }
+                    if (requested) {
+                        stopped = true
+                        val signaled = if (s.pid > 0) {
+                            try {
+                                android.system.Os.kill(s.pid, android.system.OsConstants.SIGINT)
+                                true
+                            } catch (_: Throwable) { false }
+                        } else false
+                        if (!signaled) {
+                            try { s.p.destroy() } catch (_: Throwable) {}
+                        }
+                        try {
+                            if (!s.p.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)) {
+                                try { s.p.destroy() } catch (_: Throwable) {}
+                                if (!s.p.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                                    try { s.p.destroyForcibly() } catch (_: Throwable) {}
+                                    try { s.p.waitFor(2, java.util.concurrent.TimeUnit.SECONDS) } catch (_: Throwable) {}
+                                }
+                            }
+                        } catch (_: Throwable) {
+                            try { s.p.destroyForcibly() } catch (_: Throwable) {}
+                        }
+                        break
+                    }
+                }
+            } catch (_: Throwable) {
+                try { s.p.destroyForcibly() } catch (_: Throwable) {}
+            } finally {
+                s.running = false
+                val savedOk = try { scan(s.file) } catch (_: Throwable) { false }
+                synchronized(this) {
+                    val wasCurrent = session === s
+                    if (wasCurrent) session = null
+                    if (stopped || s.stopRequested) {
+                        s.result = if (savedOk) "saved\t${s.file}" else "failed\t${s.file}"
+                    } else if (wasCurrent && savedOk) {
+                        lastSaved = s.file
+                    }
+                    s.done.countDown()
+                }
+            }
         }
 
         /**
          * Stops the current recording and waits for the file to be finalized. Runs on the request's own
          * thread: the caller must not be the UI thread (the app sends it on a second executor).
          */
-        @Synchronized
         private fun stop(): String {
-            val p = proc ?: return "idle"
-            val file = path ?: return "idle"
-            val childPid = pid
-            proc = null
-            path = null
-            pid = -1
-            lastSaved = null
-            if (p.isAlive) {
-                try {
-                    if (childPid > 0) android.system.Os.kill(childPid, android.system.OsConstants.SIGINT) else p.destroy()
-                } catch (_: Throwable) {
-                    p.destroy()
-                }
+            val s: Session = synchronized(this) {
+                val cur = session ?: return "idle"
+                cur.stopRequested = true
+                cur
             }
             try {
-                if (!p.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)) {
-                    p.destroy()
-                    p.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)
+                if (!s.done.await(15, java.util.concurrent.TimeUnit.SECONDS)) {
+                    try { s.p.destroyForcibly() } catch (_: Throwable) {}
+                    if (!s.done.await(3, java.util.concurrent.TimeUnit.SECONDS)) {
+                        synchronized(this) { if (session === s) session = null }
+                        return if (try { scan(s.file) } catch (_: Throwable) { false }) "saved\t${s.file}" else "failed\t${s.file}"
+                    }
                 }
-            } catch (_: Throwable) {}
-            return if (scan(file)) "saved\t$file" else "failed\t$file"
-        }
-
-        /** A recording that ended on its own (time limit): publish it and hand the path to the next status call. */
-        private fun finish(p: Process, file: String) {
-            try { p.waitFor() } catch (_: Throwable) {}
-            synchronized(this) {
-                if (proc !== p) return
-                proc = null
-                path = null
-                pid = -1
-                if (scan(file)) lastSaved = file
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
             }
+            val result: String? = synchronized(this) {
+                if (session === s) session = null
+                val r = s.result
+                s.result = null
+                r
+            }
+            if (result != null) return result
+            return if (try { scan(s.file) } catch (_: Throwable) { false }) "saved\t${s.file}" else "failed\t${s.file}"
         }
 
         /** Publishes [file] to MediaStore with the same broadcast shot() uses; false if there is no usable file. */
         private fun scan(file: String): Boolean {
             if (java.io.File(file).length() <= 0) return false
-            sh("am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://$file >/dev/null 2>&1")
+            try {
+                runProcess(10_000L, 16 * 1024, "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE", "-d", "file://$file")
+            } catch (_: Throwable) {}
             return true
         }
 
@@ -592,6 +792,11 @@ object ShellServer {
         } catch (t: Throwable) { null }
     }
 
+    private val wcMethodCache = java.util.concurrent.ConcurrentHashMap<String, java.lang.reflect.Method>()
+
+    private fun wcMethod(wc: Any, name: String): java.lang.reflect.Method =
+        wcMethodCache.getOrPut("${wc.javaClass.name}#$name") { wc.javaClass.getMethod(name) }
+
     private fun tasks(displayId: Int): String {
         val raw = atmCall("getTasks", 200, false, false, displayId) as List<*>
         // getTasks is in most-recently-used order; what is drawn on top is the stacking order.
@@ -610,8 +815,8 @@ object ShellServer {
             o.put("visible", field(t, "isVisible") ?: false)
             o.put("focused", field(t, "isFocused") ?: false)
             val wc = field(field(t, "configuration"), "windowConfiguration")
-            val b = wc?.javaClass?.getMethod("getBounds")?.invoke(wc) as? Rect
-            o.put("mode", wc?.javaClass?.getMethod("getWindowingMode")?.invoke(wc) ?: 0)
+            val b = wc?.let { wcMethod(it, "getBounds").invoke(it) } as? Rect
+            o.put("mode", wc?.let { wcMethod(it, "getWindowingMode").invoke(it) } ?: 0)
             o.put("resizeable", field(t, "isResizeable") ?: true)
             // The app's own minimum: TaskInfo computes it; the top activity's WindowLayout is the public fallback.
             val wl = field(field(t, "topActivityInfo"), "windowLayout")
@@ -716,9 +921,7 @@ object ShellServer {
 
     // ---- phone panel power (the monitor keeps running) ----
 
-    private fun panel(mode: Int) {
-        val unique = displayUniqueId(0) ?: throw IllegalStateException("no default display")
-        val physicalId = unique.substringAfter("local:").toLong()
+    private val panelDisplayControl: Class<*> by lazy {
         val factory = Class.forName("com.android.internal.os.ClassLoaderFactory")
         val cl = factory.getDeclaredMethod(
             "createClassLoader", String::class.java, String::class.java, String::class.java,
@@ -728,7 +931,17 @@ object ShellServer {
         val load = Runtime::class.java.getDeclaredMethod("loadLibrary0", Class::class.java, String::class.java)
         load.isAccessible = true
         try { load.invoke(Runtime.getRuntime(), dc, "android_servers") } catch (_: Throwable) {}
-        val token = dc.getMethod("getPhysicalDisplayToken", Long::class.javaPrimitiveType).invoke(null, physicalId) as IBinder
+        dc
+    }
+    private val panelTokenMethod by lazy {
+        panelDisplayControl.getMethod("getPhysicalDisplayToken", Long::class.javaPrimitiveType)
+    }
+
+    private fun panel(mode: Int) {
+        val unique = displayUniqueId(0) ?: throw IllegalStateException("no default display")
+        val local = unique.substringAfter("local:", missingDelimiterValue = "")
+        val physicalId = local.toLongOrNull() ?: throw IllegalStateException("bad default display id")
+        val token = panelTokenMethod.invoke(null, physicalId) as IBinder
         Class.forName("android.view.SurfaceControl")
             .getMethod("setDisplayPowerMode", IBinder::class.java, Int::class.javaPrimitiveType).invoke(null, token, mode)
     }
@@ -798,7 +1011,8 @@ object ShellServer {
         }
 
         @Synchronized
-        fun release() {
+        fun release(expectedId: Int = -1) {
+            if (expectedId > 0 && expectedId != id) return
             val cb = callback ?: return
             callback = null
             id = -1
@@ -819,141 +1033,492 @@ object ShellServer {
      */
     object Pointer {
         const val MOVE = 0; const val SCROLL = 1; const val BUTTON = 2
+        private val lifecycleLock = Any()
+        private val ioLock = Any()
         private var proc: Process? = null
-        private var out: java.io.Writer? = null
+        private var out: java.io.BufferedOutputStream? = null
+        private val prefix = """{"id":1,"command":"inject","events":[""".toByteArray(Charsets.US_ASCII)
+        private val suffix = """]}""".plus("\n").toByteArray(Charsets.US_ASCII)
+        private val buf = ByteArray(128)
 
-        @Synchronized
         fun start(displayId: Int): String {
-            if (proc?.isAlive != true) {
-                val p = ProcessBuilder("uinput", "-").redirectErrorStream(true).start()
-                proc = p
-                out = p.outputStream.writer()
-                thread(isDaemon = true) { try { p.inputStream.copyTo(java.io.OutputStream.nullOutputStream()) } catch (_: Throwable) {} }
-                // EV_KEY + EV_REL; left/right/middle buttons; X, Y, horizontal wheel, wheel.
-                write("""{"id":1,"command":"register","name":"Omadesk Touchpad","vid":6353,"pid":20107,"bus":"usb","configuration":[{"type":100,"data":[1,2]},{"type":101,"data":[272,273,274]},{"type":102,"data":[0,1,6,8]}]}""")
-                Thread.sleep(900)
+            synchronized(lifecycleLock) {
+                var alive = false
+                var oldP: Process? = null
+                var oldO: java.io.BufferedOutputStream? = null
+                synchronized(ioLock) {
+                    alive = proc?.isAlive == true && out != null
+                    if (!alive) {
+                        oldP = proc
+                        oldO = out
+                        proc = null
+                        out = null
+                    }
+                }
+                if (!alive) {
+                    try { oldO?.close() } catch (_: Throwable) {}
+                    try { oldP?.destroy() } catch (_: Throwable) {}
+                    val p = ProcessBuilder("uinput", "-").redirectErrorStream(true).start()
+                    val newOut = java.io.BufferedOutputStream(p.outputStream, 512)
+                    try {
+                        thread(isDaemon = true, name = "uinput-drain") {
+                            try { p.inputStream.copyTo(java.io.OutputStream.nullOutputStream()) } catch (_: Throwable) {}
+                        }
+                        // EV_KEY + EV_REL; left/right/middle buttons; X, Y, horizontal wheel, wheel.
+                        val register = """{"id":1,"command":"register","name":"Omadesk Touchpad","vid":6353,"pid":20107,"bus":"usb","configuration":[{"type":100,"data":[1,2]},{"type":101,"data":[272,273,274]},{"type":102,"data":[0,1,6,8]}]}"""
+                        newOut.write(register.toByteArray(Charsets.US_ASCII))
+                        newOut.write('\n'.code)
+                        newOut.flush()
+                        Thread.sleep(900)
+                        if (!p.isAlive) throw IllegalStateException("uinput exited during start")
+                        synchronized(ioLock) {
+                            proc = p
+                            out = newOut
+                        }
+                    } catch (t: Throwable) {
+                        if (t is InterruptedException) Thread.currentThread().interrupt()
+                        try { newOut.close() } catch (_: Throwable) {}
+                        try { p.destroy() } catch (_: Throwable) {}
+                        throw t
+                    }
+                }
+                return mouse(displayId)
             }
-            return mouse(displayId)
         }
 
-        @Synchronized
         fun stop() {
-            try { out?.close() } catch (_: Throwable) {}
-            try { proc?.destroy() } catch (_: Throwable) {}
-            proc = null
-            out = null
+            synchronized(lifecycleLock) {
+                var p: Process? = null
+                var o: java.io.BufferedOutputStream? = null
+                synchronized(ioLock) {
+                    p = proc
+                    o = out
+                    proc = null
+                    out = null
+                }
+                try { o?.close() } catch (_: Throwable) {}
+                try { p?.destroy() } catch (_: Throwable) {}
+            }
         }
 
-        @Synchronized
-        private fun write(line: String) {
-            val o = out ?: return
-            try {
-                o.write(line)
-                o.write("\n")
-                o.flush()
-            } catch (t: Throwable) {
-                stop()
+        private fun putAsciiInt(arr: ByteArray, pos: Int, value: Int): Int {
+            var p = pos
+            var v = value
+            if (v == 0) {
+                arr[p++] = '0'.code.toByte()
+                return p
             }
+            if (v < 0) {
+                arr[p++] = '-'.code.toByte()
+                if (v == Int.MIN_VALUE) {
+                    val minBytes = "2147483648".toByteArray(Charsets.US_ASCII)
+                    minBytes.copyInto(arr, p)
+                    return p + minBytes.size
+                }
+                v = -v
+            }
+            var start = p
+            while (v > 0) {
+                arr[p++] = ('0'.code + (v % 10)).toByte()
+                v /= 10
+            }
+            var l = start
+            var r = p - 1
+            while (l < r) {
+                val tmp = arr[l]
+                arr[l] = arr[r]
+                arr[r] = tmp
+                l++
+                r--
+            }
+            return p
+        }
+
+        private fun putTriplet(arr: ByteArray, pos: Int, type: Int, code: Int, value: Int, comma: Boolean): Int {
+            var p = pos
+            if (comma) arr[p++] = ','.code.toByte()
+            p = putAsciiInt(arr, p, type)
+            arr[p++] = ','.code.toByte()
+            p = putAsciiInt(arr, p, code)
+            arr[p++] = ','.code.toByte()
+            p = putAsciiInt(arr, p, value)
+            return p
         }
 
         fun event(kind: Int, a: Int, b: Int) {
-            val ev = when (kind) {
-                MOVE -> "2,0,$a,2,1,$b,0,0,0"
-                SCROLL -> buildString {
-                    if (a != 0) append("2,8,$a,")
-                    if (b != 0) append("2,6,$b,")
-                    append("0,0,0")
+            if (kind == MOVE && a == 0 && b == 0) return
+            if (kind == SCROLL && a == 0 && b == 0) return
+            var failedOut: java.io.BufferedOutputStream? = null
+            synchronized(ioLock) {
+                val o = out ?: return
+                var p = 0
+                prefix.copyInto(buf, 0)
+                p += prefix.size
+                when (kind) {
+                    MOVE -> {
+                        var has = false
+                        if (a != 0) {
+                            p = putTriplet(buf, p, 2, 0, a, false)
+                            has = true
+                        }
+                        if (b != 0) {
+                            p = putTriplet(buf, p, 2, 1, b, has)
+                            has = true
+                        }
+                        p = putTriplet(buf, p, 0, 0, 0, has)
+                    }
+                    SCROLL -> {
+                        var has = false
+                        if (a != 0) {
+                            p = putTriplet(buf, p, 2, 8, a, false)
+                            has = true
+                        }
+                        if (b != 0) {
+                            p = putTriplet(buf, p, 2, 6, b, has)
+                            has = true
+                        }
+                        p = putTriplet(buf, p, 0, 0, 0, has)
+                    }
+                    BUTTON -> {
+                        p = putTriplet(buf, p, 1, a, b, false)
+                        p = putTriplet(buf, p, 0, 0, 0, true)
+                    }
+                    else -> return
                 }
-                BUTTON -> "1,$a,$b,0,0,0"
-                else -> return
+                suffix.copyInto(buf, p)
+                p += suffix.size
+                try {
+                    o.write(buf, 0, p)
+                    o.flush()
+                } catch (_: Throwable) {
+                    failedOut = o
+                }
             }
-            write("""{"id":1,"command":"inject","events":[$ev]}""")
+            failedOut?.let { stopIfSame(it) }
+        }
+
+        private fun stopIfSame(o: java.io.BufferedOutputStream) {
+            synchronized(lifecycleLock) {
+                var p: Process? = null
+                val same = synchronized(ioLock) {
+                    if (out !== o) {
+                        false
+                    } else {
+                        p = proc
+                        proc = null
+                        out = null
+                        true
+                    }
+                }
+                if (!same) return
+                try { o.close() } catch (_: Throwable) {}
+                try { p?.destroy() } catch (_: Throwable) {}
+            }
         }
     }
 
-    /**
-     * On-demand virtual USB gamepad registered through `uinput` only while the phone is in Game mode
-     * (and automatically torn down if a physical controller connects or Game mode closes).
-     */
+    // ---- virtual kernel gamepad via /dev/uhid (Xbox 360 HID identity, zero JNI, zero subprocess) ----
+
     object Gamepad {
-        const val KEY = 0
-        const val STICK = 1
-        const val HAT = 2
-        const val TRIGGER = 3
-        private var proc: Process? = null
-        private var out: java.io.Writer? = null
+        private val lifecycleLock = Any()
+        private val reportLock = Any()
+        private var openFd: java.io.FileDescriptor? = null
+        @Volatile private var fd: java.io.FileDescriptor? = null
+        @Volatile private var readerRunning = false
+        private var readerThread: Thread? = null
+        private var createdIdsBefore: Set<Int>? = null
+        @Volatile private var associatedUnique: String? = null
+        private var associatedByPort = false
+        private var associatedDescriptor: String? = null
+        private val reportBuf = ByteArray(GamepadHid.INPUT2_PACKET_SIZE)
 
-        @Synchronized
-        fun start(): String {
-            if (proc?.isAlive == true) return "ok"
-            val p = ProcessBuilder("uinput", "-").redirectErrorStream(true).start()
-            proc = p
-            out = p.outputStream.writer()
-            thread(isDaemon = true) { try { p.inputStream.copyTo(java.io.OutputStream.nullOutputStream()) } catch (_: Throwable) {} }
-            // EV_KEY + EV_ABS; Xbox/HID buttons + dual analog sticks + L2/R2 triggers + D-pad hat.
-            write(
-                """{"id":2,"command":"register","name":"Omadesk Gamepad","vid":6353,"pid":20200,"bus":"usb",""" +
-                    """"configuration":[{"type":100,"data":[1,3]},{"type":101,"data":[304,305,307,308,310,311,312,313,314,315,316,317,318]},{"type":103,"data":[0,1,2,5,9,10,16,17]}],""" +
-                    """"abs_info":[""" +
-                    """{"code":0,"info":{"value":0,"minimum":-32768,"maximum":32767,"fuzz":16,"flat":128,"resolution":0}},""" +
-                    """{"code":1,"info":{"value":0,"minimum":-32768,"maximum":32767,"fuzz":16,"flat":128,"resolution":0}},""" +
-                    """{"code":2,"info":{"value":0,"minimum":-32768,"maximum":32767,"fuzz":16,"flat":128,"resolution":0}},""" +
-                    """{"code":5,"info":{"value":0,"minimum":-32768,"maximum":32767,"fuzz":16,"flat":128,"resolution":0}},""" +
-                    """{"code":9,"info":{"value":0,"minimum":0,"maximum":255,"fuzz":0,"flat":0,"resolution":0}},""" +
-                    """{"code":10,"info":{"value":0,"minimum":0,"maximum":255,"fuzz":0,"flat":0,"resolution":0}},""" +
-                    """{"code":16,"info":{"value":0,"minimum":-1,"maximum":1,"fuzz":0,"flat":0,"resolution":0}},""" +
-                    """{"code":17,"info":{"value":0,"minimum":-1,"maximum":1,"fuzz":0,"flat":0,"resolution":0}}]}""",
-            )
-            Thread.sleep(600)
-            return if (proc?.isAlive == true) "ok" else "err"
+        private fun currentInputIds(): Set<Int>? = try {
+            (im.javaClass.getMethod("getInputDeviceIds").invoke(im) as IntArray).toSet()
+        } catch (_: Throwable) {
+            null
         }
 
-        @Synchronized
+        fun start(displayId: Int): String {
+            synchronized(lifecycleLock) {
+                if (fd == null) {
+                    stopInternalLocked()
+                    clearAssociation()
+                    removePortAssociationQuiet(GamepadHid.PHYS)
+                    val idsBefore = currentInputIds()
+                    try {
+                        val ofd = android.system.Os.open(
+                            "/dev/uhid",
+                            android.system.OsConstants.O_RDWR or android.system.OsConstants.O_NONBLOCK,
+                            0,
+                        )
+                        openFd = ofd
+                        createdIdsBefore = idsBefore
+                        val started = java.util.concurrent.CountDownLatch(1)
+                        readerRunning = true
+                        val readBuf = ByteArray(GamepadHid.UHID_EVENT_SIZE)
+                        val rt = thread(isDaemon = true, name = "uhid-gamepad") {
+                            val pfd = android.system.StructPollfd().apply {
+                                fd = ofd
+                                events = android.system.OsConstants.POLLIN.toShort()
+                            }
+                            var alive = true
+                            try {
+                                while (readerRunning && alive) {
+                                    pfd.revents = 0
+                                    val pr = try {
+                                        android.system.Os.poll(arrayOf(pfd), 50)
+                                    } catch (e: android.system.ErrnoException) {
+                                        if (e.errno == android.system.OsConstants.EINTR) continue
+                                        -1
+                                    } catch (_: Throwable) { -1 }
+                                    if (pr < 0) { alive = false; break }
+                                    if (pr == 0) continue
+                                    val rev = pfd.revents.toInt()
+                                    if ((rev and android.system.OsConstants.POLLIN) == 0) {
+                                        if ((rev and (android.system.OsConstants.POLLERR or android.system.OsConstants.POLLHUP or android.system.OsConstants.POLLNVAL)) != 0) {
+                                            alive = false
+                                        }
+                                        continue
+                                    }
+                                    var more = true
+                                    while (more && readerRunning && alive) {
+                                        val n = try {
+                                            android.system.Os.read(ofd, readBuf, 0, readBuf.size)
+                                        } catch (e: android.system.ErrnoException) {
+                                            if (e.errno == android.system.OsConstants.EAGAIN || e.errno == android.system.OsConstants.EINTR) -2 else -1
+                                        } catch (_: Throwable) { -1 }
+                                        if (n == -2) break
+                                        if (n <= 0) { alive = false; break }
+                                        if (n >= 4) {
+                                            when (GamepadHid.readLe32(readBuf, 0)) {
+                                                GamepadHid.UHID_START -> started.countDown()
+                                                GamepadHid.UHID_STOP -> {
+                                                    readerRunning = false
+                                                    more = false
+                                                }
+                                                // UHID_OPEN, UHID_CLOSE, UHID_OUTPUT and unknown events are ignored.
+                                                else -> {}
+                                            }
+                                        }
+                                    }
+                                }
+                            } finally {
+                                readerRunning = false
+                                synchronized(reportLock) {
+                                    if (fd === ofd) fd = null
+                                }
+                            }
+                        }
+                        readerThread = rt
+                        val create = GamepadHid.buildCreate2Packet()
+                        android.system.Os.write(ofd, create, 0, create.size)
+                        if (!started.await(450, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                            throw IllegalStateException("UHID_START timeout")
+                        }
+                        Thread.sleep(90)
+                        if (!readerRunning) throw IllegalStateException("UHID stopped during start")
+                        // Publish the live fd only after CREATE2 and the neutral report both succeeded.
+                        val wrote = synchronized(reportLock) {
+                            var ok = false
+                            if (readerRunning) {
+                                GamepadHid.writeInput2Packet(
+                                    reportBuf,
+                                    buttons = 0,
+                                    hat = 0,
+                                    lx = GamepadHid.STICK_CENTER,
+                                    ly = GamepadHid.STICK_CENTER,
+                                    rx = GamepadHid.STICK_CENTER,
+                                    ry = GamepadHid.STICK_CENTER,
+                                    lt = 0,
+                                    rt = 0,
+                                )
+                                try {
+                                    android.system.Os.write(ofd, reportBuf, 0, reportBuf.size)
+                                    fd = ofd
+                                    ok = true
+                                } catch (_: Throwable) {}
+                            }
+                            ok
+                        }
+                        if (!wrote) throw IllegalStateException("UHID initial report failed")
+                        associateDisplay(displayId)
+                        return status()
+                    } catch (t: Throwable) {
+                        if (t is InterruptedException) Thread.currentThread().interrupt()
+                        stopInternalLocked()
+                        throw t
+                    }
+                }
+                associateDisplay(displayId)
+                return status()
+            }
+        }
+
+        fun status(): String = if (fd == null) "stopped" else "ok:${associatedUnique ?: "default"}"
+
+        fun report(buttons: Int, hat: Int, lx: Int, ly: Int, rx: Int, ry: Int, lt: Int, rt: Int) {
+            var failedFd: java.io.FileDescriptor? = null
+            synchronized(reportLock) {
+                val cur = fd ?: return
+                GamepadHid.writeInput2Packet(reportBuf, buttons, hat, lx, ly, rx, ry, lt, rt)
+                try {
+                    android.system.Os.write(cur, reportBuf, 0, reportBuf.size)
+                } catch (t: Throwable) {
+                    System.err.println("gamepad report: $t")
+                    failedFd = cur
+                }
+            }
+            failedFd?.let { stopIfSame(it) }
+        }
+
         fun stop() {
-            try { out?.close() } catch (_: Throwable) {}
-            try { proc?.destroy() } catch (_: Throwable) {}
-            proc = null
-            out = null
+            synchronized(lifecycleLock) {
+                stopInternalLocked()
+            }
         }
 
-        @Synchronized
-        private fun write(line: String) {
-            val o = out ?: return
+        /** Clears only the display association while a pad is running; no-op when stopped. */
+        fun disassociate() {
+            synchronized(lifecycleLock) {
+                if (fd != null) clearAssociation()
+            }
+        }
+
+        private fun stopIfSame(deadFd: java.io.FileDescriptor) {
+            synchronized(lifecycleLock) {
+                val same = synchronized(reportLock) { fd === deadFd }
+                if (same) stopInternalLocked()
+            }
+        }
+
+        private fun stopInternalLocked() {
+            val cur = openFd
+            readerRunning = false
+            synchronized(reportLock) {
+                val wasLive = fd != null
+                fd = null
+                if (cur != null) {
+                    if (wasLive) {
+                        try {
+                            GamepadHid.writeInput2Packet(
+                                reportBuf, 0, 0,
+                                GamepadHid.STICK_CENTER, GamepadHid.STICK_CENTER,
+                                GamepadHid.STICK_CENTER, GamepadHid.STICK_CENTER,
+                                0, 0,
+                            )
+                            android.system.Os.write(cur, reportBuf, 0, reportBuf.size)
+                        } catch (_: Throwable) {}
+                    }
+                    try {
+                        val destroy = GamepadHid.buildDestroyPacket()
+                        android.system.Os.write(cur, destroy, 0, destroy.size)
+                    } catch (_: Throwable) {}
+                }
+            }
+            val rt = readerThread
+            readerThread = null
+            if (rt != null && rt !== Thread.currentThread()) {
+                var interrupted = false
+                while (rt.isAlive) {
+                    try { rt.join() } catch (_: InterruptedException) { interrupted = true }
+                }
+                if (interrupted) Thread.currentThread().interrupt()
+            }
+            if (cur != null) {
+                try { android.system.Os.close(cur) } catch (_: Throwable) {}
+            }
+            openFd = null
+            createdIdsBefore = null
+            clearAssociation()
+        }
+
+        private fun removePortAssociationQuiet(port: String) {
+            for (name in listOf("removeUniqueIdAssociationByPort", "removeUniqueIdAssociation")) {
+                try {
+                    im.javaClass.getMethod(name, String::class.java).invoke(im, port)
+                    return
+                } catch (_: Throwable) {}
+            }
+        }
+
+        private fun clearAssociation() {
+            if (associatedByPort) {
+                removePortAssociationQuiet(GamepadHid.PHYS)
+                associatedByPort = false
+            }
+            associatedDescriptor?.let { desc ->
+                try {
+                    im.javaClass.getMethod("removeUniqueIdAssociationByDescriptor", String::class.java).invoke(im, desc)
+                } catch (_: Throwable) {}
+                associatedDescriptor = null
+            }
+            associatedUnique = null
+        }
+
+        private fun associateDisplay(displayId: Int) {
+            if (displayId <= 0) {
+                clearAssociation()
+                return
+            }
+            val unique = try { displayUniqueId(displayId) } catch (_: Throwable) { null }
+            if (unique.isNullOrEmpty()) {
+                clearAssociation()
+                return
+            }
+            if (unique == associatedUnique) return
+            clearAssociation()
+            for (name in listOf("addUniqueIdAssociationByPort", "addUniqueIdAssociation")) {
+                try {
+                    im.javaClass.getMethod(name, String::class.java, String::class.java).invoke(im, GamepadHid.PHYS, unique)
+                    associatedByPort = true
+                    associatedUnique = unique
+                    return
+                } catch (_: Throwable) {}
+            }
+            // Descriptor fallback: only a device that appeared after our UHID_CREATE2 can be ours, never a
+            // pre-existing physical Xbox pad that happened to be connected already.
+            val before = createdIdsBefore ?: return
             try {
-                o.write(line)
-                o.write("\n")
-                o.flush()
-            } catch (_: Throwable) {
-                stop()
-            }
-        }
-
-        fun event(kind: Int, a: Int, b: Int, c: Int) {
-            val ev = when (kind) {
-                KEY -> "1,$a,$b,0,0,0"
-                STICK -> {
-                    val ax = if (a == 0) 0 else 2
-                    val ay = if (a == 0) 1 else 5
-                    "3,$ax,$b,3,$ay,$c,0,0,0"
+                val getIds = im.javaClass.getMethod("getInputDeviceIds")
+                val getDev = im.javaClass.getMethod("getInputDevice", Int::class.javaPrimitiveType)
+                var attempts = 0
+                while (attempts < 5) {
+                    val ids = getIds.invoke(im) as? IntArray ?: return
+                    for (id in ids) {
+                        if (id in before) continue
+                        val dev = getDev.invoke(im, id) as? InputDevice ?: continue
+                        if (dev.name == GamepadHid.NAME && dev.vendorId == GamepadHid.VID && dev.productId == GamepadHid.PID) {
+                            im.javaClass.getMethod("addUniqueIdAssociationByDescriptor", String::class.java, String::class.java)
+                                .invoke(im, dev.descriptor, unique)
+                            associatedDescriptor = dev.descriptor
+                            associatedUnique = unique
+                            return
+                        }
+                    }
+                    attempts++
+                    if (attempts < 5) {
+                        try {
+                            Thread.sleep(40)
+                        } catch (_: InterruptedException) {
+                            Thread.currentThread().interrupt()
+                            return
+                        }
+                    }
                 }
-                HAT -> "3,16,$a,3,17,$b,0,0,0"
-                TRIGGER -> {
-                    val axis = if (a == 0) 10 else 9
-                    val key = if (a == 0) 312 else 313
-                    "3,$axis,$b,1,$key,${if (b > 0) 1 else 0},0,0,0"
-                }
-                else -> return
-            }
-            write("""{"id":2,"command":"inject","events":[$ev]}""")
+            } catch (_: Throwable) {}
         }
     }
 
     // ---- keys and text for a specific display ----
 
     private val injector by lazy { im.javaClass.methods.first { it.name == "injectInputEvent" && it.parameterTypes.size == 2 } }
+    private val setDisplayIdMethod by lazy {
+        try { android.view.KeyEvent::class.java.getMethod("setDisplayId", Int::class.javaPrimitiveType) } catch (_: Throwable) { null }
+    }
+    private val virtualKcm by lazy { android.view.KeyCharacterMap.load(android.view.KeyCharacterMap.VIRTUAL_KEYBOARD) }
 
     private fun inject(ev: android.view.KeyEvent, displayId: Int) {
-        try { ev.javaClass.getMethod("setDisplayId", Int::class.javaPrimitiveType).invoke(ev, displayId) } catch (_: Throwable) {}
+        try { setDisplayIdMethod?.invoke(ev, displayId) } catch (_: Throwable) {}
         // WAIT_FOR_FINISH (2): prevents modifier+key sequences and rapid text from coalescing/reordering.
         injector.invoke(im, ev, 2)
     }
@@ -1000,8 +1565,7 @@ object ShellServer {
 
     /** Types text as key presses. Returns "partial" if some characters have no key (other scripts); the app then pastes instead. */
     private fun typeText(displayId: Int, text: String): String {
-        val map = android.view.KeyCharacterMap.load(android.view.KeyCharacterMap.VIRTUAL_KEYBOARD)
-        val events = map.getEvents(text.toCharArray()) ?: return "partial"
+        val events = virtualKcm.getEvents(text.toCharArray()) ?: return "partial"
         var t = android.os.SystemClock.uptimeMillis()
         for (e in events) {
             t += 2L
@@ -1079,10 +1643,61 @@ object ShellServer {
         return "$native $current"
     }
 
+    private data class ProcResult(val exit: Int, val output: String, val timedOut: Boolean)
+
+    private fun runProcess(timeoutMs: Long, maxBytes: Int, vararg argv: String): ProcResult {
+        val p = ProcessBuilder(*argv).redirectErrorStream(true).start()
+        val buf = java.io.ByteArrayOutputStream()
+        val drain = thread(isDaemon = true, name = "helper-proc-drain") {
+            try {
+                p.inputStream.use { input ->
+                    val tmp = ByteArray(8192)
+                    while (true) {
+                        val n = input.read(tmp)
+                        if (n < 0) break
+                        if (n == 0) continue
+                        synchronized(buf) {
+                            val room = maxBytes - buf.size()
+                            if (room > 0) buf.write(tmp, 0, minOf(n, room))
+                        }
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
+        var timedOut = false
+        var exit = -1
+        try {
+            if (p.waitFor(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                exit = p.exitValue()
+            } else {
+                timedOut = true
+                try { p.destroy() } catch (_: Throwable) {}
+                if (!p.waitFor(500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                    try { p.destroyForcibly() } catch (_: Throwable) {}
+                    try { p.waitFor(1000, java.util.concurrent.TimeUnit.MILLISECONDS) } catch (_: Throwable) {}
+                }
+                try { exit = p.exitValue() } catch (_: Throwable) {}
+            }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            timedOut = true
+            try { p.destroyForcibly() } catch (_: Throwable) {}
+        } catch (_: Throwable) {
+            try { p.destroyForcibly() } catch (_: Throwable) {}
+        } finally {
+            try { drain.join(500) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+            try { p.inputStream.close() } catch (_: Throwable) {}
+            try { p.errorStream.close() } catch (_: Throwable) {}
+            try { p.outputStream.close() } catch (_: Throwable) {}
+            try { if (p.isAlive) p.destroyForcibly() } catch (_: Throwable) {}
+        }
+        val out = synchronized(buf) { String(buf.toByteArray(), Charsets.UTF_8) }
+        return ProcResult(exit, out, timedOut)
+    }
+
     private fun sh(cmd: String): String {
-        val p = ProcessBuilder("sh", "-c", cmd).redirectErrorStream(true).start()
-        val out = p.inputStream.bufferedReader().readText()
-        p.waitFor()
-        return out.trimEnd()
+        val r = runProcess(15_000L, 256 * 1024, "sh", "-c", cmd)
+        if (r.timedOut) throw IllegalStateException("command timed out")
+        return r.output.trimEnd()
     }
 }

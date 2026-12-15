@@ -48,6 +48,7 @@ object ShellClient {
     // Slow/shell requests (sh, shot, capture, record) run off the io thread so window management never stalls.
     private val slow = Executors.newCachedThreadPool()
     private val main = Handler(Looper.getMainLooper())
+    private val remoteLock = Any()
     @Volatile private var remote: IBinder? = null
     private val self = Binder()
 
@@ -56,13 +57,33 @@ object ShellClient {
     /** Listeners told (on the main thread) when the helper appears. */
     val onConnected = ArrayList<() -> Unit>()
 
+    /** Listeners told (on the main thread) when the helper binder goes away. */
+    val onDisconnected = ArrayList<() -> Unit>()
+
+    private fun clearRemoteIfSame(b: IBinder) {
+        val changed = synchronized(remoteLock) {
+            if (remote === b) {
+                remote = null
+                true
+            } else {
+                false
+            }
+        }
+        if (changed) main.post { onDisconnected.toList().forEach { it() } }
+    }
+
     fun attach(binder: IBinder) {
-        remote = binder
+        resetPointerCache()
+        resetGamepadCache()
+        synchronized(remoteLock) { remote = binder }
         val data = Parcel.obtain()
         try {
             data.writeStrongBinder(self)
-            binder.transact(ShellServer.TRANSACT_REGISTER, data, null, 0)
+            if (!binder.transact(ShellServer.TRANSACT_REGISTER, data, null, 0) && !binder.isBinderAlive) {
+                clearRemoteIfSame(binder)
+            }
         } catch (_: Exception) {
+            if (!binder.isBinderAlive) clearRemoteIfSame(binder)
         } finally {
             data.recycle()
         }
@@ -71,18 +92,26 @@ object ShellClient {
 
     private fun requestSync(line: String): String? {
         val b = remote ?: return null
+        if (!b.isBinderAlive) {
+            clearRemoteIfSame(b)
+            return null
+        }
         val data = Parcel.obtain()
         val reply = Parcel.obtain()
         return try {
             data.writeString(line)
-            if (!b.transact(ShellServer.TRANSACT_REQUEST, data, reply, 0)) return null
+            if (!b.transact(ShellServer.TRANSACT_REQUEST, data, reply, 0)) {
+                if (!b.isBinderAlive) clearRemoteIfSame(b)
+                return null
+            }
             val r = reply.readString() ?: return null
             if (r.startsWith("ok\t")) r.substring(3) else {
-                android.util.Log.w("Omadesk", "helper: $line -> $r")
+                val cmd = line.substringBefore('\t')
+                android.util.Log.w("Omadesk", "helper: $cmd -> $r")
                 null
             }
         } catch (e: Exception) {
-            if (!b.isBinderAlive) remote = null
+            if (e is android.os.DeadObjectException || !b.isBinderAlive) clearRemoteIfSame(b)
             null
         } finally {
             data.recycle()
@@ -94,9 +123,17 @@ object ShellClient {
     fun request(vararg parts: Any, cb: ((String?) -> Unit)? = null) {
         val line = parts.joinToString("\t")
         val cmd = parts.firstOrNull()?.toString()
+        when (cmd) {
+            "pointer_stop" -> resetPointerCache()
+            "gamepad_stop", "gamepad_start" -> resetGamepadCache()
+        }
         val exec = if (cmd == "sh" || cmd == "shot" || cmd == "capture" || cmd == "record") slow else io
         exec.execute {
             val r = requestSync(line)
+            when (cmd) {
+                "pointer_stop" -> resetPointerCache()
+                "gamepad_stop", "gamepad_start" -> resetGamepadCache()
+            }
             if (cb != null) main.post { cb(r) }
         }
     }
@@ -120,11 +157,20 @@ object ShellClient {
                 val reply = Parcel.obtain()
                 try {
                     data.writeInt(taskId)
-                    if (b.transact(ShellServer.TRANSACT_SNAPSHOT, data, reply, 0) && reply.readInt() == 1) {
-                        val hb = android.hardware.HardwareBuffer.CREATOR.createFromParcel(reply)
-                        bmp = android.graphics.Bitmap.wrapHardwareBuffer(hb, null)
+                    if (b.transact(ShellServer.TRANSACT_SNAPSHOT, data, reply, 0)) {
+                        if (reply.readInt() == 1) {
+                            val hb = android.hardware.HardwareBuffer.CREATOR.createFromParcel(reply)
+                            try {
+                                bmp = android.graphics.Bitmap.wrapHardwareBuffer(hb, null)
+                            } finally {
+                                try { hb.close() } catch (_: Throwable) {}
+                            }
+                        }
+                    } else if (!b.isBinderAlive) {
+                        clearRemoteIfSame(b)
                     }
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    if (e is android.os.DeadObjectException || !b.isBinderAlive) clearRemoteIfSame(b)
                 } finally {
                     data.recycle()
                     reply.recycle()
@@ -145,8 +191,13 @@ object ShellClient {
                 try {
                     surface.writeToParcel(data, 0)
                     data.writeInt(width); data.writeInt(height); data.writeInt(dpi)
-                    if (b.transact(ShellServer.TRANSACT_DISPLAY, data, reply, 0)) id = reply.readInt()
-                } catch (_: Exception) {
+                    if (b.transact(ShellServer.TRANSACT_DISPLAY, data, reply, 0)) {
+                        id = reply.readInt()
+                    } else if (!b.isBinderAlive) {
+                        clearRemoteIfSame(b)
+                    }
+                } catch (e: Exception) {
+                    if (e is android.os.DeadObjectException || !b.isBinderAlive) clearRemoteIfSame(b)
                 } finally {
                     data.recycle()
                     reply.recycle()
@@ -156,33 +207,313 @@ object ShellClient {
         }
     }
 
-    /** One-way pointer event for the virtual mouse; cheap enough to send for every touch move. */
-    fun pointer(kind: Int, a: Int, b: Int) {
-        val r = remote ?: return
+    private val pointerLock = Any()
+    private var pendingMoveX = 0
+    private var pendingMoveY = 0
+    private var moveFlushPending = false
+    private val flushMoveRunnable = Runnable {
+        var dx = 0
+        var dy = 0
+        synchronized(pointerLock) {
+            moveFlushPending = false
+            dx = pendingMoveX
+            dy = pendingMoveY
+            pendingMoveX = 0
+            pendingMoveY = 0
+        }
+        if (dx != 0 || dy != 0) sendPointerNow(ShellServer.Pointer.MOVE, dx, dy)
+    }
+
+    private fun flushPendingMove() {
+        var dx = 0
+        var dy = 0
+        synchronized(pointerLock) {
+            if (moveFlushPending) {
+                main.removeCallbacks(flushMoveRunnable)
+                moveFlushPending = false
+            }
+            dx = pendingMoveX
+            dy = pendingMoveY
+            pendingMoveX = 0
+            pendingMoveY = 0
+        }
+        if (dx != 0 || dy != 0) sendPointerNow(ShellServer.Pointer.MOVE, dx, dy)
+    }
+
+    private fun resetPointerCache() {
+        synchronized(pointerLock) {
+            if (moveFlushPending) {
+                main.removeCallbacks(flushMoveRunnable)
+                moveFlushPending = false
+            }
+            pendingMoveX = 0
+            pendingMoveY = 0
+        }
+    }
+
+    private fun sendPointerNow(kind: Int, a: Int, b: Int): Boolean {
+        val r = remote ?: return false
+        if (!r.isBinderAlive) {
+            clearRemoteIfSame(r)
+            return false
+        }
         val data = Parcel.obtain()
-        try {
+        return try {
             data.writeInt(kind); data.writeInt(a); data.writeInt(b)
-            r.transact(ShellServer.TRANSACT_POINTER, data, null, IBinder.FLAG_ONEWAY)
-        } catch (_: Exception) {
+            val ok = r.transact(ShellServer.TRANSACT_POINTER, data, null, IBinder.FLAG_ONEWAY)
+            if (!ok && !r.isBinderAlive) clearRemoteIfSame(r)
+            ok
+        } catch (e: Exception) {
+            if (e is android.os.DeadObjectException || !r.isBinderAlive) clearRemoteIfSame(r)
+            false
         } finally {
             data.recycle()
         }
     }
 
-    /** One-way event for the on-demand virtual USB gamepad. */
-    fun gamepad(kind: Int, a: Int, b: Int, c: Int = 0) {
-        val r = remote ?: return
+    /** One-way pointer event for the virtual mouse; coalesces moves to ~60Hz while flushing immediately before clicks/scrolls. */
+    fun pointer(kind: Int, a: Int, b: Int) {
+        if (kind == ShellServer.Pointer.MOVE || kind == ShellServer.Pointer.SCROLL) {
+            if (a == 0 && b == 0) return
+        }
+        if (kind == ShellServer.Pointer.MOVE) {
+            synchronized(pointerLock) {
+                pendingMoveX += a
+                pendingMoveY += b
+                if (!moveFlushPending) {
+                    moveFlushPending = true
+                    main.postDelayed(flushMoveRunnable, 16L)
+                }
+            }
+            return
+        }
+        flushPendingMove()
+        sendPointerNow(kind, a, b)
+    }
+
+    // ---- virtual kernel gamepad (immediate on digital edges, 60Hz coalesced on analog-only deltas) ----
+
+    private val gamepadLock = Any()
+    private val gamepadSendLock = Any()
+
+    private var lastGpButtons = 0
+    private var lastGpHat = 0
+    private var lastGpLx = GamepadHid.STICK_CENTER
+    private var lastGpLy = GamepadHid.STICK_CENTER
+    private var lastGpRx = GamepadHid.STICK_CENTER
+    private var lastGpRy = GamepadHid.STICK_CENTER
+    private var lastGpLt = 0
+    private var lastGpRt = 0
+
+    private var queuedGpButtons = 0
+    private var queuedGpHat = 0
+    private var queuedGpLx = GamepadHid.STICK_CENTER
+    private var queuedGpLy = GamepadHid.STICK_CENTER
+    private var queuedGpRx = GamepadHid.STICK_CENTER
+    private var queuedGpRy = GamepadHid.STICK_CENTER
+    private var queuedGpLt = 0
+    private var queuedGpRt = 0
+    private var gpFlushPending = false
+
+    private fun cancelGamepadFlushLocked() {
+        if (gpFlushPending) {
+            main.removeCallbacks(flushGamepadRunnable)
+            gpFlushPending = false
+        }
+    }
+
+    private fun resetGamepadCacheLocked() {
+        cancelGamepadFlushLocked()
+        queuedGpButtons = 0
+        queuedGpHat = 0
+        queuedGpLx = GamepadHid.STICK_CENTER
+        queuedGpLy = GamepadHid.STICK_CENTER
+        queuedGpRx = GamepadHid.STICK_CENTER
+        queuedGpRy = GamepadHid.STICK_CENTER
+        queuedGpLt = 0
+        queuedGpRt = 0
+        lastGpButtons = 0
+        lastGpHat = 0
+        lastGpLx = GamepadHid.STICK_CENTER
+        lastGpLy = GamepadHid.STICK_CENTER
+        lastGpRx = GamepadHid.STICK_CENTER
+        lastGpRy = GamepadHid.STICK_CENTER
+        lastGpLt = 0
+        lastGpRt = 0
+    }
+
+    private fun resetGamepadCache() {
+        synchronized(gamepadSendLock) {
+            synchronized(gamepadLock) { resetGamepadCacheLocked() }
+        }
+    }
+
+    private val flushGamepadRunnable = Runnable {
+        synchronized(gamepadSendLock) {
+            var buttons = 0
+            var hat = 0
+            var lx = GamepadHid.STICK_CENTER
+            var ly = GamepadHid.STICK_CENTER
+            var rx = GamepadHid.STICK_CENTER
+            var ry = GamepadHid.STICK_CENTER
+            var lt = 0
+            var rt = 0
+            var send = false
+            synchronized(gamepadLock) {
+                gpFlushPending = false
+                if (queuedGpButtons != lastGpButtons || queuedGpHat != lastGpHat ||
+                    queuedGpLx != lastGpLx || queuedGpLy != lastGpLy ||
+                    queuedGpRx != lastGpRx || queuedGpRy != lastGpRy ||
+                    queuedGpLt != lastGpLt || queuedGpRt != lastGpRt
+                ) {
+                    buttons = queuedGpButtons
+                    hat = queuedGpHat
+                    lx = queuedGpLx
+                    ly = queuedGpLy
+                    rx = queuedGpRx
+                    ry = queuedGpRy
+                    lt = queuedGpLt
+                    rt = queuedGpRt
+                    send = true
+                }
+            }
+            if (send) sendGamepadNow(buttons, hat, lx, ly, rx, ry, lt, rt)
+        }
+    }
+
+    /** Must be called with gamepadSendLock held and gamepadLock NOT held. */
+    private fun sendGamepadNow(
+        buttons: Int, hat: Int, lx: Int, ly: Int, rx: Int, ry: Int, lt: Int, rt: Int,
+    ): Boolean {
+        if (!sendGamepadWire(buttons, hat, lx, ly, rx, ry, lt, rt)) return false
+        synchronized(gamepadLock) {
+            lastGpButtons = buttons
+            lastGpHat = hat
+            lastGpLx = lx
+            lastGpLy = ly
+            lastGpRx = rx
+            lastGpRy = ry
+            lastGpLt = lt
+            lastGpRt = rt
+        }
+        return true
+    }
+
+    private fun sendGamepadWire(
+        buttons: Int, hat: Int, lx: Int, ly: Int, rx: Int, ry: Int, lt: Int, rt: Int,
+    ): Boolean {
+        val r = remote ?: return false
+        if (!r.isBinderAlive) {
+            clearRemoteIfSame(r)
+            return false
+        }
         val data = Parcel.obtain()
-        try {
-            data.writeInt(kind); data.writeInt(a); data.writeInt(b); data.writeInt(c)
-            r.transact(ShellServer.TRANSACT_GAMEPAD, data, null, IBinder.FLAG_ONEWAY)
-        } catch (_: Exception) {
+        return try {
+            data.writeInt(buttons)
+            data.writeInt((hat and 0xFF) or ((lt and 0x7FFF) shl 8))
+            data.writeInt((lx and 0xFFFF) or ((ly and 0xFFFF) shl 16))
+            data.writeInt((rx and 0xFFFF) or ((ry and 0xFFFF) shl 16))
+            data.writeInt(rt and 0x7FFF)
+            val ok = r.transact(ShellServer.TRANSACT_GAMEPAD, data, null, IBinder.FLAG_ONEWAY)
+            if (!ok && !r.isBinderAlive) clearRemoteIfSame(r)
+            ok
+        } catch (e: Exception) {
+            if (e is android.os.DeadObjectException || !r.isBinderAlive) clearRemoteIfSame(r)
+            false
         } finally {
             data.recycle()
         }
     }
 
-    fun startGamepad(cb: ((String?) -> Unit)? = null) = request("gamepad_start", cb = cb)
+    fun gamepad(buttons: Int, hat: Int, lx: Int, ly: Int, rx: Int, ry: Int, lt: Int, rt: Int) {
+        val cleanButtons = buttons and GamepadHid.VALID_BUTTON_MASK
+        val cleanHat = hat and 0x0F
+        val clx = lx.coerceIn(0, GamepadHid.STICK_MAX)
+        val cly = ly.coerceIn(0, GamepadHid.STICK_MAX)
+        val crx = rx.coerceIn(0, GamepadHid.STICK_MAX)
+        val cry = ry.coerceIn(0, GamepadHid.STICK_MAX)
+        val clt = lt.coerceIn(0, GamepadHid.TRIGGER_MAX)
+        val crt = rt.coerceIn(0, GamepadHid.TRIGGER_MAX)
+        synchronized(gamepadSendLock) {
+            var sendNow = false
+            synchronized(gamepadLock) {
+                val digitalChanged = cleanButtons != lastGpButtons || cleanHat != lastGpHat
+                val triggerEdge = (clt == 0) != (lastGpLt == 0) || (crt == 0) != (lastGpRt == 0)
+                val leftCenter = clx == GamepadHid.STICK_CENTER && cly == GamepadHid.STICK_CENTER
+                val lastLeftCenter = lastGpLx == GamepadHid.STICK_CENTER && lastGpLy == GamepadHid.STICK_CENTER
+                val rightCenter = crx == GamepadHid.STICK_CENTER && cry == GamepadHid.STICK_CENTER
+                val lastRightCenter = lastGpRx == GamepadHid.STICK_CENTER && lastGpRy == GamepadHid.STICK_CENTER
+                val centerEdge = leftCenter != lastLeftCenter || rightCenter != lastRightCenter
+                val sameAsLast = !digitalChanged &&
+                    clx == lastGpLx && cly == lastGpLy &&
+                    crx == lastGpRx && cry == lastGpRy &&
+                    clt == lastGpLt && crt == lastGpRt
+                if (sameAsLast) {
+                    // A sub-16ms deflection returned to the last sent state: cancel the stale queued flush.
+                    cancelGamepadFlushLocked()
+                    queuedGpButtons = lastGpButtons
+                    queuedGpHat = lastGpHat
+                    queuedGpLx = lastGpLx
+                    queuedGpLy = lastGpLy
+                    queuedGpRx = lastGpRx
+                    queuedGpRy = lastGpRy
+                    queuedGpLt = lastGpLt
+                    queuedGpRt = lastGpRt
+                    return
+                }
+                val sameAsQueued = cleanButtons == queuedGpButtons && cleanHat == queuedGpHat &&
+                    clx == queuedGpLx && cly == queuedGpLy &&
+                    crx == queuedGpRx && cry == queuedGpRy &&
+                    clt == queuedGpLt && crt == queuedGpRt
+                if (sameAsQueued && gpFlushPending) return
+                if (digitalChanged || triggerEdge || centerEdge) {
+                    cancelGamepadFlushLocked()
+                    sendNow = true
+                } else {
+                    queuedGpButtons = cleanButtons
+                    queuedGpHat = cleanHat
+                    queuedGpLx = clx
+                    queuedGpLy = cly
+                    queuedGpRx = crx
+                    queuedGpRy = cry
+                    queuedGpLt = clt
+                    queuedGpRt = crt
+                    if (!gpFlushPending) {
+                        gpFlushPending = true
+                        main.postDelayed(flushGamepadRunnable, 16L)
+                    }
+                    return
+                }
+                // Keep queued state in sync for an immediate send too (retry/dedup on failure).
+                queuedGpButtons = cleanButtons
+                queuedGpHat = cleanHat
+                queuedGpLx = clx
+                queuedGpLy = cly
+                queuedGpRx = crx
+                queuedGpRy = cry
+                queuedGpLt = clt
+                queuedGpRt = crt
+            }
+            if (sendNow) {
+                sendGamepadNow(cleanButtons, cleanHat, clx, cly, crx, cry, clt, crt)
+            }
+        }
+    }
+
+    fun gamepadReset() {
+        synchronized(gamepadSendLock) {
+            synchronized(gamepadLock) { resetGamepadCacheLocked() }
+            sendGamepadNow(
+                0, 0,
+                GamepadHid.STICK_CENTER, GamepadHid.STICK_CENTER,
+                GamepadHid.STICK_CENTER, GamepadHid.STICK_CENTER,
+                0, 0,
+            )
+        }
+    }
+
+    fun startGamepad(displayId: Int = -1, cb: ((String?) -> Unit)? = null) =
+        request("gamepad_start", displayId, cb = cb)
 
     fun stopGamepad() = request("gamepad_stop")
 
@@ -247,7 +578,7 @@ class HelperProvider : ContentProvider() {
             if (ctx != null) Handler(Looper.getMainLooper()).postDelayed({ dev.omadesk.config.Sys.ensureServiceBound(ctx) }, 3000)
         }
         // Test hook for the shell user only (checked above): drive features that need a real keyboard or mouse.
-        if (method == "debug" && arg != null) {
+        if (dev.omadesk.BuildConfig.DEBUG && method == "debug" && arg != null) {
             Handler(Looper.getMainLooper()).post { dev.omadesk.DeskService.instance?.desk?.debug(arg) }
         }
         return Bundle()

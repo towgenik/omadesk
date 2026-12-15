@@ -4,7 +4,8 @@
 
 ## Key Files
 
-- `app/src/main/java/dev/omadesk/shell/ShellServer.kt` — `ShellServer` (`omadesk_shell`), `Pointer` (uinput mouse), `Gamepad` (on-demand uinput controller), `DesktopDisplay` (Android 17 virtual display), `Recorder`
+- `app/src/main/java/dev/omadesk/shell/ShellServer.kt` — `ShellServer` (`omadesk_shell`), `Pointer` (uinput mouse), `Gamepad` (on-demand `/dev/uhid` Xbox 360 controller), `DesktopDisplay` (Android 17 virtual display), `Recorder`
+- `app/src/main/java/dev/omadesk/shell/GamepadHid.kt` — pure-JVM UHID/Xbox 360 HID descriptor and packet builders
 - `app/src/main/java/dev/omadesk/shell/ShellClient.kt` — `ShellClient` & `HelperProvider` (`content://dev.omadesk.helper`)
 - `app/src/main/java/dev/omadesk/Bridge.kt` — `Bridge` full-screen `SurfaceView` host for Android 17 (`SDK >= 37`)
 - `app/src/main/java/dev/omadesk/DeskService.kt` — binds helper lifecycle, `syncDisplays()`, and input filtering
@@ -26,9 +27,9 @@ HyperOS 4 / Android 17 (`SDK >= 37`) forces external monitors into mirroring mod
 
 `ShellServer.Pointer` spawns `uinput -`, registers `"Omadesk Touchpad"` (`vid=6353`, `pid=20107`, `bus="usb"`, `EV_KEY` buttons `272/273/274`, `EV_REL` `0,1,6,8`), and binds pointer devices to the target display (`mouse <displayId>`).
 
-`ShellServer.Gamepad` registers `"Omadesk Gamepad"` (`id=2`, `vid=6353`, `pid=20200`, `bus="usb"`, `EV_KEY` `304..318`, `EV_ABS` sticks/triggers/hat) strictly on demand via `gamepad_start` / `gamepad_stop` and `TRANSACT_GAMEPAD`.
+`ShellServer.Gamepad` opens `/dev/uhid` and registers `Omadesk Virtual Xbox 360 Pad` (`BUS_USB`, VID `0x045e`, PID `0x028e`, unique `omadesk:gamepad` port) strictly on demand via `gamepad_start <displayId>` / `gamepad_stop` / `gamepad_disassociate` and `TRANSACT_GAMEPAD`, polling kernel events and associating the pad port to the desk display with `addUniqueIdAssociationByPort`.
 
-- **Input detection invariant:** `DeskService.hasHardwareKeyboard()` and `GamepadLayout.isHardwareGamepad()` explicitly ignore virtual devices and names containing `"Omadesk"` so virtual input devices never suppress hardware keyboards or steal Player 1 from a physical gamepad.
+- **Input detection invariant:** `DeskService.hasHardwareKeyboard()` and `GamepadMath.isHardwareGamepad()` explicitly ignore virtual devices, names containing `"Omadesk"`, `GamepadHid.NAME`, and `uinput-*` so virtual input devices never suppress hardware keyboards or steal Player 1 from a physical gamepad.
 
 ## Invariants
 

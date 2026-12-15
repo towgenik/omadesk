@@ -7,6 +7,7 @@ import dev.omadesk.ui.C
 import dev.omadesk.wm.Desk
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
@@ -42,6 +43,7 @@ object Ansi65Layout {
         val showPopup: Boolean = true,
     ) {
         val isModifier get() = modBit != 0 || isFn || isCaps
+        val upperLabel: String = if (label.length == 1 && label[0] in 'a'..'z') label.uppercase() else label
     }
 
     private fun letter(ch: Char): KeySpec =
@@ -149,7 +151,7 @@ object Ansi65Layout {
         spec.isCaps && capsLock -> "⇪"
         spec.modBit == KeyEvent.META_SHIFT_ON && capsLock -> "⇪"
         shiftActive && spec.shiftLabel.isNotEmpty() -> spec.shiftLabel
-        shiftActive && spec.label.length == 1 && spec.label[0] in 'a'..'z' -> spec.label.uppercase()
+        (shiftActive xor capsLock) && spec.label.length == 1 && spec.label[0] in 'a'..'z' -> spec.upperLabel
         else -> spec.label
     }
 
@@ -165,7 +167,7 @@ object Ansi65Layout {
  * Single-canvas hardware keyboard view for Landscape mode featuring:
  * - Zero dead gaps between keycaps (visual gutters absorb into nearest hit zone + 2.5dp thumb bias),
  * - Multi-touch N-key modifier rollover (hold modifier with one thumb while tapping/chording with the other),
- * - Hybrid Tap-to-Stick / Hold-to-Chord modifiers + double-tap Shift / dedicated Caps Lock,
+ * - Hybrid Tap-to-Stick / Hold-to-Chord modifiers + hold-to-chord Fn + double-tap Shift / dedicated Caps Lock,
  * - Key-up commit for printable keys with slide-to-correct and slide-to-cancel + magnified preview popup,
  * - Smooth auto-repeat that preserves held/armed modifiers across every tick.
  */
@@ -191,6 +193,7 @@ class LandscapeKeyboard(
         var usedInChord: Boolean = false,
         var repeatCount: Int = 0,
         var capturedMeta: Int = 0,
+        var capturedFn: Boolean = false,
         var repeatTask: Runnable? = null,
     )
 
@@ -204,6 +207,8 @@ class LandscapeKeyboard(
     private var heldMods = 0 // actively pressed down by one or more fingers
     private var capsLock = false
     private var fnActive = false
+    private var fnHeld = false
+    private val effectiveFn: Boolean get() = fnActive || fnHeld
     private var lastShiftTapMs = 0L
 
     private val monoRegular = Typeface.MONOSPACE
@@ -229,6 +234,17 @@ class LandscapeKeyboard(
     }
     private val drawRect = RectF()
     private val popupRect = RectF()
+    private val fm = Paint.FontMetrics()
+    private val drawnPressed = ArrayList<KeyBox>(4)
+    private var baseCacheBmp: Bitmap? = null
+    private var baseCacheW = -1
+    private var baseCacheH = -1
+    private var baseCacheShift = false
+    private var baseCacheFnEffective = false
+    private var baseCacheFnActive = false
+    private var baseCacheCaps = false
+    private var baseCacheSticky = 0
+    private var baseCacheTheme: String? = null
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
@@ -264,23 +280,30 @@ class LandscapeKeyboard(
         val cy = (y - dp(2.5f)).coerceIn(0f, height - 0.1f)
         val rowIdx = ((cy / height) * keyBoxes.size).toInt().coerceIn(0, keyBoxes.lastIndex)
         val row = keyBoxes[rowIdx]
-        return row.firstOrNull { cx >= it.left && cx <= it.right } ?: row.lastOrNull()
+        var i = 0
+        while (i < row.size) {
+            val box = row[i]
+            if (cx >= box.left && cx <= box.right) return box
+            i++
+        }
+        return row.lastOrNull()
     }
 
-    private fun effectiveMeta(): Int {
-        val raw = heldMods or stickyMods
-        return if (capsLock) (raw or KeyEvent.META_SHIFT_ON) else raw
-    }
+    private fun effectiveMeta(): Int = heldMods or stickyMods
 
-    private fun isShiftActive(): Boolean = ((heldMods or stickyMods) and KeyEvent.META_SHIFT_ON) != 0 || capsLock
+    private fun shiftModsActive(): Boolean = ((heldMods or stickyMods) and KeyEvent.META_SHIFT_ON) != 0
 
     private fun recomputeHeldMods() {
         var m = 0
+        var fn = false
         for (pt in pointers.values) {
-            val bit = pt.key?.spec?.modBit ?: 0
+            val spec = pt.key?.spec ?: continue
+            val bit = spec.modBit
             if (bit != 0) m = m or bit
+            if (spec.isFn) fn = true
         }
         heldMods = m
+        fnHeld = fn
     }
 
     private fun haptic(kind: Int) {
@@ -294,13 +317,21 @@ class LandscapeKeyboard(
     }
 
     private fun displayLabel(spec: Ansi65Layout.KeySpec): String =
-        Ansi65Layout.displayLabel(spec, isShiftActive(), fnActive, capsLock)
+        Ansi65Layout.displayLabel(spec, shiftModsActive(), effectiveFn, capsLock)
 
-    private fun dispatchSpec(spec: Ansi65Layout.KeySpec, meta: Int) {
+    private fun dispatchSpec(spec: Ansi65Layout.KeySpec, meta: Int, fnLayer: Boolean = effectiveFn) {
         val d = deskProvider() ?: return
-        val useFn = fnActive && spec.fnCode != null
+        val useFn = fnLayer && spec.fnCode != null
         val code = if (useFn) spec.fnCode!! else spec.code
-        val finalMeta = if (useFn && spec.fnShift) (meta or KeyEvent.META_SHIFT_ON) else meta
+        var finalMeta = if (useFn && spec.fnShift) (meta or KeyEvent.META_SHIFT_ON) else meta
+        // Caps Lock only affects single lowercase alpha keys (never symbols, navigation, or shortcuts),
+        // and Shift inverts it when no Ctrl/Alt/Super chord modifier is held.
+        if (capsLock && !useFn && spec.label.length == 1 && spec.label[0] in 'a'..'z') {
+            val shortcutMods = KeyEvent.META_CTRL_ON or KeyEvent.META_ALT_ON or KeyEvent.META_META_ON
+            if ((finalMeta and shortcutMods) == 0) {
+                finalMeta = finalMeta xor KeyEvent.META_SHIFT_ON
+            }
+        }
         d.dispatchVirtualKey(code, finalMeta)
     }
 
@@ -320,7 +351,7 @@ class LandscapeKeyboard(
                 if (!curBox.spec.repeatable) return
                 cur.repeatCount++
                 if (cur.repeatCount % 2 == 1) haptic(HapticFeedbackConstants.CLOCK_TICK)
-                dispatchSpec(curBox.spec, cur.capturedMeta)
+                dispatchSpec(curBox.spec, cur.capturedMeta, cur.capturedFn)
                 val interval = if (curBox.spec.code == KeyEvent.KEYCODE_DEL && cur.repeatCount >= 10) 38L else 58L
                 postDelayed(this, interval)
             }
@@ -351,8 +382,9 @@ class LandscapeKeyboard(
                     } else {
                         markActiveModifiersUsed()
                         pt.capturedMeta = effectiveMeta()
+                        pt.capturedFn = effectiveFn
                         if (spec.repeatable) {
-                            dispatchSpec(spec, pt.capturedMeta)
+                            dispatchSpec(spec, pt.capturedMeta, pt.capturedFn)
                             startRepeat(pt, box)
                         }
                     }
@@ -381,9 +413,11 @@ class LandscapeKeyboard(
                     if (next != null && next != pt.key && !next.spec.isModifier) {
                         cancelRepeat(pt)
                         pt.key = next
+                        pt.capturedMeta = effectiveMeta()
+                        pt.capturedFn = effectiveFn
                         haptic(HapticFeedbackConstants.CLOCK_TICK)
                         if (next.spec.repeatable) {
-                            dispatchSpec(next.spec, pt.capturedMeta)
+                            dispatchSpec(next.spec, pt.capturedMeta, pt.capturedFn)
                             startRepeat(pt, next)
                         }
                         invalidate()
@@ -408,8 +442,10 @@ class LandscapeKeyboard(
                                 onKeyFlash(if (capsLock) "Caps Lock ON" else "Caps Lock OFF")
                             }
                             spec.isFn -> {
-                                fnActive = !fnActive
-                                onKeyFlash(if (fnActive) "Fn layer" else "Standard keys")
+                                if (!pt.usedInChord) {
+                                    fnActive = !fnActive
+                                    onKeyFlash(if (fnActive) "Fn layer" else "Standard keys")
+                                }
                             }
                             spec.modBit != 0 -> {
                                 if (!pt.usedInChord) {
@@ -431,7 +467,7 @@ class LandscapeKeyboard(
                                 }
                             }
                             else -> {
-                                if (!spec.repeatable) dispatchSpec(spec, pt.capturedMeta)
+                                if (!spec.repeatable) dispatchSpec(spec, pt.capturedMeta, pt.capturedFn)
                                 if (stickyMods != 0) stickyMods = 0
                             }
                         }
@@ -442,90 +478,170 @@ class LandscapeKeyboard(
             }
 
             MotionEvent.ACTION_CANCEL -> {
-                for (pt in pointers.values) cancelRepeat(pt)
-                pointers.clear()
-                heldMods = 0
-                invalidate()
+                cancelActivePointers()
                 return true
             }
         }
         return super.onTouchEvent(e)
     }
 
+    fun cancelActivePointers() {
+        for (pt in pointers.values) cancelRepeat(pt)
+        pointers.clear()
+        heldMods = 0
+        fnHeld = false
+        invalidate()
+    }
+
     override fun onDetachedFromWindow() {
         for (pt in pointers.values) cancelRepeat(pt)
         pointers.clear()
         heldMods = 0
+        fnHeld = false
+        baseCacheBmp?.recycle()
+        baseCacheBmp = null
+        baseCacheW = -1
+        baseCacheH = -1
+        baseCacheTheme = null
         super.onDetachedFromWindow()
     }
 
+    private fun drawKey(
+        c: Canvas,
+        box: KeyBox,
+        gutter: Float,
+        pressed: Boolean,
+        cAccent: Int,
+        cOnAccent: Int,
+        cSurface: Int,
+        cCode: Int,
+        cStroke: Int,
+        cText: Int,
+        cDim: Int,
+    ) {
+        val spec = box.spec
+        val isSticky = spec.modBit != 0 && (stickyMods and spec.modBit) != 0
+        val isModHeld = (spec.isCaps && capsLock) ||
+            (spec.isFn && fnActive)
+
+        val invertedAccent = spec.kind == Ansi65Layout.KeyKind.ACCENT && pressed
+        val fillColor = when {
+            invertedAccent -> cSurface
+            pressed || isModHeld -> cAccent
+            spec.kind == Ansi65Layout.KeyKind.ACCENT -> cAccent
+            isSticky -> cSurface
+            spec.kind == Ansi65Layout.KeyKind.MOD -> cCode
+            else -> cSurface
+        }
+        val accentFill = !invertedAccent && (pressed || isModHeld || spec.kind == Ansi65Layout.KeyKind.ACCENT)
+
+        drawRect.set(box.left + gutter, box.top + gutter, box.right - gutter, box.bottom - gutter)
+        bgPaint.color = fillColor
+        c.drawRect(drawRect, bgPaint)
+
+        strokePaint.color = if (isSticky || accentFill || invertedAccent) cAccent else cStroke
+        strokePaint.strokeWidth = if (isSticky || invertedAccent) dp(2f) else dp(1f)
+        c.drawRect(drawRect, strokePaint)
+
+        if (isSticky) {
+            dotPaint.color = cAccent
+            c.drawRect(drawRect.right - dp(7f), drawRect.top + dp(3f), drawRect.right - dp(3f), drawRect.top + dp(7f), dotPaint)
+        }
+
+        val shiftOn = shiftModsActive()
+        val label = displayLabel(spec)
+        val sub = Ansi65Layout.subLabel(spec, shiftOn, effectiveFn)
+        mainPaint.color = when {
+            invertedAccent -> cAccent
+            accentFill -> cOnAccent
+            else -> cText
+        }
+        mainPaint.textSize = when {
+            label.length >= 4 -> dp(9.5f)
+            label.length >= 2 -> dp(11f)
+            else -> dp(14f)
+        }
+        mainPaint.getFontMetrics(fm)
+        val centerY = drawRect.centerY() - (fm.ascent + fm.descent) / 2f +
+            if (sub.isNotEmpty()) dp(2.5f) else 0f
+        c.drawText(label, drawRect.centerX(), centerY, mainPaint)
+
+        if (sub.isNotEmpty()) {
+            subPaint.color = if (accentFill) cOnAccent else cDim
+            subPaint.textSize = dp(9.5f)
+            c.drawText(sub, drawRect.right - dp(4.5f), drawRect.top + dp(11.5f), subPaint)
+        }
+    }
+
     override fun onDraw(c: Canvas) {
-        if (keyBoxes.isEmpty()) return
+        if (keyBoxes.isEmpty() || width <= 0 || height <= 0) return
         val gutter = dp(1.5f)
-        val heldSet = pointers.values.mapNotNull { it.key }.toHashSet()
+        val cAccent = C.accent.toArgb()
+        val cOnAccent = C.onAccent.toArgb()
+        val cSurface = C.surface.toArgb()
+        val cCode = C.code.toArgb()
+        val cStroke = C.stroke.toArgb()
+        val cText = C.text.toArgb()
+        val cDim = C.dim.toArgb()
+        val cBg = C.bg.toArgb()
 
-        for (row in keyBoxes) {
-            for (box in row) {
-                val spec = box.spec
-                val pressed = box in heldSet
-                val isSticky = spec.modBit != 0 && (stickyMods and spec.modBit) != 0
-                val isModHeld = (spec.modBit != 0 && (heldMods and spec.modBit) != 0) ||
-                    (spec.isCaps && capsLock) ||
-                    (spec.isFn && fnActive)
-
-                val invertedAccent = spec.kind == Ansi65Layout.KeyKind.ACCENT && pressed
-                val fillColor = when {
-                    invertedAccent -> C.surface.toArgb()
-                    pressed || isModHeld -> C.accent.toArgb()
-                    spec.kind == Ansi65Layout.KeyKind.ACCENT -> C.accent.toArgb()
-                    isSticky -> C.surface.toArgb()
-                    spec.kind == Ansi65Layout.KeyKind.MOD -> C.code.toArgb()
-                    else -> C.surface.toArgb()
-                }
-                val accentFill = !invertedAccent && (pressed || isModHeld || spec.kind == Ansi65Layout.KeyKind.ACCENT)
-
-                drawRect.set(box.left + gutter, box.top + gutter, box.right - gutter, box.bottom - gutter)
-                bgPaint.color = fillColor
-                c.drawRect(drawRect, bgPaint)
-
-                strokePaint.color = if (isSticky || accentFill || invertedAccent) C.accent.toArgb() else C.stroke.toArgb()
-                strokePaint.strokeWidth = if (isSticky || invertedAccent) dp(2f) else dp(1f)
-                c.drawRect(drawRect, strokePaint)
-
-                if (isSticky) {
-                    dotPaint.color = C.accent.toArgb()
-                    c.drawRect(drawRect.right - dp(7f), drawRect.top + dp(3f), drawRect.right - dp(3f), drawRect.top + dp(7f), dotPaint)
-                }
-
-                val shiftOn = isShiftActive()
-                val label = displayLabel(spec)
-                val sub = Ansi65Layout.subLabel(spec, shiftOn, fnActive)
-                mainPaint.color = when {
-                    invertedAccent -> C.accent.toArgb()
-                    accentFill -> C.onAccent.toArgb()
-                    else -> C.text.toArgb()
-                }
-                mainPaint.textSize = when {
-                    label.length >= 4 -> dp(9.5f)
-                    label.length >= 2 -> dp(11f)
-                    else -> dp(14f)
-                }
-                val fm = mainPaint.fontMetrics
-                val centerY = drawRect.centerY() - (fm.ascent + fm.descent) / 2f +
-                    if (sub.isNotEmpty()) dp(2.5f) else 0f
-                c.drawText(label, drawRect.centerX(), centerY, mainPaint)
-
-                if (sub.isNotEmpty()) {
-                    subPaint.color = if (accentFill) C.onAccent.toArgb() else C.dim.toArgb()
-                    subPaint.textSize = dp(9.5f)
-                    c.drawText(sub, drawRect.right - dp(4.5f), drawRect.top + dp(11.5f), subPaint)
+        val shiftActive = shiftModsActive()
+        val fnEffectiveNow = effectiveFn
+        val fnActiveNow = fnActive
+        val capsNow = capsLock
+        val stickyNow = stickyMods
+        val themeNow = C.theme.id
+        var bmp = baseCacheBmp
+        if (bmp == null || bmp.isRecycled ||
+            baseCacheW != width || baseCacheH != height ||
+            baseCacheShift != shiftActive || baseCacheFnEffective != fnEffectiveNow ||
+            baseCacheFnActive != fnActiveNow || baseCacheCaps != capsNow ||
+            baseCacheSticky != stickyNow || baseCacheTheme != themeNow
+        ) {
+            bmp?.recycle()
+            bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val bc = Canvas(bmp)
+            for (row in keyBoxes) {
+                for (box in row) {
+                    drawKey(bc, box, gutter, false, cAccent, cOnAccent, cSurface, cCode, cStroke, cText, cDim)
                 }
             }
+            baseCacheBmp = bmp
+            baseCacheW = width
+            baseCacheH = height
+            baseCacheShift = shiftActive
+            baseCacheFnEffective = fnEffectiveNow
+            baseCacheFnActive = fnActiveNow
+            baseCacheCaps = capsNow
+            baseCacheSticky = stickyNow
+            baseCacheTheme = themeNow
+        }
+        c.drawBitmap(bmp, 0f, 0f, null)
+
+        // Draw each actively pressed key once on top of the cached base layer (held modifiers included)
+        drawnPressed.clear()
+        for (pt in pointers.values) {
+            val box = pt.key ?: continue
+            var alreadyDrawn = false
+            var di = 0
+            while (di < drawnPressed.size) {
+                if (drawnPressed[di] === box) {
+                    alreadyDrawn = true
+                    break
+                }
+                di++
+            }
+            if (alreadyDrawn) continue
+            drawnPressed.add(box)
+            drawKey(c, box, gutter, true, cAccent, cOnAccent, cSurface, cCode, cStroke, cText, cDim)
         }
 
         // Magnified key preview popups for pressed printable keys
-        for (pt in pointers.values) {
-            val box = pt.key ?: continue
+        val margin = dp(2f)
+        var pi = 0
+        while (pi < drawnPressed.size) {
+            val box = drawnPressed[pi]
+            pi++
             if (!box.spec.showPopup) continue
             val label = displayLabel(box.spec)
             val keyW = box.right - box.left
@@ -533,21 +649,30 @@ class LandscapeKeyboard(
             val pw = (keyW * 1.38f).coerceAtLeast(dp(36f))
             val ph = (keyH * 1.25f).coerceAtLeast(dp(40f))
             val cx = box.left + keyW / 2f
-            val pl = (cx - pw / 2f).coerceIn(dp(2f), width - pw - dp(2f))
-            val pBottom = box.top - dp(4f)
-            val pTop = pBottom - ph
+            val maxLeft = (width - pw - margin).coerceAtLeast(margin)
+            val pl = (cx - pw / 2f).coerceIn(margin, maxLeft)
+            val above = box.top - dp(4f) - ph >= margin
+            val pTop: Float
+            val pBottom: Float
+            if (above) {
+                pBottom = box.top - dp(4f)
+                pTop = (pBottom - ph).coerceAtLeast(margin)
+            } else {
+                pTop = box.bottom + dp(4f)
+                pBottom = (pTop + ph).coerceAtMost(height - margin)
+            }
             popupRect.set(pl, pTop, pl + pw, pBottom)
 
-            popupPaint.color = C.bg.toArgb()
+            popupPaint.color = cBg
             c.drawRect(popupRect, popupPaint)
-            strokePaint.color = C.accent.toArgb()
+            strokePaint.color = cAccent
             strokePaint.strokeWidth = dp(2f)
             c.drawRect(popupRect, strokePaint)
 
-            popupTextPaint.color = C.text.toArgb()
+            popupTextPaint.color = cText
             popupTextPaint.textSize = dp(20f)
-            val pfm = popupTextPaint.fontMetrics
-            val py = popupRect.centerY() - (pfm.ascent + pfm.descent) / 2f
+            popupTextPaint.getFontMetrics(fm)
+            val py = popupRect.centerY() - (fm.ascent + fm.descent) / 2f
             c.drawText(label, popupRect.centerX(), py, popupTextPaint)
         }
     }

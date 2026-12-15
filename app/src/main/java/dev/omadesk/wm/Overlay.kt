@@ -37,7 +37,7 @@ class OverlayWindow(
     val showing get() = view != null
 
     fun show(width: Int, height: Int, gravity: Int, x: Int, y: Int, keepScreenOn: Boolean = false) {
-        if (view != null) return
+        if (desk.stopped || view != null) return
         val o = Owner()
         o.controller.performRestore(null)
         o.registry.currentState = Lifecycle.State.RESUMED
@@ -70,6 +70,8 @@ class OverlayWindow(
             owner = o
         } catch (e: Exception) {
             android.util.Log.w("Omadesk", "addView failed", e)
+            try { o.registry.currentState = Lifecycle.State.DESTROYED } catch (_: Exception) {}
+            try { v.disposeComposition() } catch (_: Exception) {}
         }
     }
 
@@ -94,7 +96,8 @@ class OverlayWindow(
         val v = view ?: return
         view = null
         try { desk.wm.removeViewImmediate(v) } catch (_: Exception) {}
-        owner?.registry?.currentState = Lifecycle.State.DESTROYED
+        try { v.disposeComposition() } catch (_: Exception) {}
+        try { owner?.registry?.currentState = Lifecycle.State.DESTROYED } catch (_: Exception) {}
         owner = null
     }
 }

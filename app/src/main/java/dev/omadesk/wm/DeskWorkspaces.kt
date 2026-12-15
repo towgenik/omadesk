@@ -22,6 +22,7 @@ internal fun Desk.hideSystemNav(hide: Boolean) {
     if (hide) {
         if (Prefs.navSaved.isNotEmpty()) return
         ShellClient.request("sh", "settings get global force_fsg_nav_bar; settings get global hide_gesture_line") { r ->
+            if (stopped) return@request
             val v = r?.lines()?.map { it.trim().let { x -> if (x == "1") "1" else "0" } } ?: return@request
             if (fullscreenId == -1) return@request
             Prefs.navSaved = v.getOrElse(0) { "0" } + "," + v.getOrElse(1) { "0" }
@@ -340,14 +341,14 @@ internal fun Desk.syncWorkspaces() {
 /** Coalesce layout requests: one pass after a burst of window changes, and one late pass that
  *  re-asserts the layout after a freshly adopted window's window-mode change has landed. */
 internal fun Desk.requestLayout() {
-    if (!tilingEnabled || layoutPending) return
+    if (stopped || !tilingEnabled || layoutPending) return
     layoutPending = true
     ui.postDelayed({ layoutPending = false; layoutNow() }, 80)
     ui.postDelayed({ layoutNow() }, 600)
 }
 
 internal fun Desk.layoutNow() {
-    if (!tilingEnabled) return
+    if (stopped || !tilingEnabled) return
     autoFloat()
     val frames = layoutFrames()
     if (frames.isEmpty()) return

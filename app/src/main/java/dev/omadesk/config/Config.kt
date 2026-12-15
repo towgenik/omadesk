@@ -2,6 +2,7 @@ package dev.omadesk.config
 
 import dev.omadesk.wm.*
 
+import dev.omadesk.touchpad.GamepadMath
 import dev.omadesk.touchpad.TouchpadMath
 import dev.omadesk.ui.Theme
 import dev.omadesk.ui.Themes
@@ -59,6 +60,22 @@ data class ConfigSnapshot(
     val panelOff: Boolean = false,
     val dockDnd: Boolean = false,
     val fullScale: Boolean = true,
+    val reduceMotion: Boolean = false,
+    /** Launcher icon mode: [Prefs.ICON_AUTO], [Prefs.ICON_LIGHT], or [Prefs.ICON_DARK]. */
+    val iconMode: Int = Prefs.ICON_AUTO,
+    /** Shortcut overrides as `id=key:mods` pairs; [Keymap] reads and writes them. */
+    val keyOverrides: String = "",
+    /** Per-app window rules the user set; the shipped defaults live in [Rules]. */
+    val rules: List<AppRule> = emptyList(),
+    val gamepadPreset: Int = 0,
+    val gamepadDeadzone: Int = 14,
+    val gamepadCurve: Int = 1,
+    val gamepadFloatingStick: Boolean = true,
+    val gamepadTriggerMode: Int = 0,
+    val gamepadSwapShoulders: Boolean = false,
+    val gamepadDpadBias: Int = 0,
+    val gamepadL3Latch: Boolean = false,
+    val gamepadMiniPad: Boolean = false,
 )
 
 /**
@@ -114,6 +131,28 @@ object Config {
         fields["panelOff"] = c.panelOff
         fields["dockDnd"] = c.dockDnd
         fields["fullScale"] = c.fullScale
+        fields["reduceMotion"] = c.reduceMotion
+        fields["iconMode"] = c.iconMode
+        fields["keyOverrides"] = c.keyOverrides
+        fields["rules"] = c.rules.map { r ->
+            linkedMapOf<String, Any?>("pkg" to r.pkg).also { m ->
+                if (r.float != FloatMode.Default) m["float"] = if (r.float == FloatMode.Always) "always" else "never"
+                if (r.workspace != 0) m["workspace"] = r.workspace
+                if (r.remember) m["remember"] = true
+                if (r.maximize) m["maximize"] = true
+                if (r.dpi != 0) m["dpi"] = r.dpi
+                if (r.maxWidth != 0) m["maxWidth"] = r.maxWidth
+            }
+        }
+        fields["gamepadPreset"] = c.gamepadPreset
+        fields["gamepadDeadzone"] = c.gamepadDeadzone
+        fields["gamepadCurve"] = c.gamepadCurve
+        fields["gamepadFloatingStick"] = c.gamepadFloatingStick
+        fields["gamepadTriggerMode"] = c.gamepadTriggerMode
+        fields["gamepadSwapShoulders"] = c.gamepadSwapShoulders
+        fields["gamepadDpadBias"] = c.gamepadDpadBias
+        fields["gamepadL3Latch"] = c.gamepadL3Latch
+        fields["gamepadMiniPad"] = c.gamepadMiniPad
         return fields.entries.joinToString(",\n", "{\n", "\n}\n") { "  ${quote(it.key)}: ${json(it.value)}" }
     }
 
@@ -153,8 +192,11 @@ object Config {
         return ConfigSnapshot(
             theme = string("theme", base.theme).ifBlank { throw IllegalArgumentException("theme must not be empty") },
             wallpaper = wallpaper,
-            wallpaperPhoto = f["wallpaperPhoto"]?.let { if (it is J.Null) null else it.string("wallpaperPhoto") }
-                ?: base.wallpaperPhoto,
+            wallpaperPhoto = if ("wallpaperPhoto" in f) {
+                f["wallpaperPhoto"]!!.let { if (it is J.Null) null else it.string("wallpaperPhoto") }
+            } else {
+                base.wallpaperPhoto
+            },
             scale = int("scale", base.scale).coerceIn(70, 200),
             dockMode = dock,
             tiling = bool("tiling", base.tiling),
@@ -194,6 +236,20 @@ object Config {
             panelOff = bool("panelOff", base.panelOff),
             dockDnd = bool("dockDnd", base.dockDnd),
             fullScale = bool("fullScale", base.fullScale),
+            reduceMotion = bool("reduceMotion", base.reduceMotion),
+            iconMode = int("iconMode", base.iconMode).coerceIn(Prefs.ICON_AUTO, Prefs.ICON_DARK),
+            keyOverrides = string("keyOverrides", base.keyOverrides),
+            rules = f["rules"]?.let { it.ruleList("rules") } ?: base.rules,
+            gamepadPreset = int("gamepadPreset", base.gamepadPreset).coerceIn(0, 2),
+            gamepadDeadzone = int("gamepadDeadzone", base.gamepadDeadzone)
+                .coerceIn(GamepadMath.MIN_DEADZONE_PCT, GamepadMath.MAX_DEADZONE_PCT),
+            gamepadCurve = int("gamepadCurve", base.gamepadCurve).coerceIn(0, 2),
+            gamepadFloatingStick = bool("gamepadFloatingStick", base.gamepadFloatingStick),
+            gamepadTriggerMode = int("gamepadTriggerMode", base.gamepadTriggerMode).coerceIn(0, 1),
+            gamepadSwapShoulders = bool("gamepadSwapShoulders", base.gamepadSwapShoulders),
+            gamepadDpadBias = int("gamepadDpadBias", base.gamepadDpadBias).coerceIn(0, 1),
+            gamepadL3Latch = bool("gamepadL3Latch", base.gamepadL3Latch),
+            gamepadMiniPad = bool("gamepadMiniPad", base.gamepadMiniPad),
         )
     }
 }
@@ -263,9 +319,45 @@ private fun J.floatMap(name: String): Map<Int, Float> {
     }
 }
 
+private fun J.ruleList(name: String): List<AppRule> {
+    val arr = this as? J.Arr ?: throw IllegalArgumentException("$name: expected a list")
+    return arr.items.mapIndexed { idx, item ->
+        val m = (item as? J.Obj ?: throw IllegalArgumentException("$name[$idx]: expected an object")).fields
+        val pkg = m["pkg"]?.string("$name[$idx].pkg")?.takeIf { it.isNotEmpty() }
+            ?: throw IllegalArgumentException("$name[$idx].pkg: expected a package name")
+        val float = m["float"]?.let { v ->
+            when (v.string("$name[$idx].float")) {
+                "always" -> FloatMode.Always
+                "never" -> FloatMode.Never
+                else -> throw IllegalArgumentException("$name[$idx].float: expected always or never")
+            }
+        } ?: FloatMode.Default
+        val workspace = m["workspace"]?.int("$name[$idx].workspace") ?: 0
+        if (workspace < 0 || workspace > 9) throw IllegalArgumentException("$name[$idx].workspace must be 0..9")
+        val dpiRaw = m["dpi"]?.int("$name[$idx].dpi") ?: 0
+        val dpi = if (dpiRaw == -1) -1 else if (dpiRaw == 0) 0 else dpiRaw.coerceIn(96, 640)
+        val maxWidthRaw = m["maxWidth"]?.int("$name[$idx].maxWidth") ?: 0
+        val maxWidth = if (maxWidthRaw < 0) -1 else maxWidthRaw.coerceIn(0, 4000)
+        AppRule(
+            pkg = pkg,
+            float = float,
+            workspace = workspace,
+            remember = m["remember"]?.bool("$name[$idx].remember") ?: false,
+            maximize = m["maximize"]?.bool("$name[$idx].maximize") ?: false,
+            dpi = dpi,
+            maxWidth = maxWidth,
+        )
+    }
+}
+
 /** Recursive descent over one JSON document; every syntax error is an [IllegalArgumentException]. */
 private class JsonParser(private val text: String) {
     private var i = 0
+    private var depth = 0
+
+    private companion object {
+        const val MAX_DEPTH = 32
+    }
 
     fun parse(): J {
         val v = value()
@@ -299,42 +391,54 @@ private class JsonParser(private val text: String) {
     }
 
     private fun obj(): J.Obj {
-        i++
-        val m = LinkedHashMap<String, J>()
-        space()
-        if (i < text.length && text[i] == '}') { i++; return J.Obj(m) }
-        while (true) {
-            space()
-            if (i >= text.length || text[i] != '"') fail("expected a key")
-            val k = string()
-            space()
-            if (i >= text.length || text[i] != ':') fail("expected ':'")
+        if (depth >= MAX_DEPTH) fail("too deeply nested")
+        depth++
+        try {
             i++
-            m[k] = value()
+            val m = LinkedHashMap<String, J>()
             space()
-            when {
-                i >= text.length -> fail("unterminated object")
-                text[i] == ',' -> i++
-                text[i] == '}' -> { i++; return J.Obj(m) }
-                else -> fail("expected ',' or '}'")
+            if (i < text.length && text[i] == '}') { i++; return J.Obj(m) }
+            while (true) {
+                space()
+                if (i >= text.length || text[i] != '"') fail("expected a key")
+                val k = string()
+                space()
+                if (i >= text.length || text[i] != ':') fail("expected ':'")
+                i++
+                m[k] = value()
+                space()
+                when {
+                    i >= text.length -> fail("unterminated object")
+                    text[i] == ',' -> i++
+                    text[i] == '}' -> { i++; return J.Obj(m) }
+                    else -> fail("expected ',' or '}'")
+                }
             }
+        } finally {
+            depth--
         }
     }
 
     private fun arr(): J.Arr {
-        i++
-        val list = ArrayList<J>()
-        space()
-        if (i < text.length && text[i] == ']') { i++; return J.Arr(list) }
-        while (true) {
-            list += value()
+        if (depth >= MAX_DEPTH) fail("too deeply nested")
+        depth++
+        try {
+            i++
+            val list = ArrayList<J>()
             space()
-            when {
-                i >= text.length -> fail("unterminated list")
-                text[i] == ',' -> i++
-                text[i] == ']' -> { i++; return J.Arr(list) }
-                else -> fail("expected ',' or ']'")
+            if (i < text.length && text[i] == ']') { i++; return J.Arr(list) }
+            while (true) {
+                list += value()
+                space()
+                when {
+                    i >= text.length -> fail("unterminated list")
+                    text[i] == ',' -> i++
+                    text[i] == ']' -> { i++; return J.Arr(list) }
+                    else -> fail("expected ',' or ']'")
+                }
             }
+        } finally {
+            depth--
         }
     }
 

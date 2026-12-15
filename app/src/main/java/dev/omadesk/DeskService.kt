@@ -43,21 +43,24 @@ class DeskService : AccessibilityService(), DisplayManager.DisplayListener {
         if (Adb.transport == AdbTransport.NONE) Adb.markExternalHelper()
         bridge?.onHelperConnected()
         desk?.onHelperConnected()
+        TouchpadActivity.refreshDisplayTargets()
     }
     private val onShizukuReady: () -> Unit = {
-        if ((desk != null || bridge != null) && !ShellClient.connected) {
+        if ((desk != null || bridge != null) && !ShellClient.connected && !PairingService.running) {
             Adb.resetBackoff()
             Adb.start(this@DeskService, quiet = true)
         }
     }
-    private val burstRunnables = longArrayOf(35, 90, 180).map { Runnable { desk?.refresh() } }
+    private val burstRunnables = longArrayOf(45, 160).map { Runnable { desk?.refresh() } }
     private val refresh = Runnable { desk?.refresh() }
     private val tick = object : Runnable {
         override fun run() {
             desk?.refresh()
             // No helper yet (fresh boot, or it was killed): start it through Wireless debugging, quietly.
             val connected = ShellClient.connected
-            if ((desk != null || bridge != null) && !connected) Adb.start(this@DeskService, quiet = true)
+            if ((desk != null || bridge != null) && !connected && !PairingService.running) {
+                Adb.start(this@DeskService, quiet = true)
+            }
             handler.postDelayed(this, if (connected) 10_000L else 2500L)
         }
     }
@@ -95,12 +98,15 @@ class DeskService : AccessibilityService(), DisplayManager.DisplayListener {
         ShellClient.onConnected.remove(onHelper)
         ShizukuBridge.onReady.remove(onShizukuReady)
         handler.removeCallbacksAndMessages(null)
+        startDeskRetry = null
         try { dm.unregisterDisplayListener(this) } catch (_: Exception) {}
         try { unregisterReceiver(packages) } catch (_: Exception) {}
         desk?.stop()
         desk = null
         bridge?.stop()
         bridge = null
+        ShellClient.request("gamepad_stop")
+        consumedKeys.clear()
         super.onDestroy()
     }
 
@@ -113,7 +119,16 @@ class DeskService : AccessibilityService(), DisplayManager.DisplayListener {
      */
     private fun needsBridge() = android.os.Build.VERSION.SDK_INT >= 37
 
+    private val displayMetrics = HashMap<Int, String>()
+
+    private fun metricsKey(d: Display): String {
+        val info = dm.getDisplay(d.displayId) ?: return ""
+        return "${d.displayId}:${info.mode?.physicalWidth ?: 0}x${info.mode?.physicalHeight ?: 0}:${d.rotation}:${info.refreshRate}"
+    }
+
     fun syncDisplays() {
+        cancelStartDeskRetry()
+        for (d in dm.displays) displayMetrics[d.displayId] = metricsKey(d)
         val monitor = dm.displays.firstOrNull(::isDesktopDisplay)
         if (bridge != null && bridge?.monitor?.displayId != monitor?.displayId) {
             bridge?.stop()
@@ -124,6 +139,18 @@ class DeskService : AccessibilityService(), DisplayManager.DisplayListener {
             val b = bridge ?: Bridge(this, monitor) { handler.post { syncDisplays() } }.also { bridge = it; it.start() }
             target = b.displayId.takeIf { it > 0 }?.let { dm.getDisplay(it) }
             if (b.displayId > 0 && target == null) b.displayLost()
+            if (target == null) {
+                // Wait for the Bridge virtual display; never build a Desk on the Android 17 mirroring monitor.
+                handler.removeCallbacks(tick)
+                handler.postDelayed(tick, 2500L)
+                val old = desk
+                if (old != null) {
+                    old.stop()
+                    desk = null
+                }
+                TouchpadActivity.refreshDisplayTargets()
+                return
+            }
         }
         handler.removeCallbacks(tick)
         if (monitor != null) handler.postDelayed(tick, if (ShellClient.connected) 10_000L else 2500L)
@@ -131,14 +158,23 @@ class DeskService : AccessibilityService(), DisplayManager.DisplayListener {
         if (current?.id == target?.displayId) {
             // A display was added or removed: keep the desk's display inventory current.
             current?.refreshDisplays()
+            TouchpadActivity.refreshDisplayTargets()
             return
         }
         current?.stop()
         desk = null
+        TouchpadActivity.refreshDisplayTargets()
         if (target != null) {
             Adb.resetBackoff()
             startDesk(target, monitor)
         }
+    }
+
+    private var startDeskRetry: Runnable? = null
+
+    private fun cancelStartDeskRetry() {
+        startDeskRetry?.let { handler.removeCallbacks(it) }
+        startDeskRetry = null
     }
 
     /**
@@ -147,26 +183,36 @@ class DeskService : AccessibilityService(), DisplayManager.DisplayListener {
      * few times instead of leaving the display without a desk.
      */
     private fun startDesk(target: Display, monitor: Display?, attempt: Int = 0) {
+        cancelStartDeskRetry()
         val d = Desk(this, target, captureId = monitor?.displayId ?: target.displayId)
         try {
             d.start()
             desk = d
+            TouchpadActivity.refreshDisplayTargets()
         } catch (e: Exception) {
             try { d.stop() } catch (_: Exception) {}
             android.util.Log.w("Omadesk", "desk start failed (attempt $attempt)", e)
             if (attempt < 5 && dm.getDisplay(target.displayId) != null) {
-                handler.postDelayed({
+                lateinit var retry: Runnable
+                retry = Runnable {
+                    if (startDeskRetry === retry) startDeskRetry = null
                     if (desk == null && dm.getDisplay(target.displayId) != null) startDesk(target, monitor, attempt + 1)
-                }, 400L * (attempt + 1))
+                }
+                startDeskRetry = retry
+                handler.postDelayed(retry, 400L * (attempt + 1))
             }
         }
     }
 
-    /** A click just landed somewhere on the monitor: re-read the window stack now and a few frames later. */
+    /** A click just landed somewhere on the monitor: re-read the window stack shortly after. */
     fun burstRefresh() {
-        val delays = longArrayOf(35, 90, 180)
+        val d = desk ?: return
         for (r in burstRunnables) handler.removeCallbacks(r)
-        desk?.refresh()
+        if (d.visibleCount() <= 1) {
+            scheduleRefresh(120)
+            return
+        }
+        val delays = longArrayOf(45, 160)
         for (i in delays.indices) handler.postDelayed(burstRunnables[i], delays[i])
     }
 
@@ -185,6 +231,7 @@ class DeskService : AccessibilityService(), DisplayManager.DisplayListener {
 
     /** Tear the desk down and build it again (after the monitor's density changed). */
     fun restartDesk() {
+        cancelStartDeskRetry()
         desk?.stop()
         desk = null
         syncDisplays()
@@ -197,18 +244,41 @@ class DeskService : AccessibilityService(), DisplayManager.DisplayListener {
 
     override fun onDisplayAdded(displayId: Int) = syncDisplays()
     override fun onDisplayRemoved(displayId: Int) = syncDisplays()
-    override fun onDisplayChanged(displayId: Int) {}
+    override fun onDisplayChanged(displayId: Int) {
+        val d = dm.getDisplay(displayId) ?: return
+        val key = metricsKey(d)
+        val prev = displayMetrics.put(displayId, key)
+        if (prev == null || prev == key) return
+        val cur = desk
+        val b = bridge
+        if (b != null && (displayId == b.monitor.displayId || displayId == cur?.captureId || displayId == cur?.id)) {
+            b.stop()
+            bridge = null
+            cur?.stop()
+            desk = null
+            syncDisplays()
+        } else if (cur != null && (displayId == cur.captureId || displayId == cur.id)) {
+            restartDesk()
+        } else if (displayId == Display.DEFAULT_DISPLAY) {
+            cur?.decor?.reloadWallpaper()
+        }
+    }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val d = desk ?: return
-        when (event?.eventType) {
+        val e = event ?: return
+        when (e.eventType) {
             AccessibilityEvent.TYPE_VIEW_FOCUSED, AccessibilityEvent.TYPE_VIEW_CLICKED -> {
                 // A text field picked on the monitor: bring up the phone's keyboard if there is no real one.
-                if (event.displayId != d.id || event.packageName == packageName) return
-                val editable = try { event.source?.isEditable == true } catch (_: Exception) { false }
-                d.onFieldFocus(editable, clicked = event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED)
+                if (!Prefs.autoKeyboard || !d.helper) return
+                if (e.displayId != d.id || e.packageName == packageName) return
+                val editable = try { e.source?.isEditable == true } catch (_: Exception) { false }
+                d.onFieldFocus(editable, clicked = e.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED)
             }
-            else -> scheduleRefresh()
+            else -> {
+                if (e.displayId == Display.DEFAULT_DISPLAY) return
+                scheduleRefresh()
+            }
         }
     }
 
@@ -227,8 +297,8 @@ class DeskService : AccessibilityService(), DisplayManager.DisplayListener {
     // ---- desktop keyboard shortcuts ----
 
     private var metaAlone = false
-    /** The key whose press the keymap consumed, so its release is consumed too. */
-    private var consumedKey = -1
+    /** Keys whose press a modal surface or the keymap consumed, so their releases are consumed too. */
+    private val consumedKeys = HashSet<Int>()
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
         val d = desk ?: return false
@@ -254,34 +324,50 @@ class DeskService : AccessibilityService(), DisplayManager.DisplayListener {
         // and everything else is typing for its command line.
         if (d.quakeOpen) {
             if (code == KeyEvent.KEYCODE_ESCAPE) {
-                if (down) d.hideQuake()
+                if (down) {
+                    consumedKeys.add(code)
+                    d.hideQuake()
+                } else {
+                    consumedKeys.remove(code)
+                }
                 return true
             }
             val b = Keymap.match(event)
             if (b?.action == Keymap.QUAKE) {
                 if (down) {
-                    consumedKey = code
+                    consumedKeys.add(code)
                     if (event.repeatCount == 0) d.toggleQuake()
+                } else {
+                    consumedKeys.remove(code)
                 }
                 return true
             }
             if (down) {
                 when (code) {
-                    KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> { d.quakeSubmit(); return true }
-                    KeyEvent.KEYCODE_DPAD_UP -> { d.quakeHistory(-1); return true }
-                    KeyEvent.KEYCODE_DPAD_DOWN -> { d.quakeHistory(1); return true }
+                    KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> { consumedKeys.add(code); d.quakeSubmit(); return true }
+                    KeyEvent.KEYCODE_DPAD_UP -> { consumedKeys.add(code); d.quakeHistory(-1); return true }
+                    KeyEvent.KEYCODE_DPAD_DOWN -> { consumedKeys.add(code); d.quakeHistory(1); return true }
                 }
-                if (code == KeyEvent.KEYCODE_L && event.isCtrlPressed) { d.quakeClear(); return true }
+                if (code == KeyEvent.KEYCODE_L && event.isCtrlPressed) { consumedKeys.add(code); d.quakeClear(); return true }
             }
             // Other desktop shortcuts would open their panels over the console: keep them for the console.
-            if (b != null) return true
+            if (b != null) {
+                if (down) consumedKeys.add(code) else consumedKeys.remove(code)
+                return true
+            }
+            if (!down && consumedKeys.remove(code)) return true
             return false
         }
 
         // Alt+Tab: Tab steps while Alt is held, releasing Alt switches, Esc cancels. (Super+Alt+Tab is the overview;
         // Ctrl+Alt+Tab is the display cycle, so Ctrl is left to the keymap.)
         if (code == KeyEvent.KEYCODE_TAB && event.isAltPressed && !event.isMetaPressed && !event.isCtrlPressed) {
-            if (down) d.switchNext(event.isShiftPressed)
+            if (down) {
+                consumedKeys.add(code)
+                d.switchNext(event.isShiftPressed)
+            } else {
+                consumedKeys.remove(code)
+            }
             return true
         }
         if ((code == KeyEvent.KEYCODE_ALT_LEFT || code == KeyEvent.KEYCODE_ALT_RIGHT) && !down && d.switcherOpen) {
@@ -289,63 +375,76 @@ class DeskService : AccessibilityService(), DisplayManager.DisplayListener {
             return false
         }
         if (code == KeyEvent.KEYCODE_ESCAPE && d.switcherOpen) {
-            if (down) d.switchCancel()
+            if (down) {
+                consumedKeys.add(code)
+                d.switchCancel()
+            } else {
+                consumedKeys.remove(code)
+            }
             return true
         }
         // The overview is modal: arrows pick, Enter focuses, X closes the picked window, Esc leaves.
         if (d.overviewOpen && down && !event.isMetaPressed && !event.isAltPressed && !event.isCtrlPressed) {
             when (code) {
-                KeyEvent.KEYCODE_DPAD_LEFT -> { d.overviewMove(-1, 0); return true }
-                KeyEvent.KEYCODE_DPAD_RIGHT -> { d.overviewMove(1, 0); return true }
-                KeyEvent.KEYCODE_DPAD_UP -> { d.overviewMove(0, -1); return true }
-                KeyEvent.KEYCODE_DPAD_DOWN -> { d.overviewMove(0, 1); return true }
-                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> { d.overviewFocusSelected(); return true }
-                KeyEvent.KEYCODE_X -> { d.overviewCloseSelected(); return true }
-                KeyEvent.KEYCODE_ESCAPE -> { d.hideOverview(); return true }
+                KeyEvent.KEYCODE_DPAD_LEFT -> { consumedKeys.add(code); d.overviewMove(-1, 0); return true }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> { consumedKeys.add(code); d.overviewMove(1, 0); return true }
+                KeyEvent.KEYCODE_DPAD_UP -> { consumedKeys.add(code); d.overviewMove(0, -1); return true }
+                KeyEvent.KEYCODE_DPAD_DOWN -> { consumedKeys.add(code); d.overviewMove(0, 1); return true }
+                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> { consumedKeys.add(code); d.overviewFocusSelected(); return true }
+                KeyEvent.KEYCODE_X -> { consumedKeys.add(code); d.overviewCloseSelected(); return true }
+                KeyEvent.KEYCODE_ESCAPE -> { consumedKeys.add(code); d.hideOverview(); return true }
             }
         }
         // The menu and app launcher take arrow keys, Enter, and Backspace-to-back, wherever the key came from.
         if (d.menuOpen && down && !event.isMetaPressed && !event.isAltPressed) {
             when (code) {
-                KeyEvent.KEYCODE_DPAD_DOWN -> { d.menuMove(1); return true }
-                KeyEvent.KEYCODE_DPAD_UP -> { d.menuMove(-1); return true }
-                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> { d.menuRun(); return true }
-                KeyEvent.KEYCODE_DEL -> if (d.menuQuery.isEmpty() && d.menuBack()) return true
+                KeyEvent.KEYCODE_DPAD_DOWN -> { consumedKeys.add(code); d.menuMove(1); return true }
+                KeyEvent.KEYCODE_DPAD_UP -> { consumedKeys.add(code); d.menuMove(-1); return true }
+                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> { consumedKeys.add(code); d.menuRun(); return true }
+                KeyEvent.KEYCODE_DEL -> if (d.menuQuery.isEmpty() && d.menuBack()) {
+                    consumedKeys.add(code)
+                    return true
+                }
             }
         }
         if (d.appsOpen && down && !event.isMetaPressed && !event.isAltPressed) {
             when (code) {
-                KeyEvent.KEYCODE_DPAD_DOWN -> { d.appsMove(1); return true }
-                KeyEvent.KEYCODE_DPAD_UP -> { d.appsMove(-1); return true }
-                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> { d.appsRun(); return true }
+                KeyEvent.KEYCODE_DPAD_DOWN -> { consumedKeys.add(code); d.appsMove(1); return true }
+                KeyEvent.KEYCODE_DPAD_UP -> { consumedKeys.add(code); d.appsMove(-1); return true }
+                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> { consumedKeys.add(code); d.appsRun(); return true }
             }
         }
         // The clipboard panel: arrows pick, Enter pastes, Delete removes.
         if (d.clipboardOpen && down && !event.isMetaPressed && !event.isAltPressed) {
             when (code) {
-                KeyEvent.KEYCODE_DPAD_DOWN -> { d.clipMove(1); return true }
-                KeyEvent.KEYCODE_DPAD_UP -> { d.clipMove(-1); return true }
-                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> { d.clipPaste(); return true }
-                KeyEvent.KEYCODE_DEL, KeyEvent.KEYCODE_FORWARD_DEL -> { d.clipDelete(); return true }
+                KeyEvent.KEYCODE_DPAD_DOWN -> { consumedKeys.add(code); d.clipMove(1); return true }
+                KeyEvent.KEYCODE_DPAD_UP -> { consumedKeys.add(code); d.clipMove(-1); return true }
+                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> { consumedKeys.add(code); d.clipPaste(); return true }
+                KeyEvent.KEYCODE_DEL, KeyEvent.KEYCODE_FORWARD_DEL -> { consumedKeys.add(code); d.clipDelete(); return true }
             }
         }
         // Escape closes an open Omadesk surface first (or steps back from a menu submenu).
         if (code == KeyEvent.KEYCODE_ESCAPE && down && !event.isMetaPressed && !event.isAltPressed) {
             when {
-                d.pickerOpen -> { d.closePicker(); return true }
-                d.regionOpen -> { d.closeRegion(); return true }
-                d.overviewOpen -> { d.hideOverview(); return true }
-                d.helpOpen -> { d.hideHelp(); return true }
-                d.menuOpen -> { if (!d.menuBack()) d.hideMenu(); return true }
-                d.appsOpen -> { d.hideMenu(); return true }
-                d.quickOpen -> { d.hideQuick(); return true }
-                d.themeOpen -> { d.hideThemePicker(); return true }
-                d.clipboardOpen -> { d.hideClipboard(); return true }
+                d.pickerOpen -> { consumedKeys.add(code); d.closePicker(); return true }
+                d.regionOpen -> { consumedKeys.add(code); d.closeRegion(); return true }
+                d.overviewOpen -> { consumedKeys.add(code); d.hideOverview(); return true }
+                d.helpOpen -> { consumedKeys.add(code); d.hideHelp(); return true }
+                d.menuOpen -> { consumedKeys.add(code); if (!d.menuBack()) d.hideMenu(); return true }
+                d.appsOpen -> { consumedKeys.add(code); d.hideMenu(); return true }
+                d.quickOpen -> { consumedKeys.add(code); d.hideQuick(); return true }
+                d.themeOpen -> { consumedKeys.add(code); d.hideThemePicker(); return true }
+                d.clipboardOpen -> { consumedKeys.add(code); d.hideClipboard(); return true }
             }
         }
 
         if (event.isAltPressed && code == KeyEvent.KEYCODE_F4) {
-            if (down && event.repeatCount == 0) d.focusedTask()?.let { d.close(it) }
+            if (down) {
+                consumedKeys.add(code)
+                if (event.repeatCount == 0) d.focusedTask()?.let { d.close(it) }
+            } else {
+                consumedKeys.remove(code)
+            }
             return true
         }
 
@@ -353,18 +452,15 @@ class DeskService : AccessibilityService(), DisplayManager.DisplayListener {
         if (down) {
             val b = Keymap.match(event)
             if (b != null) {
-                consumedKey = code
+                consumedKeys.add(code)
                 if (b.repeat || event.repeatCount == 0) d.runAction(b)
                 return true
             }
-            consumedKey = -1
+            consumedKeys.remove(code)
             return false
         }
         // Consume the release of a key we took, so the app never sees a lone release.
-        if (code == consumedKey) {
-            consumedKey = -1
-            return true
-        }
+        if (consumedKeys.remove(code)) return true
         return false
     }
 }
