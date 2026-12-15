@@ -2,14 +2,6 @@
 
 A rootless tiling desktop for an external monitor on Xiaomi HyperOS phones (HyperOS 3 / Android 16 and HyperOS 4 / Android 17). Plug into a USB-C dock or monitor to turn video output into a Hyprland/Omarchy-inspired workspace with real resizable windows, an arrangeable bar, an auto-hiding dock, and your phone as a precision trackpad and split keyboard.
 
-## Origins
-
-Omadesk stands on three open-source projects:
-
-- **[HyperDesk](https://github.com/3ig/hyperdesk)** — original upstream codebase Omadesk evolved from (accessibility overlay compositor, `ShellServer` helper, Android 17 virtual display bridge, and on-device ADB setup).
-- **[Omarchy](https://github.com/basecamp/omarchy)** — desktop shell ergonomics, dwindle/workspace workflow, 24 curated themes, and agent-first repository layout.
-- **[Shizuku-Next](https://github.com/rushiranpise/Shizuku-Next)** — zero-dependency Binder fast-path and event-driven heads-up Wireless ADB pairing flow.
-
 ## Install
 
 1. Download the latest `omadesk-X.Y.Z.apk` from [Releases](../../releases) on your phone and install it (allow installs from your browser or file manager when asked).
@@ -41,5 +33,8 @@ scripts/build.sh   # build, install over adb, and restart omadesk_shell
 
 ## Credits
 
+- **[HyperDesk](https://github.com/3ig/hyperdesk)** — original upstream codebase Omadesk evolved from (accessibility overlay compositor, `ShellServer` helper, Android 17 virtual display bridge, and on-device ADB setup).
+- **[Omarchy](https://github.com/basecamp/omarchy)** — desktop shell ergonomics, dwindle/workspace workflow, 24 curated themes, and agent-first repository layout.
+- **[Shizuku-Next](https://github.com/rushiranpise/Shizuku-Next)** — zero-dependency Binder fast-path and event-driven heads-up Wireless ADB pairing flow.
 - [libadb-android](https://github.com/MuntashirAkon/libadb-android), [sun-security-android](https://github.com/MuntashirAkon/sun-security-android), and [Conscrypt](https://github.com/google/conscrypt) for on-device Wireless debugging.
 - [HyperDesktopUnlock](https://github.com/the-marox/HyperDesktopUnlock) for identifying HyperOS 4 desktop-mode flags.
