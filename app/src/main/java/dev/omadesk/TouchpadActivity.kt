@@ -31,6 +31,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.compose.ui.graphics.toArgb
@@ -106,6 +107,18 @@ class TouchpadActivity : Activity(), PadHost {
     private var gamepadStarted = false
     private var allowPlayer2 = false
     private var autoRotatedForGame = false
+    private var insetLeft = 0
+    private var insetTop = 0
+    private var insetRight = 0
+    private var insetBottom = 0
+    private var backCallbackRegistered = false
+
+    private val backInvokedCallback: Any? = if (Build.VERSION.SDK_INT >= 33) {
+        android.window.OnBackInvokedCallback {
+            if (tuningOverlay.isVisible) tuningOverlay.toggle(false)
+            else if (deckMode == DeckMode.GAME) exitGameMode()
+        }
+    } else null
 
     private val inputDeviceListener = object : InputManager.InputDeviceListener {
         override fun onInputDeviceAdded(deviceId: Int) = syncGamepadSession()
@@ -203,9 +216,23 @@ class TouchpadActivity : Activity(), PadHost {
     override fun onDestroy() {
         ui.removeCallbacksAndMessages(null)
         stopGamepadIfRunning()
+        syncBackCallback(forceRemove = true)
         try { inputManager?.unregisterInputDeviceListener(inputDeviceListener) } catch (_: Exception) {}
         if (instance === this) instance = null
         super.onDestroy()
+    }
+
+    private fun syncBackCallback(forceRemove: Boolean = false) {
+        if (Build.VERSION.SDK_INT < 33) return
+        val cb = backInvokedCallback as? android.window.OnBackInvokedCallback ?: return
+        val want = !forceRemove && (deckMode == DeckMode.GAME || tuningOverlay.isVisible)
+        if (want && !backCallbackRegistered) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb)
+            backCallbackRegistered = true
+        } else if (!want && backCallbackRegistered) {
+            onBackInvokedDispatcher.unregisterOnBackInvokedCallback(cb)
+            backCallbackRegistered = false
+        }
     }
 
     fun setKeyboard(show: Boolean) {
@@ -420,7 +447,7 @@ class TouchpadActivity : Activity(), PadHost {
             topBar.addView(wsRow, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
             val rotateBtn = clickToolButton("↻", 13f) { toggleOrientation() }
-            val gearBtn = clickToolButton("⚙", 12f) { tuningOverlay.toggle() }
+            val gearBtn = clickToolButton("⚙", 12f) { tuningOverlay.toggle(); syncBackCallback() }
             hideOnBlackout += rotateBtn
             hideOnBlackout += gearBtn
             topBar.addView(rotateBtn, LinearLayout.LayoutParams(dp(34), dp(38)).apply { leftMargin = dp(3) })
@@ -487,7 +514,11 @@ class TouchpadActivity : Activity(), PadHost {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
-            topBar.addView(wsRow, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            val wsScroll = HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(wsRow, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+            }
+            topBar.addView(wsScroll, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
             val modesRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -497,9 +528,9 @@ class TouchpadActivity : Activity(), PadHost {
                 val tab = TextView(this).apply {
                     text = m.label
                     gravity = Gravity.CENTER
-                    textSize = 12f
+                    textSize = 11.5f
                     typeface = monoBold
-                    setPadding(dp(9), dp(6), dp(9), dp(6))
+                    setPadding(dp(7), dp(6), dp(7), dp(6))
                     setOnClickListener {
                         haptic(HapticKind.TICK)
                         switchDeck(m)
@@ -507,7 +538,7 @@ class TouchpadActivity : Activity(), PadHost {
                 }
                 modeButtons[m] = tab
                 modesRow.addView(tab, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(34)).apply {
-                    leftMargin = dp(3)
+                    leftMargin = dp(2)
                 })
             }
             val rotateBtn = TextView(this).apply {
@@ -556,7 +587,7 @@ class TouchpadActivity : Activity(), PadHost {
             addBottom(holdMouseButton("Mid", BTN_MIDDLE), 0.9f)
             addBottom(holdMouseButton("Right", BTN_RIGHT), 1.5f)
             addBottom(clickToolButton("Kb", 13f, ::toggleKeyboard), 1.0f)
-            addBottom(clickToolButton("⚙", 13f) { tuningOverlay.toggle() }, 0.95f)
+            addBottom(clickToolButton("⚙", 13f) { tuningOverlay.toggle(); syncBackCallback() }, 0.95f)
             dimBtn = clickToolButton("Dim", 13f) { setOledStage(if (oledStage == 0) 1 else 0) }.apply {
                 setOnLongClickListener {
                     haptic(HapticKind.SNAP)
@@ -633,10 +664,16 @@ class TouchpadActivity : Activity(), PadHost {
         outerFrame.addView(tuningOverlay.view, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
         setContentView(outerFrame)
-        outerFrame.setOnApplyWindowInsetsListener { v, insets ->
+        outerFrame.setOnApplyWindowInsetsListener { _, insets ->
             val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
             val ime = insets.getInsets(WindowInsets.Type.ime())
-            v.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
+            insetLeft = bars.left
+            insetTop = bars.top
+            insetRight = bars.right
+            insetBottom = maxOf(bars.bottom, ime.bottom)
+            applyRootPadding(oledStage == 2)
+            tuningOverlay.view.setPadding(insetLeft, insetTop, insetRight, insetBottom)
+            gamepadView.setSafeInsets(bars.left, bars.top, bars.right, bars.bottom)
             insets
         }
 
@@ -694,7 +731,9 @@ class TouchpadActivity : Activity(), PadHost {
         val im = inputManager ?: return null
         for (id in im.inputDeviceIds) {
             val dev = im.getInputDevice(id) ?: continue
-            if (GamepadLayout.isHardwareGamepad(dev.isVirtual, dev.name, dev.sources)) return dev.name
+            if (GamepadLayout.isHardwareGamepad(dev.isVirtual, dev.isExternal, dev.controllerNumber, dev.name, dev.sources)) {
+                return dev.name
+            }
         }
         return null
     }
@@ -777,6 +816,18 @@ class TouchpadActivity : Activity(), PadHost {
             )
         }
         syncGamepadSession()
+        syncBackCallback()
+    }
+
+    private fun applyRootPadding(black: Boolean) {
+        if (black) {
+            rootLayout.setPadding(0, 0, 0, 0)
+        } else {
+            val h = dp(if (isLandscape) 6 else 10)
+            val t = dp(if (isLandscape) 6 else 8)
+            val b = dp(if (isLandscape) 6 else 10)
+            rootLayout.setPadding(insetLeft + h, insetTop + t, insetRight + h, insetBottom + b)
+        }
     }
 
     private fun currentSystemLinearBrightness(): Float? {
@@ -814,12 +865,11 @@ class TouchpadActivity : Activity(), PadHost {
         rootLayout.setBackgroundColor(if (black) Color.BLACK else C.bg.toArgb())
         if (black) {
             padView.clearDither()
-            rootLayout.setPadding(0, 0, 0, 0)
+            applyRootPadding(true)
             topBar.visibility = View.GONE
             bottomBar?.visibility = View.GONE
         } else {
-            if (isLandscape) rootLayout.setPadding(dp(6), dp(6), dp(6), dp(6))
-            else rootLayout.setPadding(dp(10), dp(8), dp(10), dp(10))
+            applyRootPadding(false)
             topBar.visibility = View.VISIBLE
             bottomBar?.visibility = View.VISIBLE
             for (v in hideOnBlackout) v.visibility = View.VISIBLE
@@ -878,5 +928,6 @@ class TouchpadActivity : Activity(), PadHost {
             }
         }
         syncGamepadSession()
+        syncBackCallback()
     }
 }

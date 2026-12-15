@@ -71,12 +71,20 @@ object GamepadLayout {
     )
 
     /**
-     * Returns true when an attached [InputDevice] represents a real physical controller (Bluetooth or USB)
-     * rather than Android virtual keyboards or Omadesk's own `uinput` devices.
+     * Returns true when an attached [InputDevice] represents a real external physical controller
+     * (Bluetooth or USB) rather than internal kernel virtual devices (such as `uinput-xiaomi`) or
+     * Omadesk's own `uinput` devices.
      */
-    fun isHardwareGamepad(isVirtual: Boolean, name: String, sources: Int): Boolean {
-        if (isVirtual) return false
+    fun isHardwareGamepad(
+        isVirtual: Boolean,
+        isExternal: Boolean,
+        controllerNumber: Int,
+        name: String,
+        sources: Int,
+    ): Boolean {
+        if (isVirtual || !isExternal || controllerNumber <= 0) return false
         if (name.contains("Omadesk", ignoreCase = true)) return false
+        if (name.startsWith("uinput-", ignoreCase = true)) return false
         return (sources and (SOURCE_GAMEPAD_BITS or SOURCE_JOYSTICK_BITS)) != 0
     }
 
@@ -118,24 +126,34 @@ object GamepadLayout {
         }
     }
 
-    /** Computes the responsive full-screen landscape gamepad layout for [width] × [height] pixels. */
-    fun computeControls(width: Float, height: Float): Controls {
-        val w = width.coerceAtLeast(1f)
-        val h = height.coerceAtLeast(1f)
+    /** Computes the responsive full-screen landscape gamepad layout inside the safe area for [width] × [height] pixels. */
+    fun computeControls(
+        width: Float,
+        height: Float,
+        safeLeft: Float = 0f,
+        safeTop: Float = 0f,
+        safeRight: Float = 0f,
+        safeBottom: Float = 0f,
+    ): Controls {
+        val left = safeLeft.coerceAtLeast(0f)
+        val top = safeTop.coerceAtLeast(0f)
+        val w = (width - left - safeRight.coerceAtLeast(0f)).coerceAtLeast(1f)
+        val h = (height - top - safeBottom.coerceAtLeast(0f)).coerceAtLeast(1f)
         val pad = min(w, h) * 0.032f
         val topH = min(h * 0.16f, w * 0.082f)
         val shoulderW = min(w * 0.115f, topH * 2.15f)
         val shoulderGap = pad * 0.55f
+        val shoulderTop = top + pad * 0.9f
 
-        val bodyTop = topH + pad * 1.5f
-        val bodyBottom = h - pad
+        val bodyTop = shoulderTop + topH + pad * 1.1f
+        val bodyBottom = top + h - pad
         val bodyH = (bodyBottom - bodyTop).coerceAtLeast(1f)
 
         val unitR = min(w * 0.088f, bodyH * 0.235f)
-        val leftStick = StickSpec("LS", "L", 0, w * 0.135f, bodyTop + bodyH * 0.31f, unitR)
-        val dpad = DpadSpec(w * 0.295f, bodyTop + bodyH * 0.72f, unitR * 0.92f)
+        val leftStick = StickSpec("LS", "L", 0, left + w * 0.135f, bodyTop + bodyH * 0.31f, unitR)
+        val dpad = DpadSpec(left + w * 0.295f, bodyTop + bodyH * 0.72f, unitR * 0.92f)
 
-        val faceCx = w * 0.865f
+        val faceCx = left + w * 0.865f
         val faceCy = bodyTop + bodyH * 0.31f
         val btnR = unitR * 0.34f
         val offset = unitR * 0.68f
@@ -145,15 +163,15 @@ object GamepadLayout {
             CircleControl("B", "B", BTN_B, faceCx + offset, faceCy, btnR),
             CircleControl("A", "A", BTN_A, faceCx, faceCy + offset, btnR),
         )
-        val rightStick = StickSpec("RS", "R", 1, w * 0.705f, bodyTop + bodyH * 0.72f, unitR)
+        val rightStick = StickSpec("RS", "R", 1, left + w * 0.705f, bodyTop + bodyH * 0.72f, unitR)
 
-        // Top-center utility cluster: View, Home, Menu, and subtle Exit pill
-        val centerTop = pad * 0.9f
-        val centerH = (topH - pad * 0.35f).coerceAtLeast(24f)
+        // Top-center utility cluster: View, Home, Menu, and Exit pill (inset below top edge gesture strip)
+        val centerTop = top + pad * 1.2f
+        val centerH = (topH - pad * 0.45f).coerceAtLeast(24f)
         val utilW = min(w * 0.064f, centerH * 1.45f)
         val utilGap = pad * 0.45f
         val totalCenterW = utilW * 4f + utilGap * 3f
-        val centerStart = (w - totalCenterW) * 0.5f
+        val centerStart = left + (w - totalCenterW) * 0.5f
 
         // L3 / R3 tucked cleanly in the outer lower corners under LS / Face diamond
         val thumbW = min(w * 0.072f, unitR * 0.85f)
@@ -161,16 +179,16 @@ object GamepadLayout {
         val thumbY = bodyBottom - thumbH - pad * 0.25f
 
         val rectButtons = listOf(
-            RectControl("L2", "L2", BTN_L2, RectBox(pad, pad * 0.75f, pad + shoulderW, pad * 0.75f + topH), ControlKind.TRIGGER, 0),
-            RectControl("L1", "L1", BTN_L1, RectBox(pad + shoulderW + shoulderGap, pad * 0.75f, pad + shoulderW * 2f + shoulderGap, pad * 0.75f + topH)),
-            RectControl("R1", "R1", BTN_R1, RectBox(w - pad - shoulderW * 2f - shoulderGap, pad * 0.75f, w - pad - shoulderW - shoulderGap, pad * 0.75f + topH)),
-            RectControl("R2", "R2", BTN_R2, RectBox(w - pad - shoulderW, pad * 0.75f, w - pad, pad * 0.75f + topH), ControlKind.TRIGGER, 1),
+            RectControl("L2", "L2", BTN_L2, RectBox(left + pad, shoulderTop, left + pad + shoulderW, shoulderTop + topH), ControlKind.TRIGGER, 0),
+            RectControl("L1", "L1", BTN_L1, RectBox(left + pad + shoulderW + shoulderGap, shoulderTop, left + pad + shoulderW * 2f + shoulderGap, shoulderTop + topH)),
+            RectControl("R1", "R1", BTN_R1, RectBox(left + w - pad - shoulderW * 2f - shoulderGap, shoulderTop, left + w - pad - shoulderW - shoulderGap, shoulderTop + topH)),
+            RectControl("R2", "R2", BTN_R2, RectBox(left + w - pad - shoulderW, shoulderTop, left + w - pad, shoulderTop + topH), ControlKind.TRIGGER, 1),
             RectControl("SELECT", "⧉", BTN_SELECT, RectBox(centerStart, centerTop, centerStart + utilW, centerTop + centerH)),
             RectControl("MODE", "◈", BTN_MODE, RectBox(centerStart + (utilW + utilGap), centerTop, centerStart + utilW * 2f + utilGap, centerTop + centerH)),
             RectControl("START", "☰", BTN_START, RectBox(centerStart + (utilW + utilGap) * 2f, centerTop, centerStart + utilW * 3f + utilGap * 2f, centerTop + centerH)),
             RectControl("EXIT", "✕", 0, RectBox(centerStart + (utilW + utilGap) * 3f, centerTop, centerStart + totalCenterW, centerTop + centerH), ControlKind.EXIT),
-            RectControl("L3", "L3", BTN_THUMBL, RectBox(pad, thumbY, pad + thumbW, thumbY + thumbH)),
-            RectControl("R3", "R3", BTN_THUMBR, RectBox(w - pad - thumbW, thumbY, w - pad, thumbY + thumbH)),
+            RectControl("L3", "L3", BTN_THUMBL, RectBox(left + pad, thumbY, left + pad + thumbW, thumbY + thumbH)),
+            RectControl("R3", "R3", BTN_THUMBR, RectBox(left + w - pad - thumbW, thumbY, left + w - pad, thumbY + thumbH)),
         )
         return Controls(leftStick, rightStick, dpad, faceButtons, rectButtons)
     }

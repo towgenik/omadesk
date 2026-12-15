@@ -52,11 +52,12 @@ class GamepadLayoutTest {
         val gamepadSrc = 0x00000401
         val joySrc = 0x01000010
         val kbdSrc = 0x00000101
-        assertFalse(GamepadLayout.isHardwareGamepad(isVirtual = true, name = "Xbox Wireless Controller", sources = gamepadSrc))
-        assertFalse(GamepadLayout.isHardwareGamepad(isVirtual = false, name = "Omadesk Gamepad", sources = gamepadSrc or joySrc))
-        assertFalse(GamepadLayout.isHardwareGamepad(isVirtual = false, name = "Omadesk Touchpad", sources = kbdSrc))
-        assertFalse(GamepadLayout.isHardwareGamepad(isVirtual = false, name = "Keychron K2", sources = kbdSrc))
-        assertTrue(GamepadLayout.isHardwareGamepad(isVirtual = false, name = "Xbox Wireless Controller", sources = gamepadSrc or joySrc))
-        assertTrue(GamepadLayout.isHardwareGamepad(isVirtual = false, name = "DualSense Wireless Controller", sources = joySrc))
+        assertFalse(GamepadLayout.isHardwareGamepad(isVirtual = true, isExternal = true, controllerNumber = 1, name = "Xbox Wireless Controller", sources = gamepadSrc))
+        assertFalse(GamepadLayout.isHardwareGamepad(isVirtual = false, isExternal = false, controllerNumber = 0, name = "uinput-xiaomi", sources = gamepadSrc))
+        assertFalse(GamepadLayout.isHardwareGamepad(isVirtual = false, isExternal = true, controllerNumber = 1, name = "Omadesk Gamepad", sources = gamepadSrc or joySrc))
+        assertFalse(GamepadLayout.isHardwareGamepad(isVirtual = false, isExternal = true, controllerNumber = 0, name = "Omadesk Touchpad", sources = kbdSrc))
+        assertFalse(GamepadLayout.isHardwareGamepad(isVirtual = false, isExternal = true, controllerNumber = 0, name = "Keychron K2", sources = kbdSrc))
+        assertTrue(GamepadLayout.isHardwareGamepad(isVirtual = false, isExternal = true, controllerNumber = 1, name = "Xbox Wireless Controller", sources = gamepadSrc or joySrc))
+        assertTrue(GamepadLayout.isHardwareGamepad(isVirtual = false, isExternal = true, controllerNumber = 2, name = "DualSense Wireless Controller", sources = joySrc))
     }
 }

@@ -16,6 +16,7 @@ Each `vX.Y.Z` tag publishes a GitHub Release whose notes are taken from the matc
 - Landscape keyboard now swaps dual-legend symbol keycaps and preview popups (e.g. `1` → `!`) when Shift is active.
 - Landscape keyboard `Enter` key now inverts (`surface` fill, `2dp` accent border, accent glyph) while pressed so visual feedback is unmistakable without haptics.
 - Touchpad `Keys`, `Media`, and `123` (Numpad) deck buttons now use consistent stateful pressed feedback (accent fill on regular/mod keys, inverted surface/accent border on accent buttons like `⏎` and `Play / Pause`).
+- Ignored internal non-external virtual kernel inputs (such as Xiaomi's `uinput-xiaomi`) in hardware gamepad detection, added edge-to-edge safe-inset layout for Gamepad mode, made portrait workspace pills scrollable (`HorizontalScrollView`), and wired Android 13+ `OnBackInvokedCallback` so Predictive Back exits `Game` mode and the tuning overlay cleanly.
 
 ## [0.1.0] - 2026-12-15
 

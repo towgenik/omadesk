@@ -42,6 +42,10 @@ internal class GamepadView(
     private fun dp(v: Float): Float = v * density
 
     private var controls: Controls? = null
+    private var safeLeft = 0f
+    private var safeTop = 0f
+    private var safeRight = 0f
+    private var safeBottom = 0f
     private val pointers = HashMap<Int, ActivePointer>()
     private var pausedByController: String? = null
     private var overlayExitBox = RectBox(0f, 0f, 0f, 0f)
@@ -93,9 +97,21 @@ internal class GamepadView(
         if (hapticsEnabled()) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
     }
 
+    fun setSafeInsets(left: Int, top: Int, right: Int, bottom: Int) {
+        val l = left.toFloat(); val t = top.toFloat(); val r = right.toFloat(); val b = bottom.toFloat()
+        if (l == safeLeft && t == safeTop && r == safeRight && b == safeBottom) return
+        safeLeft = l; safeTop = t; safeRight = r; safeBottom = b
+        if (width > 0 && height > 0) {
+            controls = GamepadLayout.computeControls(width.toFloat(), height.toFloat(), safeLeft, safeTop, safeRight, safeBottom)
+            invalidate()
+        }
+    }
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        controls = if (w > 0 && h > 0) GamepadLayout.computeControls(w.toFloat(), h.toFloat()) else null
+        controls = if (w > 0 && h > 0) {
+            GamepadLayout.computeControls(w.toFloat(), h.toFloat(), safeLeft, safeTop, safeRight, safeBottom)
+        } else null
     }
 
     override fun onDetachedFromWindow() {
@@ -283,7 +299,6 @@ internal class GamepadView(
             fillPaint.color = when {
                 pressed -> C.accent.toArgb()
                 btn.kind == ControlKind.TRIGGER -> C.code.toArgb()
-                isExit -> C.bg.toArgb()
                 else -> C.surface.toArgb()
             }
             strokePaint.color = if (pressed) C.accent.toArgb() else C.stroke.toArgb()
