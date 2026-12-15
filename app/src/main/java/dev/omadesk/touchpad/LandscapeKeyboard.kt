@@ -473,21 +473,23 @@ class LandscapeKeyboard(
                     (spec.isCaps && capsLock) ||
                     (spec.isFn && fnActive)
 
+                val invertedAccent = spec.kind == Ansi65Layout.KeyKind.ACCENT && pressed
                 val fillColor = when {
+                    invertedAccent -> C.surface.toArgb()
                     pressed || isModHeld -> C.accent.toArgb()
                     spec.kind == Ansi65Layout.KeyKind.ACCENT -> C.accent.toArgb()
                     isSticky -> C.surface.toArgb()
                     spec.kind == Ansi65Layout.KeyKind.MOD -> C.code.toArgb()
                     else -> C.surface.toArgb()
                 }
-                val accentText = pressed || isModHeld || spec.kind == Ansi65Layout.KeyKind.ACCENT
+                val accentFill = !invertedAccent && (pressed || isModHeld || spec.kind == Ansi65Layout.KeyKind.ACCENT)
 
                 drawRect.set(box.left + gutter, box.top + gutter, box.right - gutter, box.bottom - gutter)
                 bgPaint.color = fillColor
                 c.drawRect(drawRect, bgPaint)
 
-                strokePaint.color = if (isSticky || accentText) C.accent.toArgb() else C.stroke.toArgb()
-                strokePaint.strokeWidth = if (isSticky) dp(2f) else dp(1f)
+                strokePaint.color = if (isSticky || accentFill || invertedAccent) C.accent.toArgb() else C.stroke.toArgb()
+                strokePaint.strokeWidth = if (isSticky || invertedAccent) dp(2f) else dp(1f)
                 c.drawRect(drawRect, strokePaint)
 
                 if (isSticky) {
@@ -498,7 +500,11 @@ class LandscapeKeyboard(
                 val shiftOn = isShiftActive()
                 val label = displayLabel(spec)
                 val sub = Ansi65Layout.subLabel(spec, shiftOn, fnActive)
-                mainPaint.color = if (accentText) C.onAccent.toArgb() else C.text.toArgb()
+                mainPaint.color = when {
+                    invertedAccent -> C.accent.toArgb()
+                    accentFill -> C.onAccent.toArgb()
+                    else -> C.text.toArgb()
+                }
                 mainPaint.textSize = when {
                     label.length >= 4 -> dp(9.5f)
                     label.length >= 2 -> dp(11f)
@@ -510,7 +516,7 @@ class LandscapeKeyboard(
                 c.drawText(label, drawRect.centerX(), centerY, mainPaint)
 
                 if (sub.isNotEmpty()) {
-                    subPaint.color = if (accentText) C.onAccent.toArgb() else C.dim.toArgb()
+                    subPaint.color = if (accentFill) C.onAccent.toArgb() else C.dim.toArgb()
                     subPaint.textSize = dp(9.5f)
                     c.drawText(sub, drawRect.right - dp(4.5f), drawRect.top + dp(11.5f), subPaint)
                 }
