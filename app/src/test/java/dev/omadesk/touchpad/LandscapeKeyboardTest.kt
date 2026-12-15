@@ -44,4 +44,17 @@ class LandscapeKeyboardTest {
         assertEquals(left.second, down.first, 0.001f)
         assertEquals(down.second, right.first, 0.001f)
     }
+
+    @Test
+    fun shiftSwapsSymbolKeycapsAndSubLabels() {
+        val one = Ansi65Layout.rows[0].first { it.label == "1" }
+        assertEquals("1", Ansi65Layout.displayLabel(one, shiftActive = false, fnActive = false, capsLock = false))
+        assertEquals("!", Ansi65Layout.subLabel(one, shiftActive = false, fnActive = false))
+
+        assertEquals("!", Ansi65Layout.displayLabel(one, shiftActive = true, fnActive = false, capsLock = false))
+        assertEquals("1", Ansi65Layout.subLabel(one, shiftActive = true, fnActive = false))
+
+        assertEquals("F1", Ansi65Layout.displayLabel(one, shiftActive = true, fnActive = true, capsLock = false))
+        assertEquals("", Ansi65Layout.subLabel(one, shiftActive = true, fnActive = true))
+    }
 }

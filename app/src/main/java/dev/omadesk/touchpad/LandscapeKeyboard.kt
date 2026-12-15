@@ -142,6 +142,23 @@ object Ansi65Layout {
             start to u
         }
     }
+
+    /** Primary label shown on a keycap and its magnified popup for the active modifier state. */
+    fun displayLabel(spec: KeySpec, shiftActive: Boolean, fnActive: Boolean, capsLock: Boolean): String = when {
+        fnActive && spec.fnLabel != null -> spec.fnLabel
+        spec.isCaps && capsLock -> "⇪"
+        spec.modBit == KeyEvent.META_SHIFT_ON && capsLock -> "⇪"
+        shiftActive && spec.shiftLabel.isNotEmpty() -> spec.shiftLabel
+        shiftActive && spec.label.length == 1 && spec.label[0] in 'a'..'z' -> spec.label.uppercase()
+        else -> spec.label
+    }
+
+    /** Secondary top-right sub-label shown on dual-legend keys (swaps with [displayLabel] under Shift). */
+    fun subLabel(spec: KeySpec, shiftActive: Boolean, fnActive: Boolean): String = when {
+        spec.shiftLabel.isEmpty() || (fnActive && spec.fnLabel != null) -> ""
+        shiftActive -> spec.label
+        else -> spec.shiftLabel
+    }
 }
 
 /**
@@ -276,17 +293,8 @@ class LandscapeKeyboard(
         haptic(flag)
     }
 
-    private fun displayLabel(spec: Ansi65Layout.KeySpec): String {
-        val showFn = fnActive && spec.fnLabel != null
-        val shiftOn = isShiftActive()
-        return when {
-            showFn -> spec.fnLabel!!
-            spec.isCaps && capsLock -> "⇪"
-            spec.modBit == KeyEvent.META_SHIFT_ON && capsLock -> "⇪"
-            spec.label.length == 1 && spec.label[0] in 'a'..'z' && shiftOn -> spec.label.uppercase()
-            else -> spec.label
-        }
-    }
+    private fun displayLabel(spec: Ansi65Layout.KeySpec): String =
+        Ansi65Layout.displayLabel(spec, isShiftActive(), fnActive, capsLock)
 
     private fun dispatchSpec(spec: Ansi65Layout.KeySpec, meta: Int) {
         val d = deskProvider() ?: return
@@ -487,8 +495,9 @@ class LandscapeKeyboard(
                     c.drawRect(drawRect.right - dp(7f), drawRect.top + dp(3f), drawRect.right - dp(3f), drawRect.top + dp(7f), dotPaint)
                 }
 
+                val shiftOn = isShiftActive()
                 val label = displayLabel(spec)
-                val showFn = fnActive && spec.fnLabel != null
+                val sub = Ansi65Layout.subLabel(spec, shiftOn, fnActive)
                 mainPaint.color = if (accentText) C.onAccent.toArgb() else C.text.toArgb()
                 mainPaint.textSize = when {
                     label.length >= 4 -> dp(9.5f)
@@ -497,13 +506,13 @@ class LandscapeKeyboard(
                 }
                 val fm = mainPaint.fontMetrics
                 val centerY = drawRect.centerY() - (fm.ascent + fm.descent) / 2f +
-                    if (spec.shiftLabel.isNotEmpty() && !showFn) dp(2.5f) else 0f
+                    if (sub.isNotEmpty()) dp(2.5f) else 0f
                 c.drawText(label, drawRect.centerX(), centerY, mainPaint)
 
-                if (spec.shiftLabel.isNotEmpty() && !showFn) {
+                if (sub.isNotEmpty()) {
                     subPaint.color = if (accentText) C.onAccent.toArgb() else C.dim.toArgb()
                     subPaint.textSize = dp(9.5f)
-                    c.drawText(spec.shiftLabel, drawRect.right - dp(4.5f), drawRect.top + dp(11.5f), subPaint)
+                    c.drawText(sub, drawRect.right - dp(4.5f), drawRect.top + dp(11.5f), subPaint)
                 }
             }
         }
