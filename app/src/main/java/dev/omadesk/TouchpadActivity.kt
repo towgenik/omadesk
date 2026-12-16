@@ -145,6 +145,7 @@ class TouchpadActivity : Activity(), PadHost {
     private var orientationListener: OrientationEventListener? = null
     private val autoRotateObserver = object : ContentObserver(ui) {
         override fun onChange(selfChange: Boolean) {
+            if (!resumed) return
             val enabled = readAutoRotateEnabled()
             if (enabled == autoRotateEnabled) return
             autoRotateEnabled = enabled
@@ -157,7 +158,9 @@ class TouchpadActivity : Activity(), PadHost {
     private var baseSafeT = 0
     private var baseSafeR = 0
     private var baseSafeB = 0
+    private var baseInsetMulti = false
     private var baseImeBottom = 0
+    private var baseImeVisible = false
     private var cutoutL = 0
     private var cutoutT = 0
     private var cutoutR = 0
@@ -390,7 +393,11 @@ class TouchpadActivity : Activity(), PadHost {
             // The phone IME is a separate system window and cannot be rotated with the logical
             // stage; when rotated, route landscape requests to the in-app landscape keyboard.
             if (stageTurns != 0) {
-                if (isLandscape && deckMode != DeckMode.KB) switchDeck(DeckMode.KB)
+                resetIdleTimer()
+                if (isLandscape) {
+                    if (isTuningVisible()) toggleTuningOverlay(false)
+                    if (deckMode != DeckMode.KB) switchDeck(DeckMode.KB)
+                }
                 return
             }
             if (!::typer.isInitialized) return
@@ -492,12 +499,26 @@ class TouchpadActivity : Activity(), PadHost {
         cutoutT = mapped.top
         cutoutR = mapped.right
         cutoutB = mapped.bottom
-        val imePad = if (stageTurns == 0) baseImeBottom else 0
-        outerBottomPad = imePad
-        if (::outerFrame.isInitialized && outerFrame.paddingBottom != imePad) {
-            outerFrame.setPadding(0, 0, 0, imePad)
+        val imeVisiblePad = if (baseImeVisible) baseImeBottom else 0
+        val outerPad = when {
+            // A rotated stage suppresses the sideways phone IME; safe insets are mapped logically.
+            stageTurns != 0 -> 0
+            baseInsetMulti -> maxOf(mapped.bottom, imeVisiblePad)
+            else -> imeVisiblePad
+        }
+        outerBottomPad = outerPad
+        if (::outerFrame.isInitialized && outerFrame.paddingBottom != outerPad) {
+            outerFrame.setPadding(0, 0, 0, outerPad)
         }
         applyLayoutInsets()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            configureImmersiveWindow()
+            hideSystemBars()
+        }
     }
 
     private fun updateStageGeometry() {
@@ -591,6 +612,10 @@ class TouchpadActivity : Activity(), PadHost {
         orientationPolicy = policy
         targetContentTurns = newTarget
         if (oldLandscape != newLandscape) {
+            val keyboardRequested = oledStage != 2 && ::typer.isInitialized && (
+                typer.isFocused || showImeRunnable != null || baseImeVisible ||
+                    window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true
+                )
             cancelTransientInput(clearMouseReleases = true)
             if (::typer.isInitialized) setKeyboard(false)
             stageTurns = newStageTurns
@@ -607,8 +632,18 @@ class TouchpadActivity : Activity(), PadHost {
                     portraitIndex = Prefs.touchpadPortraitDeck,
                 )
             }
+            val finalDeck = if (keyboardRequested && newLandscape && targetDeck != DeckMode.GAME) {
+                // The phone IME cannot follow the rotated stage; keep the keyboard intent by
+                // opening the in-app landscape keyboard instead of dropping it.
+                DeckMode.KB
+            } else {
+                targetDeck
+            }
             rebuildTouchpadUi(newLandscape)
-            switchDeck(targetDeck)
+            // Recompute mapped cutout/IME insets for the new stageTurns before any deck/layout pass
+            // uses rootLayout, gamepad safe insets, or tuning overlay padding.
+            applyMappedInsets()
+            switchDeck(finalDeck)
             applyOledChrome()
             if (::tuningOverlay.isInitialized) syncTuningOverlay()
             refreshStatusText()
@@ -649,8 +684,8 @@ class TouchpadActivity : Activity(), PadHost {
         buildTouchpadRoot()
         stage.addView(rootLayout, 0, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         rebuildWorkspaces()
-        applyLayoutInsets()
         updateStageGeometry()
+        applyMappedInsets()
     }
 
     private fun toggleOrientation() {
@@ -837,9 +872,11 @@ class TouchpadActivity : Activity(), PadHost {
             baseSafeT = safe.top
             baseSafeR = safe.right
             baseSafeB = safe.bottom
-            baseImeBottom = ime.bottom
-            applyMappedInsets()
+            baseInsetMulti = multi
             val imeVisible = insets.isVisible(WindowInsets.Type.ime())
+            baseImeVisible = imeVisible
+            baseImeBottom = if (imeVisible) ime.bottom else 0
+            applyMappedInsets()
             if (imeWasVisible && !imeVisible && !multi && !isInMultiWindowMode) {
                 v.post { if (hasWindowFocus() && !isInMultiWindowMode) hideSystemBars() }
                 v.postDelayed({ if (hasWindowFocus() && !isInMultiWindowMode) hideSystemBars() }, 150L)
@@ -903,7 +940,6 @@ class TouchpadActivity : Activity(), PadHost {
             clipChildren = false
             clipToPadding = false
         }
-        applyLayoutInsets()
 
         padContainer = FrameLayout(this)
         padView = PadView(this, this)
@@ -1395,6 +1431,11 @@ class TouchpadActivity : Activity(), PadHost {
             return
         }
         resumed = true
+        val currentBaseTurns = TouchpadOrientation.normalize(display?.rotation ?: Surface.ROTATION_0)
+        if (currentBaseTurns != baseRotationTurns && ::stage.isInitialized) {
+            baseRotationTurns = currentBaseTurns
+            applyOrientation(orientationPolicy, targetContentTurns)
+        }
         configureImmersiveWindow()
         hideSystemBars()
         try { inputManager?.registerInputDeviceListener(inputDeviceListener, ui) } catch (_: Exception) {}
@@ -1553,10 +1594,13 @@ class TouchpadActivity : Activity(), PadHost {
             panel.addView(tv, LinearLayout.LayoutParams(dp(136), dp(44)))
         }
         val menuW = dp(136)
+        val panelH = modes.size * dp(44)
         val (ax, ay) = offsetInStage(anchor)
         val rootW = (if (::rootLayout.isInitialized) rootLayout.width else 0).coerceAtLeast(menuW)
+        val rootH = if (::rootLayout.isInitialized) rootLayout.height else 0
         val left = ax.coerceIn(0, maxOf(0, rootW - menuW))
-        val top = ay + anchor.height + dp(4)
+        val desiredTop = ay + anchor.height + dp(4)
+        val top = if (rootH > 0) desiredTop.coerceIn(0, maxOf(0, rootH - panelH)) else desiredTop
         overlay.addView(
             panel,
             FrameLayout.LayoutParams(menuW, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START).apply {

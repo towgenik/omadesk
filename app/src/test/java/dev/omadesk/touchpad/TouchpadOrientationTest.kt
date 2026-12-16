@@ -75,6 +75,9 @@ class TouchpadOrientationTest {
             TouchpadOrientation.Insets(l, t, r, b),
             TouchpadOrientation.mapInsets(mapped.left, mapped.top, mapped.right, mapped.bottom, 3),
         )
+        // A portrait top cutout must move to logical left/right in the two landscape stage turns.
+        assertEquals(TouchpadOrientation.Insets(144, 0, 0, 0), TouchpadOrientation.mapInsets(0, 144, 0, 0, 1))
+        assertEquals(TouchpadOrientation.Insets(0, 0, 144, 0), TouchpadOrientation.mapInsets(0, 144, 0, 0, 3))
     }
 
     @Test
