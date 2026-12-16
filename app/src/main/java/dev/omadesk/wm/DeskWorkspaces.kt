@@ -118,6 +118,7 @@ fun Desk.switchWorkspace(n: Int) {
 /** Keep windows on their workspace: hide the others, show this workspace's (unless the user minimized them). */
 internal fun Desk.settleWorkspaces() {
     for (t in tasks) {
+        if (t.id in sanitizing) continue
         val here = workspaceOf(t) == workspace
         if (!here && t.id !in wsParked && t.id !in minimized) parkWs(t)
         else if (here && t.id in wsParked && t.id !in groupHidden) unparkWs(t)
@@ -377,9 +378,9 @@ internal fun Desk.layoutFrames(): List<Pair<Task, Rect>> {
         if (g != null) {
             if (!groups.add(g)) continue
             val active = groupActive[g]?.let { mid -> tasks.firstOrNull { it.id == mid } } ?: continue
-            if (active.id in minimized || active.id in floating || !active.visible || active.id == fullscreenId || active.id == maximizedId || active.id == scratchpadId) continue
+            if (active.id in sanitizing || active.id in minimized || active.id in floating || !active.visible || active.id == fullscreenId || active.id == maximizedId || active.id == scratchpadId) continue
             list.add(active)
-        } else if (t.id !in minimized && t.id !in floating && t.visible && t.id != fullscreenId && t.id != maximizedId && t.id != scratchpadId) {
+        } else if (t.id !in sanitizing && t.id !in minimized && t.id !in floating && t.visible && t.id != fullscreenId && t.id != maximizedId && t.id != scratchpadId) {
             list.add(t)
         }
     }
@@ -405,6 +406,7 @@ private fun Desk.autoFloat() {
     val ids = wsOrder[workspace] ?: return
     for (id in ids) {
         val t = tasks.firstOrNull { it.id == id } ?: continue
+        if (id in sanitizing) continue
         if (t.resizeable || id in floating || id in forceTiled || id in groupOf || id in minimized || id in wsParked) continue
         val rule = Rules.resolve(t.pkg, Prefs.rules)
         if (rule?.float == FloatMode.Never) continue

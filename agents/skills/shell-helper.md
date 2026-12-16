@@ -16,7 +16,7 @@ SELinux blocks regular app processes from connecting directly to `ShellServer`'s
 
 1. `ShellServer` starts with `CLASSPATH=<apk> setsid nohup app_process /system/bin --nice-name=omadesk_shell dev.omadesk.shell.ShellServer <appUid>`.
 2. It posts its `IBinder` to `HelperProvider` (`TRANSACT_REGISTER`), waking `ShellClient.onConnected`.
-3. `ShellClient.request()` sends tab-delimited commands over `TRANSACT_REQUEST`. Fast WM calls (`tasks`, `place`, `resize`, `hide`, `focus`, `reorder`, `move`, `close`, `wmode`, `taskdpi`) run sequentially on `io`; slow calls (`sh`, `shot`, `capture`, `record`) run on `slow` (`CachedThreadPool`) so layout never stalls.
+3. `ShellClient.request()` sends tab-delimited commands over `TRANSACT_REQUEST`. Fast WM calls (`tasks`, `place`, `resize`, `hide`, `focus`, `reorder`, `move`, `close`, `wmode`, `taskdpi`) run sequentially on `io`; slow calls (`sh`, `shot`, `capture`, `record`, `sanitize`) run on `slow` (`CachedThreadPool`) so layout never stalls. `sanitize` (bounded fullscreen→mode-6 cleanup for MIUI freeform-tracked tasks, using explicit display full bounds for the mode-1 step) is serialized inside `ShellServer` with `tryLock` and replies `busy` if another cleanup is running; usages parse `ok`/`gone`/`busy`/`timeout`/`error` through `LaunchPolicy.parseSanitize`.
 4. Binary/hot-path transactions bypass text parsing: `TRANSACT_SNAPSHOT` (`HardwareBuffer`), `TRANSACT_POINTER` (`Pointer.event`), `TRANSACT_DISPLAY` (`Surface` → `DesktopDisplay.create`), `TRANSACT_GAMEPAD` (8-int packed state → `Gamepad.report`). Reverse notification uses the app's registered binder: `CALLBACK_GAMEPAD_RUMBLE = 1` sends packed `(strong<<16)|weak` (0..100) from the gamepad to `ShellClient.onRumble`.
 
 ## Android 17 (`Bridge`) Path

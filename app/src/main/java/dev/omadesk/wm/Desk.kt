@@ -209,6 +209,9 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
     /** Task ids for which automatic migration has already been considered once. */
     internal val migrationAttempted = HashSet<Int>()
     internal val migrationBudget = LaunchPolicy.MigrationBudget()
+    /** When a task was first missing from a snapshot, so transient omission doesn't erase migration state. */
+    internal val migrationAbsentSince = HashMap<Int, Long>()
+    internal val migrationBusyRetries = HashMap<Int, Int>()
     /** Packages launched by Desk recently: given a short grace period before auto-migration can react. */
     internal val pendingClean = HashMap<String, Long>()
     internal var topId = -1

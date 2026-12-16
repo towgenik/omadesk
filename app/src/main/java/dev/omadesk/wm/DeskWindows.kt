@@ -131,7 +131,7 @@ fun Desk.startOnDesk(intent: Intent) {
     hideMenu()
     revealDock(false)
     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    val targetPkg = intent.`package` ?: intent.component?.packageName ?: ""
+    val targetPkg = deskTargetPackage(intent)
     try {
         startWindow(intent, initialBounds(targetPkg))
         if (targetPkg.isNotEmpty()) pendingClean[targetPkg] = SystemClock.uptimeMillis()
@@ -139,6 +139,18 @@ fun Desk.startOnDesk(intent: Intent) {
         toast("Nothing on the phone can open that")
     }
     svc.scheduleRefresh(150)
+}
+
+/** Resolve an implicit intent's destination package too, so its window rules/bounds and grace period apply. */
+private fun Desk.deskTargetPackage(intent: Intent): String {
+    intent.`package`?.takeIf { it.isNotEmpty() }?.let { return it }
+    intent.component?.packageName?.takeIf { it.isNotEmpty() }?.let { return it }
+    return try {
+        ctx.packageManager.resolveActivity(intent, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+            ?.activityInfo?.packageName ?: ""
+    } catch (_: Exception) {
+        ""
+    }
 }
 
 /**
@@ -182,15 +194,14 @@ fun Desk.refresh() {
                 // Parked windows are recognised by position, so the state survives a service restart.
                 mine.forEach {
                     val settling = SystemClock.uptimeMillis() - (unparkedAt[it.id] ?: 0) < 2500
-                    if (it.bounds.top >= screen.height() && it.id !in minimized && it.id !in wsParked && !settling) {
+                    if (it.bounds.top >= screen.height() && it.id !in minimized && it.id !in wsParked &&
+                        it.id !in sanitizing && !settling) {
                         minimized[it.id] = Prefs.bounds(it.pkg) ?: defaultBounds()
                     }
                 }
                 normalized.retainAll(ids)
-                legacyFreeform.retainAll(ids)
-                sanitizing.retainAll(ids)
-                migrationAttempted.retainAll(ids)
-                migrationBudget.retain(ids)
+                pruneMigrationState(ids, SystemClock.uptimeMillis())
+                migrationBusyRetries.keys.retainAll(ids)
                 ruleFullscreenApplied.retainAll(ids)
                 firstSeen.keys.retainAll(ids)
                 kicks.keys.retainAll(ids)
@@ -207,9 +218,11 @@ fun Desk.refresh() {
                 // getTasks returns top-most first: the first visible, non-minimized, on-screen window is the active one.
                 topId = mine.firstOrNull {
                     it.visible && it.id !in minimized && it.id !in wsParked && it.id !in groupHidden &&
+                        it.id !in sanitizing &&
                         it.bounds.left < screen.width() && it.bounds.top < screen.height()
                 }?.id ?: topId.takeIf { id ->
-                    id in ids && wsOf[id] == workspace && id !in minimized && id !in wsParked && id !in groupHidden
+                    id in ids && wsOf[id] == workspace && id !in minimized && id !in wsParked &&
+                        id !in groupHidden && id !in sanitizing
                 } ?: -1
                 zOrder = mine.map { it.id }
                 if (maximizedId != -1 && maximizedId !in ids) maximizedId = -1
@@ -229,7 +242,7 @@ fun Desk.refresh() {
                 if (pullTarget != -1) tasks.firstOrNull { it.id == pullTarget }?.let { t -> pullTarget = -1; activate(t) }
             }
             decor.update(
-                tasks.filter { it.visible && it.id !in minimized && it.bounds.top < screen.height() }
+                tasks.filter { it.visible && it.id !in minimized && it.id !in sanitizing && it.bounds.top < screen.height() }
                     .sortedBy { zOrder.indexOf(it.id) },
             )
             val nextEntries = computeEntries()
@@ -249,6 +262,34 @@ fun Desk.refresh() {
             }
         }
     }
+}
+
+/**
+ * Forget migration state only after a task has been absent from consecutive snapshots for a couple of
+ * seconds; one transient miss must not drop its legacy flag or budget. In-flight sanitizing ids are
+ * owned by their helper callback and never pruned from a snapshot.
+ */
+private fun Desk.pruneMigrationState(ids: Set<Int>, now: Long) {
+    val tracked = HashSet<Int>()
+    tracked.addAll(legacyFreeform)
+    tracked.addAll(migrationAttempted)
+    tracked.addAll(migrationBudget.activeTaskIds())
+    for (id in tracked) {
+        if (id in ids) {
+            migrationAbsentSince.remove(id)
+            continue
+        }
+        if (id in sanitizing) continue
+        val since = migrationAbsentSince.getOrPut(id) { now }
+        if (now - since >= 2000) {
+            legacyFreeform.remove(id)
+            migrationAttempted.remove(id)
+            migrationBudget.forgetTask(id)
+            migrationAbsentSince.remove(id)
+            migrationBusyRetries.remove(id)
+        }
+    }
+    migrationAbsentSince.keys.removeAll { it in ids }
 }
 
 /**
@@ -332,7 +373,7 @@ private fun Desk.adopt(t: Task) {
             ui.postDelayed({
                 if (stopped) return@postDelayed
                 val live = tasks.firstOrNull { it.id == t.id } ?: return@postDelayed
-                if (live.id in minimized || live.id in wsParked || decor.owns(live.id)) return@postDelayed
+                if (live.id in minimized || live.id in wsParked || live.id in sanitizing || decor.owns(live.id)) return@postDelayed
                 val target = (if (tilingEnabled && live.id !in floating) tileFor(live) else null) ?: b
                 ShellClient.request("resize", live.id, target.left, target.top, target.right, target.bottom)
             }, 90)
@@ -540,26 +581,48 @@ private fun Desk.recentlyLaunchedClean(pkg: String): Boolean {
     return true
 }
 
-private fun Desk.shouldAutoMigrate(t: Task): Boolean =
-    !stopped && helper && t.visible && onScreen(t.bounds) && t.id !in wsParked &&
-        workspaceOf(t) == workspace && !recentlyLaunchedClean(t.pkg)
+private fun Desk.inPlaceMigrationAllowedNow(t: Task): Boolean = LaunchPolicy.inPlaceMigrationAllowed(
+    minimized = t.id in minimized,
+    parked = t.id in wsParked,
+    groupHidden = t.id in groupHidden,
+    fullscreen = t.id == fullscreenId,
+    maximized = t.id == maximizedId,
+    activeWorkspace = workspaceOf(t) == workspace,
+    onScreen = t.visible && onScreen(t.bounds),
+)
 
+private fun Desk.shouldAutoMigrate(t: Task): Boolean =
+    !stopped && helper && inPlaceMigrationAllowedNow(t) && !recentlyLaunchedClean(t.pkg)
+
+/** Logical on-screen target for the temporary mode-6 bounds after the mode-1 cleanup pass. */
 private fun Desk.migrationBounds(t: Task): Rect {
-    val b = if (t.bounds.width() > 0 && t.bounds.height() > 0) t.bounds else initialBounds(t.pkg)
-    return clampMaxWidth(b, t.pkg)
+    val desired = when {
+        t.id in minimized -> minimized[t.id]
+        t.id in wsParked -> savedWs[t.id]
+        t.id == fullscreenId -> Rect(0, 0, screen.width(), screen.height())
+        t.id == maximizedId -> deskArea
+        t.id in floating || t.id == scratchpadId ->
+            if (onScreen(t.bounds)) t.bounds else savedFloat[t.id] ?: Prefs.bounds(t.pkg)
+        tilingEnabled -> tileFor(t) ?: nextTileBounds(t.pkg) ?: Prefs.bounds(t.pkg)
+        else -> if (onScreen(t.bounds)) t.bounds else Prefs.bounds(t.pkg)
+    }
+    val safe = desired?.takeIf { it.width() > 0 && it.height() > 0 && onScreen(it) } ?: initialBounds(t.pkg)
+    return clampMaxWidth(safe, t.pkg)
 }
 
 /**
  * Move a legacy MIUI-freeform task into managed multi-window mode. First try ShellServer's in-place
  * sanitize (mode 1 lets WMShell clean its freeform bookkeeping, then mode 6 + bounds); if that fails or
  * is unavailable, only a task sitting on its launcher root is safely relaunched through Desk's clean
- * options. Deeper tasks are left untouched and stay in legacyFreeform for defensive recovery.
+ * options. Hidden/parked/fullscreen/maximized tasks are never passed through the fullscreen cleanup;
+ * an explicit launch activates them normally and keeps them flagged for defensive recovery.
  */
 private fun Desk.migrateTask(t: Task, activateAfter: Boolean) {
     if (stopped) return
     if (t.id in sanitizing) return
-    if (!helper) {
+    if (!helper || !inPlaceMigrationAllowedNow(t)) {
         if (activateAfter) tasks.firstOrNull { it.id == t.id }?.let(::activate)
+        svc.scheduleRefresh(150)
         return
     }
     if (migrationBudget.claimInPlace(t.id)) {
@@ -571,9 +634,11 @@ private fun Desk.migrateTask(t: Task, activateAfter: Boolean) {
             when (LaunchPolicy.parseSanitize(r)) {
                 LaunchPolicy.SanitizeResult.OK, LaunchPolicy.SanitizeResult.GONE -> {
                     legacyFreeform.remove(t.id)
+                    migrationBusyRetries.remove(t.id)
                     if (activateAfter) tasks.firstOrNull { it.id == t.id }?.let(::activate)
                     svc.scheduleRefresh(80)
                 }
+                LaunchPolicy.SanitizeResult.BUSY -> onSanitizeBusy(t, activateAfter)
                 LaunchPolicy.SanitizeResult.FAILED -> {
                     Log.w("Omadesk", "freeform migration failed for task ${t.id} (${t.pkg}): $r")
                     fallbackMigration(t, activateAfter)
@@ -583,6 +648,24 @@ private fun Desk.migrateTask(t: Task, activateAfter: Boolean) {
         return
     }
     fallbackMigration(t, activateAfter)
+}
+
+private const val MAX_MIGRATION_BUSY_RETRIES = 3
+
+private fun Desk.onSanitizeBusy(t: Task, activateAfter: Boolean) {
+    migrationBudget.releaseInPlace(t.id)
+    val tries = (migrationBusyRetries[t.id] ?: 0) + 1
+    migrationBusyRetries[t.id] = tries
+    if (tries > MAX_MIGRATION_BUSY_RETRIES) {
+        migrationAttempted.add(t.id)
+        if (activateAfter) tasks.firstOrNull { it.id == t.id }?.let(::activate)
+        svc.scheduleRefresh(150)
+        return
+    }
+    // Another task's sanitize owns the helper lock: try again shortly without consuming the budget.
+    migrationAttempted.remove(t.id)
+    if (activateAfter) tasks.firstOrNull { it.id == t.id }?.let(::activate)
+    svc.scheduleRefresh(180)
 }
 
 private fun Desk.fallbackMigration(t: Task, activateAfter: Boolean) {
@@ -600,12 +683,12 @@ private fun Desk.canCleanRelaunch(t: Task): Boolean {
     val intent = ctx.packageManager.getLaunchIntentForPackage(t.pkg) ?: return false
     val comp = intent.component ?: return false
     val pkg = comp.packageName.ifEmpty { t.pkg }
-    val names = try {
-        LaunchPolicy.launcherClassNames(pkg, comp.className, ctx.packageManager.getActivityInfo(comp, 0).targetActivity)
+    val target = try {
+        ctx.packageManager.getActivityInfo(comp, 0).targetActivity
     } catch (_: Exception) {
-        LaunchPolicy.launcherClassNames(pkg, comp.className)
+        null
     }
-    return LaunchPolicy.isLauncherRoot(t.cls, names)
+    return LaunchPolicy.canCleanRelaunch(t.topCls, pkg, comp.className, target)
 }
 
 private fun Desk.closeAndRelaunchClean(t: Task, activateAfter: Boolean) {
@@ -613,13 +696,41 @@ private fun Desk.closeAndRelaunchClean(t: Task, activateAfter: Boolean) {
     // reuse it and keep its stale MIUI bookkeeping. Keep legacyFreeform until it leaves the task list.
     ShellClient.request("close", t.id) { r ->
         if (stopped) return@request
-        if (r == null) {
-            Log.w("Omadesk", "could not close legacy task ${t.id} for clean relaunch")
-            if (activateAfter) tasks.firstOrNull { it.id == t.id }?.let(::activate)
-            svc.scheduleRefresh(120)
+        if (!LaunchPolicy.closeRemovedTask(r)) {
+            Log.w("Omadesk", "could not close legacy task ${t.id} for clean relaunch (reply=$r)")
+            abortRelaunch(t, activateAfter)
             return@request
         }
-        launchFresh(t.pkg)
+        awaitTaskGone(t.id, SystemClock.uptimeMillis() + 750) { gone ->
+            if (stopped) return@awaitTaskGone
+            if (!gone) {
+                Log.w("Omadesk", "legacy task ${t.id} still present after close; aborting clean relaunch")
+                abortRelaunch(t, activateAfter)
+            } else {
+                launchFresh(t.pkg)
+            }
+        }
+    }
+}
+
+private fun Desk.abortRelaunch(t: Task, activateAfter: Boolean) {
+    if (activateAfter) tasks.firstOrNull { it.id == t.id }?.let(::activate)
+    svc.scheduleRefresh(150)
+}
+
+/** Poll bounded for the old task id to disappear before starting its replacement. */
+private fun Desk.awaitTaskGone(taskId: Int, deadline: Long, onDone: (Boolean) -> Unit) {
+    ShellClient.tasks(id) { list ->
+        if (stopped) return@tasks
+        if (list != null && list.none { it.id == taskId }) {
+            onDone(true)
+            return@tasks
+        }
+        if (SystemClock.uptimeMillis() >= deadline) {
+            onDone(false)
+            return@tasks
+        }
+        ui.postDelayed({ if (!stopped) awaitTaskGone(taskId, deadline, onDone) }, 80)
     }
 }
 

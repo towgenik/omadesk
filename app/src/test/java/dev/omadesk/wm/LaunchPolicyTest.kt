@@ -63,14 +63,53 @@ class LaunchPolicyTest {
         assertFalse(LaunchPolicy.isLauncherRoot("com.example.MainActivity", emptySet()))
     }
 
-    @Test fun sanitizeReplyParsingIsStrict() {
+    @Test fun sanitizeReplyParsingMatchesHelperStatuses() {
         assertEquals(LaunchPolicy.SanitizeResult.OK, LaunchPolicy.parseSanitize("ok"))
         assertEquals(LaunchPolicy.SanitizeResult.OK, LaunchPolicy.parseSanitize(" ok\tmode6"))
         assertEquals(LaunchPolicy.SanitizeResult.GONE, LaunchPolicy.parseSanitize("gone"))
+        assertEquals(LaunchPolicy.SanitizeResult.BUSY, LaunchPolicy.parseSanitize("busy"))
         assertEquals(LaunchPolicy.SanitizeResult.FAILED, LaunchPolicy.parseSanitize("timeout"))
+        assertEquals(LaunchPolicy.SanitizeResult.FAILED, LaunchPolicy.parseSanitize("timeout-nofs"))
+        assertEquals(LaunchPolicy.SanitizeResult.FAILED, LaunchPolicy.parseSanitize("error"))
         assertEquals(LaunchPolicy.SanitizeResult.FAILED, LaunchPolicy.parseSanitize("ok-nofs"))
         assertEquals(LaunchPolicy.SanitizeResult.FAILED, LaunchPolicy.parseSanitize(""))
         assertEquals(LaunchPolicy.SanitizeResult.FAILED, LaunchPolicy.parseSanitize(null))
+    }
+
+    @Test fun cleanRelaunchRequiresTopActivityNotBaseOrNull() {
+        assertTrue(LaunchPolicy.canCleanRelaunch("com.example.MainActivity", "com.example", ".LauncherLight", ".MainActivity"))
+        assertTrue(LaunchPolicy.canCleanRelaunch("com.example.LauncherLight", "com.example", ".LauncherLight", ".MainActivity"))
+        assertFalse(LaunchPolicy.canCleanRelaunch("com.example.SessionActivity", "com.example", ".LauncherLight", ".MainActivity"))
+        assertFalse(LaunchPolicy.canCleanRelaunch("", "com.example", ".LauncherLight", ".MainActivity"))
+        assertFalse(LaunchPolicy.canCleanRelaunch(null, "com.example", ".LauncherLight", ".MainActivity"))
+        assertFalse(LaunchPolicy.canCleanRelaunch("com.example.MainActivity", "com.example", null, null))
+    }
+
+    @Test fun closeReplyMustBeLiteralTrue() {
+        assertTrue(LaunchPolicy.closeRemovedTask("true"))
+        assertFalse(LaunchPolicy.closeRemovedTask("false"))
+        assertFalse(LaunchPolicy.closeRemovedTask(" true"))
+        assertFalse(LaunchPolicy.closeRemovedTask(""))
+        assertFalse(LaunchPolicy.closeRemovedTask(null))
+    }
+
+    @Test fun inPlaceMigrationNeedsVisibleNormalActiveWindow() {
+        fun allowed(
+            minimized: Boolean = false, parked: Boolean = false, groupHidden: Boolean = false,
+            fullscreen: Boolean = false, maximized: Boolean = false,
+            activeWorkspace: Boolean = true, onScreen: Boolean = true,
+        ) = LaunchPolicy.inPlaceMigrationAllowed(
+            minimized, parked, groupHidden, fullscreen, maximized, activeWorkspace, onScreen,
+        )
+
+        assertTrue(allowed())
+        assertFalse(allowed(minimized = true))
+        assertFalse(allowed(parked = true))
+        assertFalse(allowed(groupHidden = true))
+        assertFalse(allowed(fullscreen = true))
+        assertFalse(allowed(maximized = true))
+        assertFalse(allowed(activeWorkspace = false))
+        assertFalse(allowed(onScreen = false))
     }
 
     @Test fun inPlaceBudgetIsOncePerTaskAndPrunesDeadIds() {
@@ -83,6 +122,18 @@ class LaunchPolicyTest {
         // while the live task stays bounded.
         assertTrue(b.claimInPlace(10))
         assertFalse(b.claimInPlace(11))
+    }
+
+    @Test fun inPlaceBudgetCanBeReleasedOnBusyAndForgottenWhenGone() {
+        val b = LaunchPolicy.MigrationBudget()
+        assertTrue(b.claimInPlace(20))
+        assertEquals(setOf(20), b.activeTaskIds())
+        b.releaseInPlace(20)
+        assertTrue(b.activeTaskIds().isEmpty())
+        assertTrue(b.claimInPlace(20))
+        b.forgetTask(20)
+        assertTrue(b.activeTaskIds().isEmpty())
+        assertTrue(b.claimInPlace(20))
     }
 
     @Test fun relaunchBudgetIsOncePerPackageAndResetClearsIt() {
