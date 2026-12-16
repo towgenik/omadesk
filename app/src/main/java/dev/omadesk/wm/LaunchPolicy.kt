@@ -1,0 +1,115 @@
+package dev.omadesk.wm
+
+/**
+ * Pure JVM policy for putting windows on the external desktop:
+ * - the ActivityOptions bundle extra that asks the system for managed multi-window mode up front,
+ * - recognising tasks that MIUI's freeform mode may be tracking,
+ * - bounding attempts to migrate an existing task, and
+ * - deciding when a clean relaunch is safe (the task is sitting on the app's launcher root).
+ *
+ * Kept free of Android imports so it can be covered by plain JVM unit tests.
+ */
+object LaunchPolicy {
+    /** `WINDOWING_MODE_MULTI_WINDOW`; MIUI's freeform mode is 5. */
+    const val WINDOW_MODE = 6
+    const val FREEFORM_MODE = 5
+
+    /** ActivityOptions is parceled from this hidden key; the method that writes it is blacklisted, the key is not. */
+    const val WINDOWING_MODE_KEY = "android.activity.windowingMode"
+
+    /** Extra pair(s) every Desk ActivityOptions bundle must carry. */
+    fun windowExtras(): Map<String, Int> = mapOf(WINDOWING_MODE_KEY to WINDOW_MODE)
+
+    /**
+     * True when a task may be in MIUI's freeform bookkeeping. [ffmode] is MIUI's freeform stack window
+     * state (-1 when system_server does not expose one). MIUI/WMShell can keep a stale task id after a
+     * task's windowing mode has changed to 6 and its stack info has disappeared, so [remembered] keeps
+     * a task flagged for the rest of its life once we have seen it tracked.
+     */
+    fun isFreeformTracked(mode: Int, ffmode: Int, remembered: Boolean): Boolean =
+        remembered || mode == FREEFORM_MODE || ffmode >= 0
+
+    /** A task that is already in mode 6 and not remembered as tracked. */
+    fun isCleanManaged(mode: Int, ffmode: Int, remembered: Boolean): Boolean =
+        mode == WINDOW_MODE && !isFreeformTracked(mode, ffmode, remembered)
+
+    /**
+     * Normalised class names by which the launcher root of [pkg] can be identified in task info:
+     * the resolved launcher component (which may be an activity-alias) and, when it is an alias,
+     * the activity it targets. Dynamic aliases are resolved by the caller on every call.
+     */
+    fun launcherClassNames(pkg: String, launchClass: String?, targetClass: String? = null): Set<String> {
+        val out = LinkedHashSet<String>()
+        normaliseClass(pkg, launchClass)?.let(out::add)
+        normaliseClass(pkg, targetClass)?.let(out::add)
+        return out
+    }
+
+    private fun normaliseClass(pkg: String, name: String?): String? {
+        if (name.isNullOrBlank()) return null
+        val n = name.trim()
+        return when {
+            n.startsWith(".") -> if (pkg.isEmpty()) n else pkg + n
+            '.' in n -> n
+            pkg.isEmpty() -> n
+            else -> "$pkg.$n"
+        }
+    }
+
+    /**
+     * True when [topClass] is the app's launcher root (or the target of the enabled launcher alias).
+     * Only then can a clean relaunch recreate the window without losing a deep page/session.
+     */
+    fun isLauncherRoot(topClass: String, launcherClasses: Set<String>): Boolean =
+        topClass.isNotBlank() && topClass in launcherClasses
+
+    enum class SanitizeResult { OK, GONE, FAILED }
+
+    /** Parse the helper's `sanitize` reply payload; anything other than an explicit success is a failure. */
+    fun parseSanitize(reply: String?): SanitizeResult {
+        val head = reply?.trim()?.substringBefore('\t') ?: return SanitizeResult.FAILED
+        return when (head) {
+            "ok" -> SanitizeResult.OK
+            "gone" -> SanitizeResult.GONE
+            else -> SanitizeResult.FAILED
+        }
+    }
+
+    /**
+     * Idempotency/bounds for migrating externally-started tasks: at most one in-place transition per
+     * task id and at most one clean relaunch per package per service session. Task ids are never reused,
+     * and package-level relaunch counts stay for the session so a misbehaving app cannot bounce us in a loop.
+     */
+    class MigrationBudget(
+        private val maxInPlace: Int = 1,
+        private val maxRelaunchPerPkg: Int = 1,
+    ) {
+        private val inPlaceAttempts = HashMap<Int, Int>()
+        private val relaunches = HashMap<String, Int>()
+
+        fun claimInPlace(taskId: Int): Boolean {
+            val n = inPlaceAttempts[taskId] ?: 0
+            if (n >= maxInPlace) return false
+            inPlaceAttempts[taskId] = n + 1
+            return true
+        }
+
+        fun claimRelaunch(pkg: String): Boolean {
+            if (pkg.isEmpty()) return false
+            val n = relaunches[pkg] ?: 0
+            if (n >= maxRelaunchPerPkg) return false
+            relaunches[pkg] = n + 1
+            return true
+        }
+
+        /** Drop per-task entries whose tasks have gone away; package relaunch counts last for the session. */
+        fun retain(activeTaskIds: Set<Int>) {
+            inPlaceAttempts.keys.retainAll(activeTaskIds)
+        }
+
+        fun reset() {
+            inPlaceAttempts.clear()
+            relaunches.clear()
+        }
+    }
+}
