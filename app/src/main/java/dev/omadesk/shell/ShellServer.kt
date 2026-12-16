@@ -506,6 +506,25 @@ object ShellServer {
         null
     }
 
+    private fun taskDisplayId(taskId: Int): Int? = try {
+        val list = atmCall("getTasks", 200, false, false, -1) as List<*>
+        val t = list.firstOrNull { field(it, "taskId") == taskId } ?: return null
+        (field(t, "displayId") as? Int) ?: android.view.Display.DEFAULT_DISPLAY
+    } catch (_: Throwable) {
+        null
+    }
+
+    /** Current logical size of [displayId], for making the mode-1 cleanup transition genuinely fullscreen. */
+    private fun displayBounds(displayId: Int): Rect? = try {
+        val g = Class.forName("android.hardware.display.DisplayManagerGlobal").getMethod("getInstance").invoke(null)
+        val info = g.javaClass.getMethod("getDisplayInfo", Int::class.javaPrimitiveType).invoke(g, displayId)
+        val w = field(info, "logicalWidth") as? Int ?: 0
+        val h = field(info, "logicalHeight") as? Int ?: 0
+        if (w > 0 && h > 0) Rect(0, 0, w, h) else null
+    } catch (_: Throwable) {
+        null
+    }
+
     private fun applyTaskMode(taskId: Int, mode: Int, bounds: Rect?, alwaysOnTop: Boolean?, clearFreeformScale: Boolean = false) {
         val token = taskToken(taskId)
         val wctClass = Class.forName("android.window.WindowContainerTransaction")
@@ -535,17 +554,26 @@ object ShellServer {
     /**
      * Attempt to clear stale MIUI freeform bookkeeping for [taskId] without removing the task.
      * WMShell's task-info listener skips mode 6 before running its cleanup branch, but its mode-1
-     * branch still removes the tracked id; passing through fullscreen once then restoring mode 6 with
+     * branch still removes the tracked id; passing through fullscreen once (with the task display's
+     * full bounds, which live testing showed reliably triggers the cleanup) then restoring mode 6 with
      * [bounds] gives it that transition. Bounded (~1s worst case) and best-effort: on timeout the task
      * is left in mode 6 with the requested bounds and the caller may fall back to a clean relaunch.
+     * Side effect: Android's LaunchParamsPersister may remember windowing mode 1 for that component's
+     * future bare launches; Desk launches carry explicit mode 6 options and are unaffected.
      */
     private fun sanitize(taskId: Int, bounds: Rect): String {
         if (taskMode(taskId) == null) return "gone"
+        val displayId = taskDisplayId(taskId) ?: android.view.Display.DEFAULT_DISPLAY
+        val fullBounds = displayBounds(displayId)
+        var mode1Applied = false
         try {
-            applyTaskMode(taskId, 1, null, null)
+            applyTaskMode(taskId, 1, fullBounds, null)
+            mode1Applied = true
         } catch (_: Throwable) {
         }
-        val fsDeadline = android.os.SystemClock.uptimeMillis() + 450
+        // Poll tightly because Desk's own refresh/adopt may race the task back to mode 6 within a few
+        // milliseconds; the mode-1 transaction was submitted first, so WMShell still observes mode 1.
+        val fsDeadline = android.os.SystemClock.uptimeMillis() + 400
         var sawFullscreen = false
         while (android.os.SystemClock.uptimeMillis() < fsDeadline) {
             val m = taskMode(taskId)
@@ -554,15 +582,13 @@ object ShellServer {
                 sawFullscreen = true
                 break
             }
-            try { Thread.sleep(25) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); break }
+            try { Thread.sleep(10) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); break }
         }
-        if (!sawFullscreen) {
-            try { applyTaskMode(taskId, 6, bounds, true, clearFreeformScale = true) } catch (_: Throwable) {}
-            try { atmCall("resizeTask", taskId, bounds, 0) } catch (_: Throwable) {}
-            return "timeout-nofs"
+        if (mode1Applied) {
+            // Give SystemUI/WMShell's main thread a moment to process the mode-1 task info and drop the id,
+            // even if Desk already raced the task back to mode 6 before our poll observed mode 1.
+            try { Thread.sleep(140) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
         }
-        // Give SystemUI/WMShell's main thread a moment to process the mode-1 task info and drop the id.
-        try { Thread.sleep(140) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
         try {
             applyTaskMode(taskId, 6, bounds, true, clearFreeformScale = true)
         } catch (_: Throwable) {
@@ -577,11 +603,11 @@ object ShellServer {
                 settled = true
                 break
             }
-            try { Thread.sleep(25) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); break }
+            try { Thread.sleep(10) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); break }
         }
         if (!settled) return "timeout"
         try { atmCall("resizeTask", taskId, bounds, 0) } catch (_: Throwable) {}
-        return "ok"
+        return if (sawFullscreen || mode1Applied) "ok" else "error"
     }
 
     /** Override one task's density DPI (-1 = match phone Display 0, 0 = inherit monitor DPI). */
