@@ -1381,6 +1381,11 @@ class TouchpadActivity : Activity(), PadHost {
         if (oledStage == 2) setOledStage(lastLitStage)
         allowPlayer2 = false
         if (::gamepadView.isInitialized) gamepadView.setLocked(false)
+        // Back to KB always returns to the landscape keyboard deck (including after entering Game from
+        // portrait with auto-rotation) instead of restoring the portrait Pad deck.
+        autoRotatedForGame = false
+        pendingGame = false
+        preGameOrientation = null
         switchDeck(DeckMode.KB)
     }
 
@@ -1461,7 +1466,9 @@ class TouchpadActivity : Activity(), PadHost {
                 allowPlayer2 = false
                 gamepadStarted = false
                 ShellClient.stopGamepad()
-                if (autoRotatedForGame) restorePostGameOrientation()
+                autoRotatedForGame = false
+                pendingGame = false
+                preGameOrientation = null
             }
             if (isLandscape) {
                 leftDeck?.visibility = if (target == DeckMode.PAD) View.GONE else View.VISIBLE
