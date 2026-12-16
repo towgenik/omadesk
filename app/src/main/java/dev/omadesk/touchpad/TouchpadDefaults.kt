@@ -28,4 +28,31 @@ internal object TouchpadDefaults {
         } else {
             DeckMode.entries.getOrNull(normalizePortraitIndex(portraitIndex)) ?: DeckMode.PAD
         }
+
+    /**
+     * Logical deck to show when the touchpad switches between portrait and landscape in place.
+     * Portrait→landscape swaps the portrait Pad/KB placeholder for the configured landscape
+     * default (KB by default); landscape→portrait maps KB/Game back to the portrait default.
+     */
+    fun deckAfterOrientationChange(
+        wasLandscape: Boolean,
+        isLandscape: Boolean,
+        current: DeckMode,
+        landscapeIndex: Int,
+        portraitIndex: Int,
+    ): DeckMode = when {
+        wasLandscape == isLandscape -> current
+        !wasLandscape && isLandscape ->
+            if (current == DeckMode.PAD || current == DeckMode.KB) {
+                defaultMode(true, landscapeIndex, portraitIndex)
+            } else {
+                current
+            }
+        else ->
+            if (current == DeckMode.KB || current == DeckMode.GAME) {
+                defaultMode(false, landscapeIndex, portraitIndex)
+            } else {
+                current
+            }
+    }
 }
