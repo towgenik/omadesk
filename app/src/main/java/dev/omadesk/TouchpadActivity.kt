@@ -612,8 +612,8 @@ class TouchpadActivity : Activity(), PadHost {
         orientationPolicy = policy
         targetContentTurns = newTarget
         if (oldLandscape != newLandscape) {
-            val keyboardRequested = oledStage != 2 && ::typer.isInitialized && (
-                typer.isFocused || showImeRunnable != null || baseImeVisible ||
+            val keyboardRequested = oledStage != 2 && (
+                baseImeVisible || showImeRunnable != null ||
                     window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true
                 )
             cancelTransientInput(clearMouseReleases = true)
@@ -638,6 +638,9 @@ class TouchpadActivity : Activity(), PadHost {
                 DeckMode.KB
             } else {
                 targetDeck
+            }
+            if (keyboardRequested && finalDeck == DeckMode.KB && isTuningVisible()) {
+                toggleTuningOverlay(false)
             }
             rebuildTouchpadUi(newLandscape)
             // Recompute mapped cutout/IME insets for the new stageTurns before any deck/layout pass
@@ -877,9 +880,20 @@ class TouchpadActivity : Activity(), PadHost {
             baseImeVisible = imeVisible
             baseImeBottom = if (imeVisible) ime.bottom else 0
             applyMappedInsets()
-            if (imeWasVisible && !imeVisible && !multi && !isInMultiWindowMode) {
-                v.post { if (hasWindowFocus() && !isInMultiWindowMode) hideSystemBars() }
-                v.postDelayed({ if (hasWindowFocus() && !isInMultiWindowMode) hideSystemBars() }, 150L)
+            if (imeWasVisible && !imeVisible) {
+                // Closing the phone IME via Back does not reliably clear EditText focus; clear it
+                // here so a later orientation flip doesn't mistake stale focus for keyboard intent.
+                showImeRunnable?.let { ui.removeCallbacks(it) }
+                showImeRunnable = null
+                if (::typer.isInitialized) {
+                    typer.clearFocus()
+                    typer.isFocusable = false
+                    typer.isFocusableInTouchMode = false
+                }
+                if (!multi && !isInMultiWindowMode) {
+                    v.post { if (hasWindowFocus() && !isInMultiWindowMode) hideSystemBars() }
+                    v.postDelayed({ if (hasWindowFocus() && !isInMultiWindowMode) hideSystemBars() }, 150L)
+                }
             }
             imeWasVisible = imeVisible
             WindowInsets.CONSUMED
@@ -1434,7 +1448,27 @@ class TouchpadActivity : Activity(), PadHost {
         val currentBaseTurns = TouchpadOrientation.normalize(display?.rotation ?: Surface.ROTATION_0)
         if (currentBaseTurns != baseRotationTurns && ::stage.isInitialized) {
             baseRotationTurns = currentBaseTurns
-            applyOrientation(orientationPolicy, targetContentTurns)
+            val newContentTurns = if (orientationPolicy == TouchpadOrientation.Policy.AUTO) {
+                // AUTO follows the new window/sensor orientation instead of keeping an old logical
+                // target that would render sideways inside the new locked window frame.
+                if (autoRotateEnabled && sensorSide in 0..3) {
+                    TouchpadOrientation.resolveContentTurns(
+                        policy = TouchpadOrientation.Policy.AUTO,
+                        sensorSide = sensorSide,
+                        displayRotationTurns = currentBaseTurns,
+                        currentContentTurns = targetContentTurns,
+                        autoRotateEnabled = true,
+                    )
+                } else {
+                    TouchpadOrientation.defaultContentTurns(
+                        TouchpadOrientation.Policy.AUTO, currentBaseTurns,
+                    )
+                }
+            } else {
+                targetContentTurns
+            }
+            applyOrientation(orientationPolicy, newContentTurns)
+            if (::outerFrame.isInitialized) outerFrame.requestApplyInsets()
         }
         configureImmersiveWindow()
         hideSystemBars()
