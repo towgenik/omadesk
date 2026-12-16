@@ -174,13 +174,20 @@ fun Desk.refresh() {
                 mine.forEach { if (it.id !in order) order.add(it.id) }
                 minimized.keys.retainAll(ids)
                 // Parked windows are recognised by position, so the state survives a service restart.
+                val now = SystemClock.uptimeMillis()
                 mine.forEach {
-                    val settling = SystemClock.uptimeMillis() - (unparkedAt[it.id] ?: 0) < 2500
-                    if (it.bounds.top >= screen.height() && it.id !in minimized && it.id !in wsParked && !settling) {
+                    val settling = now - (unparkedAt[it.id] ?: 0) < 2500
+                    if (it.bounds.top >= screen.height() && it.id !in minimized && it.id !in wsParked && !settling &&
+                        !guardHoldsAutoMinimize(it, now)
+                    ) {
                         minimized[it.id] = Prefs.bounds(it.pkg) ?: defaultBounds()
                     }
                 }
                 normalized.retainAll(ids)
+                commandedBounds.keys.retainAll(ids)
+                commandedAt.keys.retainAll(ids)
+                guardSnapshotTargets.keys.retainAll(ids)
+                guardTracker.retainTasks(ids)
                 ruleFullscreenApplied.retainAll(ids)
                 firstSeen.keys.retainAll(ids)
                 kicks.keys.retainAll(ids)
@@ -215,6 +222,7 @@ fun Desk.refresh() {
                 tasks.forEach(::adopt)
                 settleWorkspaces()
                 for (g in groupMembers.keys.toList()) syncGroupVisibility(g)
+                reconcileGuard()
                 checkSizes()
                 if (pullTarget != -1) tasks.firstOrNull { it.id == pullTarget }?.let { t -> pullTarget = -1; activate(t) }
             }
@@ -258,9 +266,13 @@ private fun Desk.adopt(t: Task) {
         val rule = Rules.resolve(t.pkg, Prefs.rules)
         val byRule = rule?.takeIf { it.float == FloatMode.Always }
         val tile = if (tilingEnabled && t.id !in floating && t.id !in minimized && byRule == null) tileFor(t) else null
+        // A previously managed window whose mode/stacking drifted keeps its own intended rectangle
+        // (including dragged floating bounds or a user-exited fullscreen), not a fresh launch guess.
+        val preserved = if (t.id in commandedBounds) intendedTargetFor(t, guardFrames()) else null
+        val ruleFullscreen = rule?.fullscreen == true && t.id in fresh && t.id !in ruleFullscreenApplied
         val target = clampMaxWidth(
-            when {
-                rule?.fullscreen == true -> Rect(0, 0, screen.width(), screen.height())
+            preserved ?: when {
+                ruleFullscreen -> Rect(0, 0, screen.width(), screen.height())
                 keep -> t.bounds
                 tile != null -> tile
                 rule?.maximize == true -> workArea
@@ -271,13 +283,14 @@ private fun Desk.adopt(t: Task) {
             t.pkg,
         )
         val ruleDpi = rule?.dpi ?: 0
+        noteCommanded(t.id, target)
         if (ruleDpi != 0 && dpiApplied.add(t.id)) {
             ShellClient.request("wmode", t.id, Desk.MODE_WINDOW, *rectArgs(target), ruleDpi)
         } else {
             ShellClient.request("wmode", t.id, Desk.MODE_WINDOW, *rectArgs(target))
         }
         if (t.mode == Desk.MODE_WINDOW) onTop.add(t.id)
-        if (rule?.fullscreen == true && ruleFullscreenApplied.add(t.id)) {
+        if (ruleFullscreen && ruleFullscreenApplied.add(t.id)) {
             enterFullscreen(t)
         }
         if (t.id in fresh || t.id in raiseAgain) kicks.putIfAbsent(t.id, 0)
@@ -317,8 +330,13 @@ private fun Desk.adopt(t: Task) {
         svc.scheduleRefresh(200)
     }
     if (t.bounds.left >= screen.width() && !decor.owns(t.id)) {
-        // Left parked off-screen by an interrupted transition: bring it back.
-        ShellClient.request("resize", t.id, *rectArgs(fit(Prefs.bounds(t.pkg) ?: defaultBounds())))
+        // Left parked off-screen by an interrupted transition: bring it back (the active guard
+        // reconciles to the snapshotted target in this same refresh instead).
+        if (guardTracker.active(SystemClock.uptimeMillis())) return
+        val target = (if (t.id in commandedBounds) intendedTargetFor(t, guardFrames()) else null)
+            ?: fit(Prefs.bounds(t.pkg) ?: defaultBounds())
+        noteCommanded(t.id, target)
+        ShellClient.request("resize", t.id, *rectArgs(target))
         svc.scheduleRefresh(120)
         return
     }
@@ -442,6 +460,7 @@ fun Desk.resizeFocused(dx: Int, dy: Int) {
     val right = (b.right + dx).coerceIn(left + minW, area.right)
     val bottom = (b.bottom + dy).coerceIn(top + minH, area.bottom)
     val r = clampMaxWidth(Rect(left, top, right, bottom), t.pkg)
+    noteCommanded(t.id, r)
     ShellClient.request("resize", t.id, *rectArgs(r))
     svc.scheduleRefresh(40)
 }
@@ -470,6 +489,7 @@ fun Desk.applyBounds(t: Task, r: Rect) {
     minimized.remove(t.id)
     if (!isLayout(target) && onScreen(target) && target.top >= workArea.top) Prefs.saveBounds(t.pkg, target)
     Prefs.setMaximized(t.pkg, isMaximized(target))
+    noteCommanded(t.id, target)
     ShellClient.request("resize", t.id, *rectArgs(target))
     if (t.id != topId) ShellClient.request("focus", t.id)
     svc.scheduleRefresh(60)
@@ -513,7 +533,11 @@ fun Desk.activate(t: Task) {
     groupOf[t.id]?.let { g -> groupActive[g] = t.id; syncGroupVisibility(g) }
     wsParked.remove(t.id)
     savedWs.remove(t.id)
-    minimized.remove(t.id)?.let { ShellClient.request("resize", t.id, *rectArgs(fit(it))) }
+    minimized.remove(t.id)?.let { r ->
+        val target = fit(r)
+        noteCommanded(t.id, target)
+        ShellClient.request("resize", t.id, *rectArgs(target))
+    }
     ShellClient.request("focus", t.id)
     svc.scheduleRefresh(60)
     requestLayout()
@@ -525,6 +549,7 @@ fun Desk.minimize(t: Task) {
     val toward = Rect(b.centerX() - dp(60), deskArea.bottom - dp(8), b.centerX() + dp(60), deskArea.bottom + dp(40))
     decor.vanish(t, toward) {
         minimized[t.id] = Rect(b)
+        forgetCommanded(t.id)
         val y = screen.height() + dp(200)
         ShellClient.request("resize", t.id, b.left, y, b.right, y + b.height())
         tasks.firstOrNull { it.id != t.id && it.id !in minimized && it.id !in groupHidden && it.visible }?.let { ShellClient.request("focus", it.id) }
@@ -536,6 +561,7 @@ fun Desk.minimize(t: Task) {
 fun Desk.close(t: Task) {
     decor.vanish(t, null) {
         ShellClient.request("close", t.id)
+        forgetCommanded(t.id)
         forgetGroupMember(t.id)
         svc.scheduleRefresh(80)
     }

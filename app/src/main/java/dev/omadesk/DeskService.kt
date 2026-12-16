@@ -16,6 +16,7 @@ import android.accessibilityservice.AccessibilityService
 import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Display
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
@@ -55,6 +56,8 @@ class DeskService : AccessibilityService(), DisplayManager.DisplayListener {
     private val refresh = Runnable { desk?.refresh() }
     private val tick = object : Runnable {
         override fun run() {
+            // Fallback for a missed display callback: deduplicated by the shared display signature map.
+            if (::dm.isInitialized) refreshDefaultDisplay()
             desk?.refresh()
             // No helper yet (fresh boot, or it was killed): start it through Wireless debugging, quietly.
             val connected = ShellClient.connected
@@ -71,6 +74,7 @@ class DeskService : AccessibilityService(), DisplayManager.DisplayListener {
         AppIcon.sync(this)
         Apps.load(this)
         dm = getSystemService(DisplayManager::class.java)
+        lastConfigOrientation = resources.configuration.orientation
         dm.registerDisplayListener(this, handler)
         // Keep the start menu's app list current as apps are installed, updated and removed.
         registerReceiver(packages, android.content.IntentFilter().apply {
@@ -90,6 +94,10 @@ class DeskService : AccessibilityService(), DisplayManager.DisplayListener {
         // The theme may follow the system's light/dark mode: re-read it and repaint what is cached.
         C.apply(this)
         AppIcon.sync(this, newConfig)
+        val orientationChanged = newConfig.orientation != lastConfigOrientation
+        lastConfigOrientation = newConfig.orientation
+        if (::dm.isInitialized) refreshDefaultDisplay()
+        if (orientationChanged && SystemClock.uptimeMillis() - lastPhoneTriggerAt > 200L) triggerPhoneRotation()
         desk?.decor?.reloadWallpaper()
     }
 
@@ -119,16 +127,57 @@ class DeskService : AccessibilityService(), DisplayManager.DisplayListener {
      */
     private fun needsBridge() = android.os.Build.VERSION.SDK_INT >= 37
 
-    private val displayMetrics = HashMap<Int, String>()
+    private val displaySigs = HashMap<Int, DisplaySig>()
+    private var lastConfigOrientation = 0
+    private var lastPhoneTriggerAt = 0L
+    private var resizingDisplayId = -1
 
-    private fun metricsKey(d: Display): String {
-        val info = dm.getDisplay(d.displayId) ?: return ""
-        return "${d.displayId}:${info.mode?.physicalWidth ?: 0}x${info.mode?.physicalHeight ?: 0}:${d.rotation}:${info.refreshRate}"
+    private fun displaySig(d: Display): DisplaySig {
+        val metrics = try { createDisplayContext(d).resources.displayMetrics } catch (_: Exception) { resources.displayMetrics }
+        val mode = d.mode
+        return DisplaySig(
+            id = d.displayId,
+            width = metrics.widthPixels,
+            height = metrics.heightPixels,
+            density = metrics.densityDpi,
+            rotation = d.rotation,
+            physicalWidth = mode?.physicalWidth ?: metrics.widthPixels,
+            physicalHeight = mode?.physicalHeight ?: metrics.heightPixels,
+            refreshRate = d.refreshRate,
+        )
+    }
+
+    /** Re-read display 0: a rotation/config change (including MIUI's own display-config hook). */
+    private fun refreshDefaultDisplay() {
+        val d = dm.getDisplay(Display.DEFAULT_DISPLAY) ?: return
+        val next = displaySig(d)
+        val prev = displaySigs[d.displayId]
+        if (prev == null) {
+            displaySigs[d.displayId] = next
+            return
+        }
+        if (next.sameMetrics(prev)) return
+        displaySigs[d.displayId] = next
+        if (next.phoneConfigChangedFrom(prev)) triggerPhoneRotation()
+    }
+
+    private fun triggerPhoneRotation() {
+        lastPhoneTriggerAt = SystemClock.uptimeMillis()
+        desk?.onPhoneDisplayRotated()
+        desk?.decor?.reloadWallpaper()
     }
 
     fun syncDisplays() {
         cancelStartDeskRetry()
-        for (d in dm.displays) displayMetrics[d.displayId] = metricsKey(d)
+        val liveIds = dm.displays.map { it.displayId }.toSet()
+        displaySigs.keys.retainAll(liveIds)
+        for (d in dm.displays) {
+            val next = displaySig(d)
+            val prev = displaySigs.put(d.displayId, next)
+            if (d.displayId == Display.DEFAULT_DISPLAY && prev != null && next.phoneConfigChangedFrom(prev)) {
+                triggerPhoneRotation()
+            }
+        }
         val monitor = dm.displays.firstOrNull(::isDesktopDisplay)
         if (bridge != null && bridge?.monitor?.displayId != monitor?.displayId) {
             bridge?.stop()
@@ -237,6 +286,36 @@ class DeskService : AccessibilityService(), DisplayManager.DisplayListener {
         syncDisplays()
     }
 
+    /** Rebuild the desk's overlays on the same display without releasing the Bridge/virtual display. */
+    private fun restartDeskKeepBridge() {
+        val cur = desk ?: return
+        val target = dm.getDisplay(cur.id) ?: return
+        val monitor = bridge?.monitor ?: dm.displays.firstOrNull(::isDesktopDisplay)
+        cancelStartDeskRetry()
+        cur.stop()
+        desk = null
+        TouchpadActivity.refreshDisplayTargets()
+        Adb.resetBackoff()
+        startDesk(target, monitor)
+    }
+
+    private fun onBridgeResizeDone(b: Bridge, virtualId: Int, ok: Boolean) {
+        if (resizingDisplayId == virtualId) resizingDisplayId = -1
+        if (bridge !== b) return
+        if (!ok) {
+            bridge = null
+            b.stop()
+            desk?.stop()
+            desk = null
+            syncDisplays()
+            return
+        }
+        displaySigs[b.monitor.displayId] = displaySig(b.monitor)
+        dm.getDisplay(virtualId)?.let { displaySigs[virtualId] = displaySig(it) }
+        val cur = desk
+        if (cur != null && cur.id == virtualId) restartDeskKeepBridge() else syncDisplays()
+    }
+
     fun scheduleRefresh(delay: Long = 30) {
         handler.removeCallbacks(refresh)
         handler.postDelayed(refresh, delay)
@@ -245,22 +324,43 @@ class DeskService : AccessibilityService(), DisplayManager.DisplayListener {
     override fun onDisplayAdded(displayId: Int) = syncDisplays()
     override fun onDisplayRemoved(displayId: Int) = syncDisplays()
     override fun onDisplayChanged(displayId: Int) {
+        if (displayId == Display.DEFAULT_DISPLAY) {
+            refreshDefaultDisplay()
+            return
+        }
         val d = dm.getDisplay(displayId) ?: return
-        val key = metricsKey(d)
-        val prev = displayMetrics.put(displayId, key)
-        if (prev == null || prev == key) return
+        val next = displaySig(d)
+        val prev = displaySigs[displayId]
+        if (prev != null && next.sameMetrics(prev)) return
+        displaySigs[displayId] = next
         val cur = desk
         val b = bridge
-        if (b != null && (displayId == b.monitor.displayId || displayId == cur?.captureId || displayId == cur?.id)) {
-            b.stop()
-            bridge = null
-            cur?.stop()
-            desk = null
-            syncDisplays()
-        } else if (cur != null && (displayId == cur.captureId || displayId == cur.id)) {
-            restartDesk()
-        } else if (displayId == Display.DEFAULT_DISPLAY) {
-            cur?.decor?.reloadWallpaper()
+        if (b != null && displayId == b.monitor.displayId) {
+            // Refresh-rate/rotation-only changes never require releasing the desktop display.
+            if (prev == null || !next.geometryChangedFrom(prev)) return
+            val virtualId = b.displayId
+            if (virtualId > 0 && resizingDisplayId == -1 &&
+                b.resizeToMonitor { ok -> onBridgeResizeDone(b, virtualId, ok) }
+            ) {
+                resizingDisplayId = virtualId
+            } else if (resizingDisplayId == -1) {
+                b.stop()
+                bridge = null
+                cur?.stop()
+                desk = null
+                syncDisplays()
+            }
+            return
+        }
+        if (cur != null && (displayId == cur.id || displayId == cur.captureId)) {
+            if (prev == null || !next.geometryChangedFrom(prev)) return
+            if (b != null) {
+                if (displayId == resizingDisplayId) return
+                // Virtual display geometry changed: rebuild overlays on it without releasing the bridge.
+                restartDeskKeepBridge()
+            } else {
+                restartDesk()
+            }
         }
     }
 

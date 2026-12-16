@@ -587,6 +587,21 @@ object ShellClient {
         cb(r?.let(::parseTasks))
     }
 
+    /** Resize several tasks in one fast WM round-trip (used by the desktop recovery guard). */
+    fun resizeBatch(commands: List<Pair<Int, Rect>>) {
+        if (commands.isEmpty()) return
+        val parts = ArrayList<Any>(1 + commands.size * 5)
+        parts.add("resize_batch")
+        for ((id, r) in commands) {
+            parts.add(id)
+            parts.add(r.left)
+            parts.add(r.top)
+            parts.add(r.right)
+            parts.add(r.bottom)
+        }
+        request(*parts.toTypedArray())
+    }
+
     /** The system's display inventory, live from the helper ([null] when it is offline). */
     fun displays(cb: (List<DisplayEntry>?) -> Unit) = request("displays") { r ->
         cb(r?.let(::parseDisplays))

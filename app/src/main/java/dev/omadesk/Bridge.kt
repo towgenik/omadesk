@@ -31,6 +31,7 @@ class Bridge(private val svc: DeskService, val monitor: Display, private val cha
     private var root: FrameLayout? = null
     private var message: TextView? = null
     private var surface: Surface? = null
+    private var surfaceView: SurfaceView? = null
     private var requesting = false
     private var generation = 0
     private var holderGeneration = 0
@@ -55,6 +56,7 @@ class Bridge(private val svc: DeskService, val monitor: Display, private val cha
         val r = FrameLayout(ctx)
         r.setBackgroundColor(Color.BLACK)
         val sv = SurfaceView(ctx)
+        surfaceView = sv
         // Above the window itself; while the desktop display has not drawn yet the surface is empty and the
         // message below shows through.
         sv.setZOrderOnTop(true)
@@ -126,6 +128,27 @@ class Bridge(private val svc: DeskService, val monitor: Display, private val cha
         root?.let { try { wm.removeViewImmediate(it) } catch (_: Exception) {} }
         root = null
         surface = null
+        surfaceView = null
+    }
+
+    /**
+     * The monitor changed size/rotation. Resize the existing virtual desktop display in place instead
+     * of releasing it (which would drop its tasks). [cb] runs on the main thread with success; false
+     * lets DeskService fall back to rebuilding the bridge.
+     */
+    fun resizeToMonitor(cb: (Boolean) -> Unit): Boolean {
+        if (stopped || surface == null || displayId <= 0) return false
+        val id = displayId
+        val w = width
+        val h = height
+        val d = dpi
+        if (w <= 0 || h <= 0) return false
+        val gen = generation
+        try { surfaceView?.holder?.setFixedSize(w, h) } catch (_: Exception) {}
+        ShellClient.request("display_resize", id, w, h, d) { r ->
+            if (stopped || gen != generation || displayId != id) cb(false) else cb(r != null)
+        }
+        return true
     }
 
     /** The helper has (re)connected: create the desktop display if we have somewhere to draw it. */

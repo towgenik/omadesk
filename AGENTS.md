@@ -46,14 +46,14 @@ export JAVA_HOME=/usr/lib/jvm/java-17-openjdk   # JDK 17 required by AGP
 
 Pure Kotlin modules are covered by JVM unit tests in `app/src/test/java/dev/omadesk/` (`AdbSupportTest`,
 `ConfigTest`, `KeymapTest`, `RulesTest`, `LandscapeKeyboardTest`, `TouchpadMathTest`, `TouchpadDefaultsTest`, `GamepadMathTest`, `GamepadHidTest`, `ThemesTest`,
-`BarLayoutTest`, `LayoutEngineTest`). Keep those models free of Android framework state.
+`BarLayoutTest`, `LayoutEngineTest`, `DeskGuardPolicyTest`). Keep those models free of Android framework state.
 
 ## Package Map
 
 | Path | Responsibility |
 | --- | --- |
 | `app/src/main/java/dev/omadesk/` | Thin Android entrypoints: `MainActivity`, `DeskService`, `TouchpadActivity`, `Bridge`, `PairingService`, `DeskTileService`, `Notifs`, `BootReceiver` |
-| `app/src/main/java/dev/omadesk/wm/` | Window manager & overlays: `Desk`, `DeskWorkspaces`, `DeskGroups`, `DeskWindows`, `DeskDisplays`, `DeskMenus`, `DeskOverlays`, `DeskCapture`, `DeskModels`, `LayoutEngine`, `Decor`, `Overlay`, `Bar`, `Overview` |
+| `app/src/main/java/dev/omadesk/wm/` | Window manager & overlays: `Desk`, `DeskWorkspaces`, `DeskGroups`, `DeskWindows`, `DeskGuard`, `DeskGuardPolicy`, `DeskDisplays`, `DeskMenus`, `DeskOverlays`, `DeskCapture`, `DeskModels`, `LayoutEngine`, `Decor`, `Overlay`, `Bar`, `Overview` |
 | `app/src/main/java/dev/omadesk/ui/` | Compose shell & themes: `UiTheme` (`C`, `DeskTheme`), `TaskbarUi`, `DockUi`, `LauncherUi`, `CaptureUi`, `FeedbackUi`, `PanelsUi`, `Themes` |
 | `app/src/main/java/dev/omadesk/settings/` | Phone settings & 2-step onboarding UI: `SettingsScreen`, `SetupGuide`, `KeymapScreen`, `SettingsComponents` |
 | `app/src/main/java/dev/omadesk/touchpad/` | Phone trackpad, keyboard & gamepad: `PadView`, `TouchpadDecks`, `TouchpadTuningOverlay`, `TouchpadMath`, `TouchpadDefaults` (startup orientation/default decks), `LandscapeKeyboard`, `GamepadMath`, `GamepadView` |
