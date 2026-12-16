@@ -65,13 +65,15 @@
             </intent-filter>
         </activity-alias>
 
+        <!-- Fullscreen phone touchpad: non-resizeable keeps screenOrientation="locked" enforced
+             so display 0 never rotates while the touchpad is open. -->
         <activity
             android:name=".TouchpadActivity"
             android:exported="false"
             android:label="Omadesk touchpad"
             android:launchMode="singleTask"
             android:screenOrientation="locked"
-            android:resizeableActivity="true"
+            android:resizeableActivity="false"
             android:theme="@style/OmadeskImmersiveTheme"
             android:windowSoftInputMode="adjustResize|stateHidden" />
 
