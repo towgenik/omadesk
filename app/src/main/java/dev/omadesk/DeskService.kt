@@ -25,6 +25,7 @@ import dev.omadesk.shell.ShellClient
 class DeskService : AccessibilityService(), DisplayManager.DisplayListener {
     companion object {
         @Volatile var instance: DeskService? = null
+        private const val PHONE_TRIGGER_DEBOUNCE_MS = 200L
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -97,7 +98,7 @@ class DeskService : AccessibilityService(), DisplayManager.DisplayListener {
         val orientationChanged = newConfig.orientation != lastConfigOrientation
         lastConfigOrientation = newConfig.orientation
         if (::dm.isInitialized) refreshDefaultDisplay()
-        if (orientationChanged && SystemClock.uptimeMillis() - lastPhoneTriggerAt > 200L) triggerPhoneRotation()
+        if (orientationChanged) triggerPhoneRotation()
         desk?.decor?.reloadWallpaper()
     }
 
@@ -131,6 +132,7 @@ class DeskService : AccessibilityService(), DisplayManager.DisplayListener {
     private var lastConfigOrientation = 0
     private var lastPhoneTriggerAt = 0L
     private var resizingDisplayId = -1
+    private var resizeRequestedMonitorSig: DisplaySig? = null
 
     private fun displaySig(d: Display): DisplaySig {
         val metrics = try { createDisplayContext(d).resources.displayMetrics } catch (_: Exception) { resources.displayMetrics }
@@ -161,8 +163,11 @@ class DeskService : AccessibilityService(), DisplayManager.DisplayListener {
         if (next.phoneConfigChangedFrom(prev)) triggerPhoneRotation()
     }
 
+    /** Single debounced entry point: config callbacks + display callbacks must not reset the epoch twice. */
     private fun triggerPhoneRotation() {
-        lastPhoneTriggerAt = SystemClock.uptimeMillis()
+        val now = SystemClock.uptimeMillis()
+        if (lastPhoneTriggerAt != 0L && now - lastPhoneTriggerAt < PHONE_TRIGGER_DEBOUNCE_MS) return
+        lastPhoneTriggerAt = now
         desk?.onPhoneDisplayRotated()
         desk?.decor?.reloadWallpaper()
     }
@@ -182,6 +187,8 @@ class DeskService : AccessibilityService(), DisplayManager.DisplayListener {
         if (bridge != null && bridge?.monitor?.displayId != monitor?.displayId) {
             bridge?.stop()
             bridge = null
+            resizingDisplayId = -1
+            resizeRequestedMonitorSig = null
         }
         var target = monitor
         if (monitor != null && needsBridge()) {
@@ -299,18 +306,49 @@ class DeskService : AccessibilityService(), DisplayManager.DisplayListener {
         startDesk(target, monitor)
     }
 
-    private fun onBridgeResizeDone(b: Bridge, virtualId: Int, ok: Boolean) {
+    private fun rebuildAfterBridgeResizeFailure(b: Bridge) {
+        bridge = null
+        resizingDisplayId = -1
+        resizeRequestedMonitorSig = null
+        b.stop()
+        desk?.stop()
+        desk = null
+        syncDisplays()
+    }
+
+    private fun onBridgeResizeDone(b: Bridge, virtualId: Int, result: BridgeResizeResult) {
         if (resizingDisplayId == virtualId) resizingDisplayId = -1
+        val requested = resizeRequestedMonitorSig
+        resizeRequestedMonitorSig = null
         if (bridge !== b) return
-        if (!ok) {
-            bridge = null
-            b.stop()
-            desk?.stop()
-            desk = null
-            syncDisplays()
+        when (result) {
+            BridgeResizeResult.CANCELLED -> {
+                // Surface recreated, helper reconnected or Bridge stopped: a newer path owns the display.
+                return
+            }
+            BridgeResizeResult.FAILED -> {
+                rebuildAfterBridgeResizeFailure(b)
+                return
+            }
+            BridgeResizeResult.OK -> {}
+        }
+        val latest = displaySig(b.monitor)
+        if (requested != null && latest.geometryChangedFrom(requested)) {
+            // Another monitor geometry change arrived while this resize was in flight. Reissue
+            // against the latest monitor size/density instead of losing it and rebuilding the Bridge.
+            val nextVirtualId = b.displayId
+            if (nextVirtualId > 0 && resizingDisplayId == -1 &&
+                b.resizeToMonitor { next -> onBridgeResizeDone(b, nextVirtualId, next) }
+            ) {
+                resizingDisplayId = nextVirtualId
+                resizeRequestedMonitorSig = latest
+                displaySigs[b.monitor.displayId] = latest
+                return
+            }
+            rebuildAfterBridgeResizeFailure(b)
             return
         }
-        displaySigs[b.monitor.displayId] = displaySig(b.monitor)
+        displaySigs[b.monitor.displayId] = latest
         dm.getDisplay(virtualId)?.let { displaySigs[virtualId] = displaySig(it) }
         val cur = desk
         if (cur != null && cur.id == virtualId) restartDeskKeepBridge() else syncDisplays()
@@ -339,17 +377,18 @@ class DeskService : AccessibilityService(), DisplayManager.DisplayListener {
             // Refresh-rate/rotation-only changes never require releasing the desktop display.
             if (prev == null || !next.geometryChangedFrom(prev)) return
             val virtualId = b.displayId
-            if (virtualId > 0 && resizingDisplayId == -1 &&
-                b.resizeToMonitor { ok -> onBridgeResizeDone(b, virtualId, ok) }
-            ) {
-                resizingDisplayId = virtualId
+            if (virtualId > 0 && resizingDisplayId == -1) {
+                if (b.resizeToMonitor { result -> onBridgeResizeDone(b, virtualId, result) }) {
+                    resizingDisplayId = virtualId
+                    resizeRequestedMonitorSig = next
+                } else {
+                    rebuildAfterBridgeResizeFailure(b)
+                }
             } else if (resizingDisplayId == -1) {
-                b.stop()
-                bridge = null
-                cur?.stop()
-                desk = null
-                syncDisplays()
+                rebuildAfterBridgeResizeFailure(b)
             }
+            // If a resize is already in flight, displaySigs above holds the latest monitor geometry
+            // and onBridgeResizeDone rechecks/reissues against it when that request completes.
             return
         }
         if (cur != null && (displayId == cur.id || displayId == cur.captureId)) {

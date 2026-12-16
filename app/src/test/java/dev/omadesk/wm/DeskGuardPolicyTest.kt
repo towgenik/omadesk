@@ -136,6 +136,40 @@ class DeskGuardPolicyTest {
         assertEquals(1, t.planRotation(2_200L, moved).commands.size)
     }
 
+    @Test fun autoMinimizeHoldIsBoundedToRecoveryOrShortCommandGrace() {
+        // Active recovery/protection/suspicion always protects against misreading corruption as a minimize.
+        assertTrue(DeskGuardPolicy.holdsAutoMinimize(true, false, false, 0L, 10_000L, null, 1280, false))
+        assertTrue(DeskGuardPolicy.holdsAutoMinimize(false, true, false, 0L, 10_000L, null, 1280, false))
+        assertTrue(DeskGuardPolicy.holdsAutoMinimize(false, false, true, 0L, 10_000L, null, 1280, false))
+        // A recent on-screen command holds only briefly, and only while the target is actually on screen.
+        assertTrue(DeskGuardPolicy.holdsAutoMinimize(false, false, false, 10_000L, 10_500L, 100, 1280, true))
+        assertFalse(DeskGuardPolicy.holdsAutoMinimize(false, false, false, 10_000L, 10_500L, 1280, 1280, true))
+        assertFalse(DeskGuardPolicy.holdsAutoMinimize(false, false, false, 10_000L, 10_500L, 100, 1280, false))
+        // After the grace window a legitimate off-screen minimize is recognized again.
+        assertFalse(DeskGuardPolicy.holdsAutoMinimize(false, false, false, 10_000L, 12_001L, 100, 1280, true))
+        // No recorded command never holds.
+        assertFalse(DeskGuardPolicy.holdsAutoMinimize(false, false, false, 0L, 1_000L, 100, 1280, true))
+        assertFalse(DeskGuardPolicy.holdsAutoMinimize(false, false, false, 10_000L, 9_000L, 100, 1280, true))
+    }
+
+    @Test fun trackerTrackedIdsCoverRotationWatchAndAttempts() {
+        val t = GuardTracker()
+        assertTrue(t.trackedIds().isEmpty())
+        t.beginRotation(1_000L, setOf(1))
+        assertEquals(setOf(1), t.trackedIds())
+        val drift1 = listOf(task(1, b(213, 44, 1413, 1844), b(6, 32, 637, 714)))
+        t.planRotation(1_000L, drift1)
+        assertTrue(1 in t.trackedIds())
+        // A new epoch resets old tracking; a first watchdog sighting tracks its suspect task.
+        t.beginRotation(5_000L, setOf(2))
+        t.planWatchdog(10_000L, listOf(task(3, b(213, 44, 1413, 1844), b(6, 32, 637, 714))))
+        assertEquals(setOf(2, 3), t.trackedIds())
+        t.resetTask(3)
+        assertEquals(setOf(2), t.trackedIds())
+        t.stop()
+        assertTrue(t.trackedIds().isEmpty())
+    }
+
     @Test fun ineligibleTaskIsSkippedByRotationAndWatchdog() {
         // The Desk side marks a task eligible=false while launch migration is sanitizing it, so neither
         // recovery path may issue a competing resize/wmode for it.

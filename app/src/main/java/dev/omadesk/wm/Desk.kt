@@ -204,6 +204,7 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
     internal val commandedBounds = HashMap<Int, Rect>()
     internal val commandedAt = HashMap<Int, Long>()
     internal val guardSnapshotTargets = HashMap<Int, Rect>()
+    internal val guardAbsentSince = HashMap<Int, Long>()
     internal val guardTracker = GuardTracker()
     internal val guardPasses = ArrayList<Runnable>()
     internal val firstSeen = HashMap<Int, Long>()
@@ -212,6 +213,8 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
     internal val legacyFreeform = HashSet<Int>()
     /** Task ids currently running the bounded in-place freeform-cleanup command. */
     internal val sanitizing = HashSet<Int>()
+    /** Task ids whose launch click arrived while they were sanitizing; activate when migration finishes. */
+    internal val pendingActivate = HashSet<Int>()
     /** Task ids for which automatic migration has already been considered once. */
     internal val migrationAttempted = HashSet<Int>()
     internal val migrationBudget = LaunchPolicy.MigrationBudget()

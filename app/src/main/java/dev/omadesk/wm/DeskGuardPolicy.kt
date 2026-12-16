@@ -85,6 +85,10 @@ object DeskGuardPolicy {
     const val WATCHDOG_BASE_COOLDOWN_MS = 1_500L
     const val WATCHDOG_MAX_COOLDOWN_MS = 12_000L
     const val PROTECT_MS = 2_000L
+    /** Grace before a missing task's guard state is forgotten. */
+    const val ABSENT_GRACE_MS = 2_000L
+    /** Bounded window after a Desk command during which an off-screen sighting may be MIUI corruption. */
+    const val AUTO_MINIMIZE_GRACE_MS = 2_000L
 
     /** Debounced, bounded verification probes after a phone display/config change. */
     val RECOVERY_PASS_DELAYS_MS = longArrayOf(120L, 520L, 1_100L)
@@ -99,6 +103,28 @@ object DeskGuardPolicy {
         if (intended == null) return RecoveryAction.NONE
         if (mode != MODE_WINDOW) return RecoveryAction.WINDOW_MODE
         return if (drifted(observed, intended, slop)) RecoveryAction.RESIZE else RecoveryAction.NONE
+    }
+
+    /**
+     * True while an off-screen sighting may be MIUI rewriting bounds rather than a real minimize.
+     * Holds during an active recovery/protection/suspect window, or briefly after Desk commanded the
+     * task; after that grace, legitimate off-screen/minimized behavior must work again.
+     */
+    fun holdsAutoMinimize(
+        trackerActive: Boolean,
+        protectedTask: Boolean,
+        suspectTask: Boolean,
+        commandedAt: Long,
+        now: Long,
+        targetTop: Int?,
+        screenHeight: Int,
+        targetOnScreen: Boolean,
+        graceMs: Long = AUTO_MINIMIZE_GRACE_MS,
+    ): Boolean {
+        if (trackerActive || protectedTask || suspectTask) return true
+        if (targetTop == null || !targetOnScreen) return false
+        if (commandedAt <= 0L || now < commandedAt || now - commandedAt > graceMs) return false
+        return targetTop < screenHeight
     }
 }
 
@@ -188,6 +214,16 @@ class GuardTracker(
         watch.keys.retainAll(ids)
         watchdogAttempts.keys.retainAll(ids)
         lastWatchdogAt.keys.retainAll(ids)
+    }
+
+    /** Every task id currently holding any rotation/watchdog tracking state. */
+    fun trackedIds(): Set<Int> = HashSet<Int>().apply {
+        addAll(rotationIds)
+        addAll(rotationAttempts.keys)
+        addAll(guardCommands.keys)
+        addAll(watch.keys)
+        addAll(watchdogAttempts.keys)
+        addAll(lastWatchdogAt.keys)
     }
 
     fun stop() {

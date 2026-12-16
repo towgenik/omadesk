@@ -358,6 +358,9 @@ internal fun Desk.layoutNow() {
     val frames = layoutFrames()
     if (frames.isEmpty()) return
     for ((t, body) in frames) {
+        // A sanitizing task keeps its reserved tile slot in the layout above, but its bounds are owned
+        // by the helper's mode-1->6 callback until the migration completes.
+        if (t.id in sanitizing) continue
         // A window the platform refuses to shrink keeps its own size: asking again every pass would fight it,
         // unless the tile itself changed, which is a new question.
         if (t.id in refused && refused[t.id] == body) continue
@@ -383,9 +386,9 @@ internal fun Desk.layoutFrames(): List<Pair<Task, Rect>> {
         if (g != null) {
             if (!groups.add(g)) continue
             val active = groupActive[g]?.let { mid -> tasks.firstOrNull { it.id == mid } } ?: continue
-            if (active.id in sanitizing || active.id in minimized || active.id in floating || !active.visible || active.id == fullscreenId || active.id == maximizedId || active.id == scratchpadId) continue
+            if (active.id in minimized || active.id in floating || !active.visible || active.id == fullscreenId || active.id == maximizedId || active.id == scratchpadId) continue
             list.add(active)
-        } else if (t.id !in sanitizing && t.id !in minimized && t.id !in floating && t.visible && t.id != fullscreenId && t.id != maximizedId && t.id != scratchpadId) {
+        } else if (t.id !in minimized && t.id !in floating && t.visible && t.id != fullscreenId && t.id != maximizedId && t.id != scratchpadId) {
             list.add(t)
         }
     }
@@ -452,6 +455,12 @@ internal fun Desk.checkSizes() {
     val now = SystemClock.uptimeMillis()
     val slop = dp(4)
     for ((t, tile) in frames) {
+        // The slot stays reserved for layout geometry, but checkSizes must not judge or float it
+        // while launch migration owns its temporary fullscreen bounds.
+        if (t.id in sanitizing) {
+            letterbox.remove(t.id); offTile.remove(t.id)
+            continue
+        }
         if (t.minW <= tile.width() && t.minH <= tile.height()) {
             letterbox.remove(t.id); offTile.remove(t.id); refused.remove(t.id)
             continue

@@ -34,6 +34,34 @@ internal fun Desk.clearGuardPasses() {
     guardPasses.clear()
 }
 
+/**
+ * Forget guard state only after a task has been absent from snapshots for a grace period. A single
+ * transient omission (or an id currently in transit/sanitizing/protected) must not drop its targets,
+ * retry budgets or protection state.
+ */
+internal fun Desk.pruneGuardState(liveIds: Set<Int>, now: Long) {
+    val tracked = HashSet<Int>()
+    tracked.addAll(commandedBounds.keys)
+    tracked.addAll(commandedAt.keys)
+    tracked.addAll(guardSnapshotTargets.keys)
+    tracked.addAll(guardTracker.trackedIds())
+    val absent = tracked.filterTo(HashSet()) { it !in liveIds }
+    for (id in absent) {
+        if (id in sanitizing || id in inTransit || transiting(id) ||
+            guardTracker.active(now) || guardTracker.isProtected(id, now)
+        ) continue
+        val since = guardAbsentSince.getOrPut(id) { now }
+        if (now - since >= DeskGuardPolicy.ABSENT_GRACE_MS) {
+            commandedBounds.remove(id)
+            commandedAt.remove(id)
+            guardSnapshotTargets.remove(id)
+            guardTracker.resetTask(id)
+            guardAbsentSince.remove(id)
+        }
+    }
+    guardAbsentSince.keys.removeAll { it in liveIds || it !in absent }
+}
+
 internal fun Desk.guardFrames(): Map<Int, Rect> {
     if (!tilingEnabled) return emptyMap()
     val map = HashMap<Int, Rect>()
@@ -95,7 +123,8 @@ internal fun Desk.reconcileGuard() {
     val now = SystemClock.uptimeMillis()
     val rotating = guardTracker.active(now)
     val frames = guardFrames()
-    val observations = tasks.map { guardObservation(it, frames, now) }
+    // Sanitizing tasks are mid-migration: keep them out of planner state and logs entirely.
+    val observations = tasks.filter { it.id !in sanitizing }.map { guardObservation(it, frames, now) }
     val plan = if (rotating) guardTracker.planRotation(now, observations)
     else guardTracker.planWatchdog(now, observations)
     if (plan.commands.isEmpty()) {
@@ -103,6 +132,7 @@ internal fun Desk.reconcileGuard() {
         return
     }
     val resizes = ArrayList<Pair<Int, Rect>>()
+    val applied = ArrayList<String>()
     for (c in plan.commands) {
         if (c.id in sanitizing) continue
         val r = c.target.toRect()
@@ -110,18 +140,32 @@ internal fun Desk.reconcileGuard() {
             RecoveryAction.RESIZE -> {
                 resizes.add(c.id to r)
                 recordCommanded(c.id, r)
+                applied.add("${c.id}:${c.action}")
             }
             RecoveryAction.WINDOW_MODE -> {
-                ShellClient.request("wmode", c.id, Desk.MODE_WINDOW, *rectArgs(r))
-                recordCommanded(c.id, r)
+                val t = tasks.firstOrNull { it.id == c.id } ?: continue
+                if (LaunchPolicy.isFreeformTracked(t.mode, t.ffmode, t.id in legacyFreeform)) {
+                    legacyFreeform.add(t.id)
+                    if (t.id !in migrationAttempted && shouldAutoMigrate(t)) {
+                        migrationAttempted.add(t.id)
+                        migrateTask(t, activateAfter = false)
+                        applied.add("${c.id}:MIGRATE")
+                        continue
+                    }
+                }
+                normalized.remove(c.id)
+                applyManagedWindow(t, r, guardRecovery = true)
                 onTop.add(c.id)
+                applied.add("${c.id}:${c.action}")
             }
             RecoveryAction.NONE -> {}
         }
     }
     if (resizes.isNotEmpty()) ShellClient.resizeBatch(resizes)
-    val mode = if (rotating) "rotation" else "watchdog"
-    Log.i("Omadesk", "desk guard: $mode restored ${plan.commands.joinToString(",") { "${it.id}:${it.action}" }}")
+    if (applied.isNotEmpty()) {
+        val mode = if (rotating) "rotation" else "watchdog"
+        Log.i("Omadesk", "desk guard: $mode restored ${applied.joinToString(",")}")
+    }
     svc.scheduleRefresh(180)
 }
 
@@ -161,9 +205,17 @@ fun Desk.onPhoneDisplayRotated() {
 
 /** True while a task's off-screen appearance may be external corruption rather than a minimize. */
 internal fun Desk.guardHoldsAutoMinimize(t: Task, now: Long): Boolean {
-    if (guardTracker.active(now) || guardTracker.isProtected(t.id, now)) return true
-    val target = commandedBounds[t.id] ?: guardSnapshotTargets[t.id] ?: return false
-    return target.top < screen.height() && onScreen(target)
+    val target = commandedBounds[t.id] ?: guardSnapshotTargets[t.id]
+    return DeskGuardPolicy.holdsAutoMinimize(
+        trackerActive = guardTracker.active(now),
+        protectedTask = guardTracker.isProtected(t.id, now),
+        suspectTask = guardTracker.isSuspect(t.id),
+        commandedAt = commandedAt[t.id] ?: 0L,
+        now = now,
+        targetTop = target?.top,
+        screenHeight = screen.height(),
+        targetOnScreen = target != null && onScreen(target),
+    )
 }
 
 /** True while sizing heuristics (offTile/auto-float) must not judge a possibly rewritten task. */

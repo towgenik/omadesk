@@ -592,20 +592,35 @@ object ShellClient {
         cb(r?.let(::parseTasks))
     }
 
-    /** Resize several tasks in one fast WM round-trip (used by the desktop recovery guard). */
+    /**
+     * Resize several tasks in fast WM round-trips (used by the desktop recovery guard). Requests are
+     * chunked to the helper's 64-task limit; each chunk is independent and failed ids are logged.
+     */
     fun resizeBatch(commands: List<Pair<Int, Rect>>) {
         if (commands.isEmpty()) return
-        val parts = ArrayList<Any>(1 + commands.size * 5)
-        parts.add("resize_batch")
-        for ((id, r) in commands) {
-            parts.add(id)
-            parts.add(r.left)
-            parts.add(r.top)
-            parts.add(r.right)
-            parts.add(r.bottom)
+        var start = 0
+        while (start < commands.size) {
+            val end = minOf(start + MAX_RESIZE_BATCH, commands.size)
+            val parts = ArrayList<Any>(1 + (end - start) * 5)
+            parts.add("resize_batch")
+            for (i in start until end) {
+                val (id, r) = commands[i]
+                parts.add(id)
+                parts.add(r.left)
+                parts.add(r.top)
+                parts.add(r.right)
+                parts.add(r.bottom)
+            }
+            request(*parts.toTypedArray(), cb = { reply ->
+                if (!reply.isNullOrEmpty()) {
+                    android.util.Log.w("Omadesk", "resize_batch failed tasks: $reply")
+                }
+            })
+            start = end
         }
-        request(*parts.toTypedArray())
     }
+
+    private const val MAX_RESIZE_BATCH = 64
 
     /** The system's display inventory, live from the helper ([null] when it is offline). */
     fun displays(cb: (List<DisplayEntry>?) -> Unit) = request("displays") { r ->

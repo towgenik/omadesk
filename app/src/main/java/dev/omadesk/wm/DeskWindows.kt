@@ -186,6 +186,7 @@ fun Desk.refresh() {
                 tasks = emptyList()
                 fallbackPkgs = accessibilityPackages()
             } else {
+                val snapshotIds = list.map { it.id }.toSet()
                 val mine = list.filter { it.pkg.isNotEmpty() && !isHome(it.pkg) && !transiting(it.id) }
                 val ids = mine.map { it.id }.toSet()
                 order.retainAll(ids)
@@ -203,10 +204,8 @@ fun Desk.refresh() {
                 normalized.retainAll(ids)
                 pruneMigrationState(ids, now)
                 migrationBusyRetries.keys.retainAll(ids)
-                commandedBounds.keys.retainAll(ids)
-                commandedAt.keys.retainAll(ids)
-                guardSnapshotTargets.keys.retainAll(ids)
-                guardTracker.retainTasks(ids)
+                pendingActivate.retainAll(ids)
+                pruneGuardState(snapshotIds, now)
                 ruleFullscreenApplied.retainAll(ids)
                 firstSeen.keys.retainAll(ids)
                 kicks.keys.retainAll(ids)
@@ -299,6 +298,20 @@ private fun Desk.pruneMigrationState(ids: Set<Int>, now: Long) {
 }
 
 /**
+ * Put [t] into managed multi-window mode at [target], applying its rule DPI once like adoption does.
+ * Shared by adopt and the recovery guard so both normalize bounds/mode identically.
+ */
+internal fun Desk.applyManagedWindow(t: Task, target: Rect, guardRecovery: Boolean = false) {
+    if (guardRecovery) recordCommanded(t.id, target) else noteCommanded(t.id, target)
+    val ruleDpi = Rules.resolve(t.pkg, Prefs.rules)?.dpi ?: 0
+    if (ruleDpi != 0 && dpiApplied.add(t.id)) {
+        ShellClient.request("wmode", t.id, Desk.MODE_WINDOW, *rectArgs(target), ruleDpi)
+    } else {
+        ShellClient.request("wmode", t.id, Desk.MODE_WINDOW, *rectArgs(target))
+    }
+}
+
+/**
  * Xiaomi's floating-window mode draws its own frame and scales content unpredictably, so every window
  * on the monitor is moved into plain multi-window mode, where it is exactly the rectangle we set.
  */
@@ -344,13 +357,7 @@ private fun Desk.adopt(t: Task) {
         }
         // Fullscreen is the whole display even when the app also has a max-width rule.
         val target = if (t.id == fullscreenId || ruleFullscreen) raw else clampMaxWidth(raw, t.pkg)
-        val ruleDpi = rule?.dpi ?: 0
-        noteCommanded(t.id, target)
-        if (ruleDpi != 0 && dpiApplied.add(t.id)) {
-            ShellClient.request("wmode", t.id, Desk.MODE_WINDOW, *rectArgs(target), ruleDpi)
-        } else {
-            ShellClient.request("wmode", t.id, Desk.MODE_WINDOW, *rectArgs(target))
-        }
+        applyManagedWindow(t, target)
         if (t.mode == Desk.MODE_WINDOW) onTop.add(t.id)
         if (ruleFullscreen && ruleFullscreenApplied.add(t.id)) {
             enterFullscreen(t)
@@ -608,12 +615,12 @@ private fun Desk.inPlaceMigrationAllowedNow(t: Task): Boolean = LaunchPolicy.inP
     onScreen = t.visible && onScreen(t.bounds),
 )
 
-private fun Desk.shouldAutoMigrate(t: Task): Boolean =
+internal fun Desk.shouldAutoMigrate(t: Task): Boolean =
     !stopped && helper && inPlaceMigrationAllowedNow(t) && !recentlyLaunchedClean(t.pkg)
 
 /** Logical on-screen target for the temporary mode-6 bounds after the mode-1 cleanup pass. */
 private fun Desk.migrationBounds(t: Task): Rect {
-    val desired = when {
+    val desired = intendedTargetFor(t, guardFrames()) ?: when {
         t.id in minimized -> minimized[t.id]
         t.id in wsParked -> savedWs[t.id]
         t.id == fullscreenId -> Rect(0, 0, screen.width(), screen.height())
@@ -634,37 +641,53 @@ private fun Desk.migrationBounds(t: Task): Rect {
  * options. Hidden/parked/fullscreen/maximized tasks are never passed through the fullscreen cleanup;
  * an explicit launch activates them normally and keeps them flagged for defensive recovery.
  */
-private fun Desk.migrateTask(t: Task, activateAfter: Boolean) {
+internal fun Desk.migrateTask(t: Task, activateAfter: Boolean) {
     if (stopped) return
-    if (t.id in sanitizing) return
+    if (t.id in sanitizing) {
+        // The user clicked an app whose migration is still in flight: remember to raise it when done.
+        if (activateAfter) pendingActivate.add(t.id)
+        svc.scheduleRefresh(120)
+        return
+    }
+    val wantActivate = activateAfter || pendingActivate.remove(t.id)
     if (!helper || !inPlaceMigrationAllowedNow(t)) {
-        if (activateAfter) tasks.firstOrNull { it.id == t.id }?.let(::activate)
+        if (wantActivate) tasks.firstOrNull { it.id == t.id }?.let(::activate)
         svc.scheduleRefresh(150)
         return
     }
     if (migrationBudget.claimInPlace(t.id)) {
-        sanitizing.add(t.id)
+        // Compute the target before marking sanitizing so layoutFrames/tileFor still see this task's
+        // normal tile; then record it on success so the next refresh/adopt keeps the same rectangle.
         val bounds = migrationBounds(t)
+        sanitizing.add(t.id)
         ShellClient.requestSlow("sanitize", t.id, *rectArgs(bounds)) { r ->
             if (stopped) return@requestSlow
             sanitizing.remove(t.id)
+            val activate = activateAfter || pendingActivate.remove(t.id)
             when (LaunchPolicy.parseSanitize(r)) {
-                LaunchPolicy.SanitizeResult.OK, LaunchPolicy.SanitizeResult.GONE -> {
+                LaunchPolicy.SanitizeResult.OK -> {
                     legacyFreeform.remove(t.id)
                     migrationBusyRetries.remove(t.id)
-                    if (activateAfter) tasks.firstOrNull { it.id == t.id }?.let(::activate)
+                    recordCommanded(t.id, bounds)
+                    if (activate) tasks.firstOrNull { it.id == t.id }?.let(::activate)
                     svc.scheduleRefresh(80)
                 }
-                LaunchPolicy.SanitizeResult.BUSY -> onSanitizeBusy(t, activateAfter)
+                LaunchPolicy.SanitizeResult.GONE -> {
+                    legacyFreeform.remove(t.id)
+                    migrationBusyRetries.remove(t.id)
+                    if (activate) tasks.firstOrNull { it.id == t.id }?.let(::activate)
+                    svc.scheduleRefresh(80)
+                }
+                LaunchPolicy.SanitizeResult.BUSY -> onSanitizeBusy(t, activate)
                 LaunchPolicy.SanitizeResult.FAILED -> {
                     Log.w("Omadesk", "freeform migration failed for task ${t.id} (${t.pkg}): $r")
-                    fallbackMigration(t, activateAfter)
+                    fallbackMigration(t, activate)
                 }
             }
         }
         return
     }
-    fallbackMigration(t, activateAfter)
+    fallbackMigration(t, wantActivate)
 }
 
 private const val MAX_MIGRATION_BUSY_RETRIES = 3

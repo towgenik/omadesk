@@ -14,6 +14,16 @@ import android.widget.FrameLayout
 import android.widget.TextView
 import dev.omadesk.shell.ShellClient
 
+/** Outcome of an in-place virtual-display resize from [Bridge.resizeToMonitor]. */
+enum class BridgeResizeResult {
+    /** Helper resized the virtual display to the requested monitor size. */
+    OK,
+    /** Helper failed or is unavailable; DeskService should rebuild the Bridge/Desk. */
+    FAILED,
+    /** Superseded by stop/surface/display/helper-generation change; ignore without teardown. */
+    CANCELLED,
+}
+
 /**
  * Android 17 (HyperOS 4) keeps a connected monitor in mirroring mode, and a mirroring display may not show app
  * windows. Omadesk works around that without root: the helper creates a desktop display of its own (a virtual
@@ -133,10 +143,10 @@ class Bridge(private val svc: DeskService, val monitor: Display, private val cha
 
     /**
      * The monitor changed size/rotation. Resize the existing virtual desktop display in place instead
-     * of releasing it (which would drop its tasks). [cb] runs on the main thread with success; false
-     * lets DeskService fall back to rebuilding the bridge.
+     * of releasing it (which would drop its tasks). [cb] runs on the main thread with an explicit
+     * [BridgeResizeResult]; cancelled/superseded requests must not be treated as helper failures.
      */
-    fun resizeToMonitor(cb: (Boolean) -> Unit): Boolean {
+    fun resizeToMonitor(cb: (BridgeResizeResult) -> Unit): Boolean {
         if (stopped || surface == null || displayId <= 0) return false
         val id = displayId
         val w = width
@@ -147,7 +157,12 @@ class Bridge(private val svc: DeskService, val monitor: Display, private val cha
         try { surfaceView?.holder?.setFixedSize(w, h) } catch (_: Exception) {}
         // ShellServer's display_resize wire format is width/height/dpi (DesktopDisplay owns the id).
         ShellClient.request("display_resize", w, h, d) { r ->
-            if (stopped || gen != generation || displayId != id) cb(false) else cb(r != null)
+            val result = when {
+                stopped || gen != generation || displayId != id -> BridgeResizeResult.CANCELLED
+                r != null -> BridgeResizeResult.OK
+                else -> BridgeResizeResult.FAILED
+            }
+            cb(result)
         }
         return true
     }
