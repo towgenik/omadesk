@@ -200,6 +200,12 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
     /** Minimized windows are parked below the screen edge; this remembers where they came from. */
     internal val minimized = HashMap<Int, Rect>()
     internal val normalized = HashSet<Int>()
+    /** Bounds Desk most recently commanded per task: the authority for the freeform recovery guard. */
+    internal val commandedBounds = HashMap<Int, Rect>()
+    internal val commandedAt = HashMap<Int, Long>()
+    internal val guardSnapshotTargets = HashMap<Int, Rect>()
+    internal val guardTracker = GuardTracker()
+    internal val guardPasses = ArrayList<Runnable>()
     internal val firstSeen = HashMap<Int, Long>()
     internal val attempts = HashMap<Int, Int>()
     /** Task ids seen with MIUI freeform tracking; remembered while the task lives because MIUI hides its info after mode 6. */
@@ -507,6 +513,8 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
         fsEdge.hide()
         fsPill.hide()
         fullscreenId = -1
+        clearGuardPasses()
+        guardTracker.stop()
         hideSystemNav(false)
         ui.removeCallbacksAndMessages(null)
         decor.stop()

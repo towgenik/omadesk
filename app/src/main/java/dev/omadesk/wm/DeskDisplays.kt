@@ -86,6 +86,7 @@ private fun Desk.detachForMove(t: Task) {
     restore.remove(t.id)
     minimized.remove(t.id)?.let { r -> ShellClient.request("resize", t.id, *rectArgs(r)) }
     if (wsParked.remove(t.id)) savedWs.remove(t.id)?.let { r -> ShellClient.request("resize", t.id, *rectArgs(r)) }
+    forgetCommanded(t.id)
 }
 
 fun Desk.moveToPhone(t: Task) {

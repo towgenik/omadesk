@@ -50,7 +50,9 @@ internal fun Desk.enterFullscreen(t: Task) {
     taskbar.hide()
     minimized.remove(t.id)
     val s = screen
-    ShellClient.request("resize", t.id, 0, 0, s.width(), s.height())
+    val full = Rect(0, 0, s.width(), s.height())
+    noteCommanded(t.id, full)
+    ShellClient.request("resize", t.id, *rectArgs(full))
     ShellClient.request("focus", t.id)
     // A hair-thin strip along the top edge: pushing the pointer against it offers the way out.
     fsEdge.show(WindowManager.LayoutParams.MATCH_PARENT, dp(2), Gravity.TOP, 0, 0)
@@ -249,7 +251,9 @@ private fun Desk.showScratchpad(t: Task, r: Rect) {
     savedWs.remove(t.id)
     // The resize is asynchronous: do not let refresh() take the old off-screen bounds for a minimize.
     unparkedAt[t.id] = SystemClock.uptimeMillis()
-    ShellClient.request("resize", t.id, *rectArgs(fit(r)))
+    val target = fit(r)
+    noteCommanded(t.id, target)
+    ShellClient.request("resize", t.id, *rectArgs(target))
     ShellClient.request("focus", t.id)
     svc.scheduleRefresh(60)
 }
@@ -358,6 +362,7 @@ internal fun Desk.layoutNow() {
         // unless the tile itself changed, which is a new question.
         if (t.id in refused && refused[t.id] == body) continue
         refused.remove(t.id)
+        noteCommanded(t.id, body)
         if (t.bounds != body) ShellClient.request("resize", t.id, *rectArgs(body))
     }
     svc.scheduleRefresh(120)
@@ -404,14 +409,17 @@ internal fun Desk.layoutFrames(): List<Pair<Task, Rect>> {
 /** Apps that cannot be resized keep their own size as floating windows instead of being crushed into a tile. */
 private fun Desk.autoFloat() {
     val ids = wsOrder[workspace] ?: return
+    val now = SystemClock.uptimeMillis()
     for (id in ids) {
         val t = tasks.firstOrNull { it.id == id } ?: continue
         if (id in sanitizing) continue
         if (t.resizeable || id in floating || id in forceTiled || id in groupOf || id in minimized || id in wsParked) continue
+        if (guardTracker.active(now) || guardTracker.isProtected(id, now)) continue
         val rule = Rules.resolve(t.pkg, Prefs.rules)
         if (rule?.float == FloatMode.Never) continue
         floating.add(id)
         savedFloat[id] = Rect(t.bounds)
+        noteCommanded(id, t.bounds)
         if (rule?.float != FloatMode.Always) resizeHint(t, "can't be resized")
     }
 }
@@ -463,6 +471,10 @@ internal fun Desk.checkSizes() {
         }
         letterbox.remove(t.id)
         if (refused[t.id] == tile) continue
+        if (guardSuppressesSizes(t, now)) {
+            offTile.remove(t.id)
+            continue
+        }
         // Let a fresh window finish launching and the resize round trip land before judging it.
         if (now - (firstSeen[t.id] ?: now) < 2000) continue
         val n = (offTile[t.id] ?: 0) + 1
@@ -470,10 +482,12 @@ internal fun Desk.checkSizes() {
         offTile.remove(t.id)
         if (Rules.resolve(t.pkg, Prefs.rules)?.float == FloatMode.Never || t.id in forceTiled || t.id in groupOf) {
             refused[t.id] = tile
+            noteCommanded(t.id, t.bounds)
             continue
         }
         floating.add(t.id)
         savedFloat[t.id] = Rect(t.bounds)
+        noteCommanded(t.id, t.bounds)
         resizeHint(t, "doesn't fit this tile")
     }
 }
@@ -495,6 +509,7 @@ private fun Desk.resizeHint(t: Task, why: String) {
         if (t.id !in floating) {
             floating.add(t.id)
             savedFloat[t.id] = Rect(t.bounds)
+            noteCommanded(t.id, t.bounds)
         }
         layoutNow()
         svc.scheduleRefresh(60)
@@ -520,6 +535,7 @@ internal fun Desk.parkWs(t: Task) {
     if (t.id in wsParked || t.id in sticky || t.id == scratchpadId) return
     wsParked.add(t.id)
     savedWs[t.id] = Rect(t.bounds)
+    forgetCommanded(t.id)
     val y = screen.height() + dp(200)
     ShellClient.request("resize", t.id, t.bounds.left, y, t.bounds.right, y + t.bounds.height())
 }
@@ -530,5 +546,7 @@ internal fun Desk.unparkWs(t: Task) {
     // The resize is asynchronous: don't mistake the window for "parked" again before it lands.
     unparkedAt[t.id] = SystemClock.uptimeMillis()
     if (t.id in minimized) return
-    ShellClient.request("resize", t.id, *rectArgs(if (t.id in floating) fit(r) else r))
+    val target = if (t.id in floating) fit(r) else r
+    noteCommanded(t.id, target)
+    ShellClient.request("resize", t.id, *rectArgs(target))
 }

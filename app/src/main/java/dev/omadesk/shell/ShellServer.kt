@@ -296,6 +296,7 @@ object ShellServer {
         "ping" -> "$VERSION"
         "tasks" -> tasks(a.getOrNull(1)?.toIntOrNull() ?: -1)
         "resize" -> { atmCall("resizeTask", a[1].toInt(), Rect(a[2].toInt(), a[3].toInt(), a[4].toInt(), a[5].toInt()), 0); "" }
+        "resize_batch" -> resizeBatch(a.drop(1))
         "close" -> atmCall("removeTask", a[1].toInt()).toString()
         "focus" -> { focus(a[1].toInt()); "" }
         "reorder" -> { focus(a[1].toInt(), a11yStyle = false); "" }
@@ -404,6 +405,34 @@ object ShellServer {
         wctClass.getMethod("setMiuiFreeformInfoChange", tokenClass, changeClass).invoke(wct, token, change)
         val org = Class.forName("android.window.WindowOrganizer")
         org.getMethod("applyTransaction", wctClass).invoke(org.getConstructor().newInstance(), wct)
+    }
+
+    /**
+     * Resize several tasks in one helper round-trip, as `id left top right bottom` groups.
+     * Each task is attempted independently so one vanished task cannot block the rest.
+     */
+    private fun resizeBatch(args: List<String>): String {
+        require(args.size % 5 == 0) { "resize_batch expects id/l/t/r/b groups" }
+        require(args.size / 5 <= 64) { "too many tasks in resize_batch" }
+        val failed = ArrayList<String>()
+        var i = 0
+        while (i < args.size) {
+            val id = args[i].toIntOrNull()
+            val l = args[i + 1].toIntOrNull()
+            val t = args[i + 2].toIntOrNull()
+            val r = args[i + 3].toIntOrNull()
+            val b = args[i + 4].toIntOrNull()
+            if (id == null || l == null || t == null || r == null || b == null) {
+                throw IllegalArgumentException("bad resize_batch argument")
+            }
+            try {
+                atmCall("resizeTask", id, Rect(l, t, r, b), 0)
+            } catch (_: Throwable) {
+                failed.add(id.toString())
+            }
+            i += 5
+        }
+        return failed.joinToString(",")
     }
 
     /** Scale goes through a window transaction (only when it differs); bounds go through resizeTask, which Xiaomi's frame follows cleanly. */
