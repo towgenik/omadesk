@@ -158,6 +158,7 @@ class TouchpadActivity : Activity(), PadHost {
     private var baseSafeR = 0
     private var baseSafeB = 0
     private var baseImeBottom = 0
+    private var baseImeVisible = false
     private var cutoutL = 0
     private var cutoutT = 0
     private var cutoutR = 0
@@ -492,7 +493,7 @@ class TouchpadActivity : Activity(), PadHost {
         cutoutT = mapped.top
         cutoutR = mapped.right
         cutoutB = mapped.bottom
-        val imePad = if (stageTurns == 0) baseImeBottom else 0
+        val imePad = if (stageTurns == 0 && baseImeVisible) baseImeBottom else 0
         outerBottomPad = imePad
         if (::outerFrame.isInitialized && outerFrame.paddingBottom != imePad) {
             outerFrame.setPadding(0, 0, 0, imePad)
@@ -608,6 +609,9 @@ class TouchpadActivity : Activity(), PadHost {
                 )
             }
             rebuildTouchpadUi(newLandscape)
+            // Recompute mapped cutout/IME insets for the new stageTurns before any deck/layout pass
+            // uses rootLayout, gamepad safe insets, or tuning overlay padding.
+            applyMappedInsets()
             switchDeck(targetDeck)
             applyOledChrome()
             if (::tuningOverlay.isInitialized) syncTuningOverlay()
@@ -649,8 +653,8 @@ class TouchpadActivity : Activity(), PadHost {
         buildTouchpadRoot()
         stage.addView(rootLayout, 0, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         rebuildWorkspaces()
-        applyLayoutInsets()
         updateStageGeometry()
+        applyMappedInsets()
     }
 
     private fun toggleOrientation() {
@@ -837,9 +841,10 @@ class TouchpadActivity : Activity(), PadHost {
             baseSafeT = safe.top
             baseSafeR = safe.right
             baseSafeB = safe.bottom
-            baseImeBottom = ime.bottom
-            applyMappedInsets()
             val imeVisible = insets.isVisible(WindowInsets.Type.ime())
+            baseImeVisible = imeVisible
+            baseImeBottom = if (imeVisible) ime.bottom else 0
+            applyMappedInsets()
             if (imeWasVisible && !imeVisible && !multi && !isInMultiWindowMode) {
                 v.post { if (hasWindowFocus() && !isInMultiWindowMode) hideSystemBars() }
                 v.postDelayed({ if (hasWindowFocus() && !isInMultiWindowMode) hideSystemBars() }, 150L)
@@ -903,7 +908,6 @@ class TouchpadActivity : Activity(), PadHost {
             clipChildren = false
             clipToPadding = false
         }
-        applyLayoutInsets()
 
         padContainer = FrameLayout(this)
         padView = PadView(this, this)
