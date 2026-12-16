@@ -63,17 +63,49 @@ object LaunchPolicy {
     fun isLauncherRoot(topClass: String, launcherClasses: Set<String>): Boolean =
         topClass.isNotBlank() && topClass in launcherClasses
 
-    enum class SanitizeResult { OK, GONE, FAILED }
+    /**
+     * Whether a clean relaunch of a task is safe: [topClass] must be the actual top activity (callers
+     * pass the stale-free `topCls` field, never a base-activity fallback) and must resolve to the app's
+     * enabled launcher component or its alias target.
+     */
+    fun canCleanRelaunch(topClass: String?, pkg: String, launchClass: String?, targetClass: String?): Boolean =
+        !topClass.isNullOrBlank() && isLauncherRoot(topClass, launcherClassNames(pkg, launchClass, targetClass))
 
-    /** Parse the helper's `sanitize` reply payload; anything other than an explicit success is a failure. */
+    enum class SanitizeResult { OK, GONE, BUSY, FAILED }
+
+    /**
+     * Parse the helper's `sanitize` reply payload. Only explicit task-gone or completed cleanup may
+     * clear migration state; busy/timeout/error stay flagged and retry/fallback without killing state.
+     */
     fun parseSanitize(reply: String?): SanitizeResult {
         val head = reply?.trim()?.substringBefore('\t') ?: return SanitizeResult.FAILED
         return when (head) {
             "ok" -> SanitizeResult.OK
             "gone" -> SanitizeResult.GONE
+            "busy" -> SanitizeResult.BUSY
+            "timeout", "timeout-nofs", "error" -> SanitizeResult.FAILED
             else -> SanitizeResult.FAILED
         }
     }
+
+    /** ShellServer's `close` reply is the literal boolean string of ActivityTaskManager.removeTask. */
+    fun closeRemovedTask(reply: String?): Boolean = reply == "true"
+
+    /**
+     * In-place sanitize briefly makes the task fullscreen, so it is only allowed for a task that is
+     * already visible on the active workspace in normal/floating state. Hidden, parked, fullscreen,
+     * maximized or off-workspace tasks keep their state and rely on explicit activation/recovery.
+     */
+    fun inPlaceMigrationAllowed(
+        minimized: Boolean,
+        parked: Boolean,
+        groupHidden: Boolean,
+        fullscreen: Boolean,
+        maximized: Boolean,
+        activeWorkspace: Boolean,
+        onScreen: Boolean,
+    ): Boolean = !minimized && !parked && !groupHidden && !fullscreen && !maximized &&
+        activeWorkspace && onScreen
 
     /**
      * Idempotency/bounds for migrating externally-started tasks: at most one in-place transition per
@@ -101,6 +133,18 @@ object LaunchPolicy {
             relaunches[pkg] = n + 1
             return true
         }
+
+        /** Return an in-place attempt that could not start (for example, helper replied busy). */
+        fun releaseInPlace(taskId: Int) {
+            val n = inPlaceAttempts[taskId] ?: return
+            if (n <= 1) inPlaceAttempts.remove(taskId) else inPlaceAttempts[taskId] = n - 1
+        }
+
+        fun forgetTask(taskId: Int) {
+            inPlaceAttempts.remove(taskId)
+        }
+
+        fun activeTaskIds(): Set<Int> = inPlaceAttempts.keys.toSet()
 
         /** Drop per-task entries whose tasks have gone away; package relaunch counts last for the session. */
         fun retain(activeTaskIds: Set<Int>) {

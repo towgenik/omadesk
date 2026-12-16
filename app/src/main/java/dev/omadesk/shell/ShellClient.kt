@@ -24,8 +24,11 @@ data class Task(
     val bounds: Rect, val scale: Float, val mode: Int, val ffmode: Int, val resizeable: Boolean = true,
     /** The app's declared minimum window size, 0 when it declares none. */
     val minW: Int = 0, val minH: Int = 0,
-    /** Top activity component class of the task, used to decide whether a clean relaunch is safe. */
-    val cls: String = "",
+    /**
+     * Actual top activity component class (strictly topActivity, no base/real fallback), used to decide
+     * whether a clean relaunch would discard a deep page/session. Empty when unavailable.
+     */
+    val topCls: String = "",
 )
 
 /** One display as the helper sees it. [state] is one of the [android.view.Display] STATE_* values. */
@@ -614,7 +617,7 @@ object ShellClient {
                 o.getInt("id"), o.optInt("display"), o.optString("pkg"), o.optBoolean("visible"), o.optBoolean("focused"),
                 if (b != null) Rect(b.getInt(0), b.getInt(1), b.getInt(2), b.getInt(3)) else Rect(),
                 o.optDouble("scale", 1.0).toFloat(), o.optInt("mode"), o.optInt("ffmode", -1), o.optBoolean("resizeable", true),
-                o.optInt("minW"), o.optInt("minH"), o.optString("cls"),
+                o.optInt("minW"), o.optInt("minH"), o.optString("topCls"),
             )
         }
     }

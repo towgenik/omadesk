@@ -93,9 +93,11 @@ private fun Desk.setGroupActive(g: Int, id: Int) {
 /** Show the active tab of [g] and park the rest; only for a group on the current workspace. */
 internal fun Desk.syncGroupVisibility(g: Int) {
     val active = groupActive[g] ?: return
+    if (active in sanitizing) return
     val at = tasks.firstOrNull { it.id == active } ?: return
     if (workspaceOf(at) != workspace) return
     for (mid in groupMembers[g].orEmpty()) {
+        if (mid in sanitizing) continue
         val m = tasks.firstOrNull { it.id == mid } ?: continue
         if (mid == active) showInGroup(m) else hideInGroup(m)
     }

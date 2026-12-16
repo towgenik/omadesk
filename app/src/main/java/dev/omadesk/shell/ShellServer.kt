@@ -442,6 +442,8 @@ object ShellServer {
                 }
             } else {
                 // Entering an external desktop starts managed multi-window mode instead of MIUI freeform.
+                // Applied before moveRootTaskToDisplay so the task never enters that display's default
+                // freeform stack; Desk adopts the final bounds immediately afterwards.
                 try {
                     wctClass.getMethod("setWindowingMode", tokenClass, Int::class.javaPrimitiveType).invoke(wct, token, 6)
                     wctClass.getMethod("setDensityDpi", tokenClass, Int::class.javaPrimitiveType).invoke(wct, token, 0)
@@ -496,20 +498,34 @@ object ShellServer {
         org.getMethod("applyTransaction", wctClass).invoke(org.getConstructor().newInstance(), wct)
     }
 
-    /** Current windowing mode reported for a task, or null when the task no longer exists. */
-    private fun taskMode(taskId: Int): Int? = try {
-        val list = atmCall("getTasks", 200, false, false, -1) as List<*>
-        val t = list.firstOrNull { field(it, "taskId") == taskId } ?: return null
-        val wc = field(field(t, "configuration"), "windowConfiguration") ?: return null
-        wcMethod(wc, "getWindowingMode").invoke(wc) as? Int
-    } catch (_: Throwable) {
-        null
+    private sealed class TaskModeResult {
+        data class Mode(val mode: Int) : TaskModeResult()
+        object Gone : TaskModeResult()
+        object Error : TaskModeResult()
+    }
+
+    /**
+     * Current windowing mode for [taskId]. Query/reflection failures are [TaskModeResult.Error], distinct
+     * from a successful query that did not find the task ([TaskModeResult.Gone]).
+     */
+    private fun taskMode(taskId: Int): TaskModeResult {
+        return try {
+            @Suppress("UNCHECKED_CAST")
+            val list = atmCall("getTasks", 200, false, false, -1) as? List<*> ?: return TaskModeResult.Error
+            val t = list.firstOrNull { field(it, "taskId") == taskId } ?: return TaskModeResult.Gone
+            val wc = field(field(t, "configuration"), "windowConfiguration") ?: return TaskModeResult.Error
+            val mode = wcMethod(wc, "getWindowingMode").invoke(wc) as? Int ?: return TaskModeResult.Error
+            TaskModeResult.Mode(mode)
+        } catch (_: Throwable) {
+            TaskModeResult.Error
+        }
     }
 
     private fun taskDisplayId(taskId: Int): Int? = try {
-        val list = atmCall("getTasks", 200, false, false, -1) as List<*>
+        @Suppress("UNCHECKED_CAST")
+        val list = atmCall("getTasks", 200, false, false, -1) as? List<*> ?: return null
         val t = list.firstOrNull { field(it, "taskId") == taskId } ?: return null
-        (field(t, "displayId") as? Int) ?: android.view.Display.DEFAULT_DISPLAY
+        field(t, "displayId") as? Int
     } catch (_: Throwable) {
         null
     }
@@ -551,63 +567,83 @@ object ShellServer {
         org.getMethod("applyTransaction", wctClass).invoke(org.getConstructor().newInstance(), wct)
     }
 
+    private val sanitizeLock = java.util.concurrent.locks.ReentrantLock()
+
     /**
      * Attempt to clear stale MIUI freeform bookkeeping for [taskId] without removing the task.
      * WMShell's task-info listener skips mode 6 before running its cleanup branch, but its mode-1
      * branch still removes the tracked id; passing through fullscreen once (with the task display's
      * full bounds, which live testing showed reliably triggers the cleanup) then restoring mode 6 with
-     * [bounds] gives it that transition. Bounded (~1s worst case) and best-effort: on timeout the task
-     * is left in mode 6 with the requested bounds and the caller may fall back to a clean relaunch.
+     * [bounds] gives it that transition. Serialized with tryLock so a second request returns "busy"
+     * immediately instead of stacking fullscreen transitions. Bounded (~1s worst case) and best-effort.
      * Side effect: Android's LaunchParamsPersister may remember windowing mode 1 for that component's
      * future bare launches; Desk launches carry explicit mode 6 options and are unaffected.
      */
     private fun sanitize(taskId: Int, bounds: Rect): String {
-        if (taskMode(taskId) == null) return "gone"
-        val displayId = taskDisplayId(taskId) ?: android.view.Display.DEFAULT_DISPLAY
-        val fullBounds = displayBounds(displayId)
-        var mode1Applied = false
+        if (!sanitizeLock.tryLock()) return "busy"
         try {
-            applyTaskMode(taskId, 1, fullBounds, null)
-            mode1Applied = true
-        } catch (_: Throwable) {
-        }
-        // Poll tightly because Desk's own refresh/adopt may race the task back to mode 6 within a few
-        // milliseconds; the mode-1 transaction was submitted first, so WMShell still observes mode 1.
-        val fsDeadline = android.os.SystemClock.uptimeMillis() + 400
-        var sawFullscreen = false
-        while (android.os.SystemClock.uptimeMillis() < fsDeadline) {
-            val m = taskMode(taskId)
-            if (m == null) return "gone"
-            if (m == 1) {
-                sawFullscreen = true
-                break
+            when (val start = taskMode(taskId)) {
+                TaskModeResult.Gone -> return "gone"
+                TaskModeResult.Error -> return "error"
+                is TaskModeResult.Mode -> {}
             }
-            try { Thread.sleep(10) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); break }
-        }
-        if (mode1Applied) {
+            val displayId = taskDisplayId(taskId)
+            val fullBounds = displayId?.let(::displayBounds)
+            try {
+                applyTaskMode(taskId, 1, fullBounds, null)
+            } catch (_: Throwable) {
+                // Mode-1 transition failed: don't poll; Desk will refresh/adopt and restore normally.
+                return "error"
+            }
+            // Poll tightly because Desk's own refresh/adopt may race the task back to mode 6 within a few
+            // milliseconds; the mode-1 transaction was submitted first, so WMShell still observes mode 1.
+            val fsDeadline = android.os.SystemClock.uptimeMillis() + 400
+            while (android.os.SystemClock.uptimeMillis() < fsDeadline) {
+                when (val r = taskMode(taskId)) {
+                    is TaskModeResult.Mode -> if (r.mode == 1) break
+                    TaskModeResult.Gone -> return "gone"
+                    TaskModeResult.Error -> break
+                }
+                try { Thread.sleep(10) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); break }
+            }
             // Give SystemUI/WMShell's main thread a moment to process the mode-1 task info and drop the id,
             // even if Desk already raced the task back to mode 6 before our poll observed mode 1.
             try { Thread.sleep(140) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
-        }
-        try {
-            applyTaskMode(taskId, 6, bounds, true, clearFreeformScale = true)
-        } catch (_: Throwable) {
-            return "error"
-        }
-        val settleDeadline = android.os.SystemClock.uptimeMillis() + 450
-        var settled = false
-        while (android.os.SystemClock.uptimeMillis() < settleDeadline) {
-            val m = taskMode(taskId)
-            if (m == null) return "gone"
-            if (m == 6) {
-                settled = true
-                break
+            // Always try to restore mode 6 + bounds after a successful mode-1 submission. Retry once
+            // without the optional MIUI scale extra, then resizeTask, so we never intentionally leave
+            // the task fullscreen on failure.
+            var restored = false
+            try {
+                applyTaskMode(taskId, 6, bounds, true, clearFreeformScale = true)
+                restored = true
+            } catch (_: Throwable) {
+                try {
+                    applyTaskMode(taskId, 6, bounds, true, clearFreeformScale = false)
+                    restored = true
+                } catch (_: Throwable) {
+                }
+                try { atmCall("resizeTask", taskId, bounds, 0) } catch (_: Throwable) {}
             }
-            try { Thread.sleep(10) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); break }
+            if (!restored) return "error"
+            val settleDeadline = android.os.SystemClock.uptimeMillis() + 450
+            var settled = false
+            while (android.os.SystemClock.uptimeMillis() < settleDeadline) {
+                when (val r = taskMode(taskId)) {
+                    is TaskModeResult.Mode -> if (r.mode == 6) {
+                        settled = true
+                        break
+                    }
+                    TaskModeResult.Gone -> return "gone"
+                    TaskModeResult.Error -> break
+                }
+                try { Thread.sleep(10) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); break }
+            }
+            if (!settled) return "timeout"
+            try { atmCall("resizeTask", taskId, bounds, 0) } catch (_: Throwable) {}
+            return "ok"
+        } finally {
+            sanitizeLock.unlock()
         }
-        if (!settled) return "timeout"
-        try { atmCall("resizeTask", taskId, bounds, 0) } catch (_: Throwable) {}
-        return if (sawFullscreen || mode1Applied) "ok" else "error"
     }
 
     /** Override one task's density DPI (-1 = match phone Display 0, 0 = inherit monitor DPI). */
@@ -951,12 +987,14 @@ object ShellServer {
             val id = field(t, "taskId") as Int
             o.put("id", id)
             o.put("display", field(t, "displayId") ?: 0)
-            // Top activity matters for safe migration: only a task sitting on its launcher root may be
-            // recreated without discarding a deep page/session. Fall back to real/base when absent.
-            val top = field(t, "topActivity") ?: field(t, "realActivity") ?: field(t, "baseActivity")
-            val cn = top as? android.content.ComponentName
+            // Task identity stays the base/real activity package as before; the top activity is reported
+            // separately (strictly, without fallback) so migration safety checks don't misclassify deep pages.
+            val base = field(t, "baseActivity") ?: field(t, "realActivity") ?: field(t, "topActivity")
+            val cn = base as? android.content.ComponentName
             o.put("pkg", cn?.packageName ?: "")
             o.put("cls", cn?.className ?: "")
+            val top = field(t, "topActivity") as? android.content.ComponentName
+            o.put("topCls", top?.className ?: "")
             o.put("visible", field(t, "isVisible") ?: false)
             o.put("focused", field(t, "isFocused") ?: false)
             val wc = field(field(t, "configuration"), "windowConfiguration")
