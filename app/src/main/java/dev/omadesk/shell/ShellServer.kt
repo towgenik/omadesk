@@ -85,10 +85,28 @@ object ShellServer {
     const val TRANSACT_POINTER = 4
     const val TRANSACT_DISPLAY = 5
     const val TRANSACT_GAMEPAD = 6
+    /** One-way server->app callback on the app's binder: packed (strong shl 16) or weak rumble (0..100 each). */
+    const val CALLBACK_GAMEPAD_RUMBLE = 1
     @Volatile private var appLinked = false
     private val linkLock = Object()
     private var appClient: IBinder? = null
     private var appDeath: IBinder.DeathRecipient? = null
+
+    /** Send a game-driven rumble update to the app (never call while holding linkLock). */
+    internal fun sendGamepadRumble(strong: Int, weak: Int) {
+        val client = synchronized(linkLock) { appClient } ?: return
+        if (!client.isBinderAlive) return
+        val data = android.os.Parcel.obtain()
+        try {
+            val s = strong.coerceIn(0, 100)
+            val w = weak.coerceIn(0, 100)
+            data.writeInt((s shl 16) or w)
+            client.transact(CALLBACK_GAMEPAD_RUMBLE, data, null, IBinder.FLAG_ONEWAY)
+        } catch (_: Throwable) {
+        } finally {
+            data.recycle()
+        }
+    }
 
     private val service = object : android.os.Binder() {
         override fun onTransact(code: Int, data: android.os.Parcel, reply: android.os.Parcel?, flags: Int): Boolean {
@@ -1217,158 +1235,235 @@ object ShellServer {
         }
     }
 
-    // ---- virtual kernel gamepad via /dev/uhid (Xbox 360 HID identity, zero JNI, zero subprocess) ----
+    // ---- virtual USB gamepad via stock uinput JSON tool + FF_RUMBLE (Xbox 360 identity, zero JNI) ----
 
     object Gamepad {
+        private const val RUMBLE_LEVEL = 80
         private val lifecycleLock = Any()
-        private val reportLock = Any()
-        private var openFd: java.io.FileDescriptor? = null
-        @Volatile private var fd: java.io.FileDescriptor? = null
+        private val ioLock = Any()
+        private var proc: Process? = null
+        private var out: java.io.BufferedOutputStream? = null
         @Volatile private var readerRunning = false
-        private var readerThread: Thread? = null
-        private var createdIdsBefore: Set<Int>? = null
+        private var createdId = -1
+        private var createdDescriptor: String? = null
         @Volatile private var associatedUnique: String? = null
-        private var associatedByPort = false
         private var associatedDescriptor: String? = null
-        private val reportBuf = ByteArray(GamepadHid.INPUT2_PACKET_SIZE)
+        private val rumbleLock = Any()
+        private var lastRumbleOn: Boolean? = null
+
+        private var lastButtons = 0
+        private var lastHat = 0
+        private var lastLx = GamepadHid.STICK_CENTER
+        private var lastLy = GamepadHid.STICK_CENTER
+        private var lastRx = GamepadHid.STICK_CENTER
+        private var lastRy = GamepadHid.STICK_CENTER
+        private var lastLt = 0
+        private var lastRt = 0
+
+        private fun publishRumble(on: Boolean, force: Boolean = false) {
+            val changed = synchronized(rumbleLock) {
+                if (!force && lastRumbleOn == on) false else {
+                    lastRumbleOn = on
+                    true
+                }
+            }
+            if (changed) {
+                val mag = if (on) RUMBLE_LEVEL else 0
+                ShellServer.sendGamepadRumble(mag, mag)
+            }
+        }
+
+        private fun onVibrating(on: Boolean) = publishRumble(on)
 
         private fun currentInputIds(): Set<Int>? = try {
             (im.javaClass.getMethod("getInputDeviceIds").invoke(im) as IntArray).toSet()
-        } catch (_: Throwable) {
-            null
+        } catch (_: Throwable) { null }
+
+        private fun findNewDevice(before: Set<Int>?): InputDevice? {
+            val actualBefore = before ?: return null
+            return try {
+                val ids = im.javaClass.getMethod("getInputDeviceIds").invoke(im) as? IntArray ?: return null
+                val getDev = im.javaClass.getMethod("getInputDevice", Int::class.javaPrimitiveType)
+                for (id in ids) {
+                    if (id in actualBefore) continue
+                    val dev = getDev.invoke(im, id) as? InputDevice ?: continue
+                    if (dev.name == GamepadHid.NAME && dev.vendorId == GamepadHid.VID && dev.productId == GamepadHid.PID) {
+                        return dev
+                    }
+                }
+                null
+            } catch (_: Throwable) { null }
+        }
+
+        private fun writeLineLocked(line: String): Boolean {
+            val o = out ?: return false
+            return try {
+                o.write(line.toByteArray(Charsets.US_ASCII))
+                o.write('\n'.code)
+                o.flush()
+                true
+            } catch (_: Throwable) {
+                false
+            }
         }
 
         fun start(displayId: Int): String {
             synchronized(lifecycleLock) {
-                if (fd == null) {
-                    stopInternalLocked()
-                    clearAssociation()
-                    removePortAssociationQuiet(GamepadHid.PHYS)
-                    val idsBefore = currentInputIds()
+                if (proc?.isAlive == true && out != null) {
+                    associateDisplay(displayId)
+                    return status()
+                }
+                stopInternalLocked()
+                clearAssociation()
+                val idsBefore = currentInputIds()
+                val p = ProcessBuilder("uinput", "-").redirectErrorStream(false).start()
+                val newOut = java.io.BufferedOutputStream(p.outputStream, 512)
+                proc = p
+                out = newOut
+                readerRunning = true
+                thread(isDaemon = true, name = "uinput-gamepad-out") {
                     try {
-                        val ofd = android.system.Os.open(
-                            "/dev/uhid",
-                            android.system.OsConstants.O_RDWR or android.system.OsConstants.O_NONBLOCK,
-                            0,
-                        )
-                        openFd = ofd
-                        createdIdsBefore = idsBefore
-                        val started = java.util.concurrent.CountDownLatch(1)
-                        readerRunning = true
-                        val readBuf = ByteArray(GamepadHid.UHID_EVENT_SIZE)
-                        val rt = thread(isDaemon = true, name = "uhid-gamepad") {
-                            val pfd = android.system.StructPollfd().apply {
-                                fd = ofd
-                                events = android.system.OsConstants.POLLIN.toShort()
-                            }
-                            var alive = true
-                            try {
-                                while (readerRunning && alive) {
-                                    pfd.revents = 0
-                                    val pr = try {
-                                        android.system.Os.poll(arrayOf(pfd), 50)
-                                    } catch (e: android.system.ErrnoException) {
-                                        if (e.errno == android.system.OsConstants.EINTR) continue
-                                        -1
-                                    } catch (_: Throwable) { -1 }
-                                    if (pr < 0) { alive = false; break }
-                                    if (pr == 0) continue
-                                    val rev = pfd.revents.toInt()
-                                    if ((rev and android.system.OsConstants.POLLIN) == 0) {
-                                        if ((rev and (android.system.OsConstants.POLLERR or android.system.OsConstants.POLLHUP or android.system.OsConstants.POLLNVAL)) != 0) {
-                                            alive = false
-                                        }
-                                        continue
+                        val reader = p.inputStream.bufferedReader(Charsets.UTF_8)
+                        val sb = StringBuilder()
+                        val buf = CharArray(1024)
+                        var depth = 0
+                        var inStr = false
+                        var esc = false
+                        while (readerRunning) {
+                            val n = reader.read(buf)
+                            if (n < 0) break
+                            for (i in 0 until n) {
+                                val ch = buf[i]
+                                if (depth == 0) {
+                                    if (ch == '{') {
+                                        sb.setLength(0)
+                                        sb.append(ch)
+                                        depth = 1
+                                        inStr = false
+                                        esc = false
                                     }
-                                    var more = true
-                                    while (more && readerRunning && alive) {
-                                        val n = try {
-                                            android.system.Os.read(ofd, readBuf, 0, readBuf.size)
-                                        } catch (e: android.system.ErrnoException) {
-                                            if (e.errno == android.system.OsConstants.EAGAIN || e.errno == android.system.OsConstants.EINTR) -2 else -1
-                                        } catch (_: Throwable) { -1 }
-                                        if (n == -2) break
-                                        if (n <= 0) { alive = false; break }
-                                        if (n >= 4) {
-                                            when (GamepadHid.readLe32(readBuf, 0)) {
-                                                GamepadHid.UHID_START -> started.countDown()
-                                                GamepadHid.UHID_STOP -> {
-                                                    readerRunning = false
-                                                    more = false
+                                } else {
+                                    sb.append(ch)
+                                    if (inStr) {
+                                        if (esc) esc = false
+                                        else if (ch == '\\') esc = true
+                                        else if (ch == '"') inStr = false
+                                    } else {
+                                        when (ch) {
+                                            '"' -> inStr = true
+                                            '{' -> depth++
+                                            '}' -> {
+                                                depth--
+                                                if (depth == 0) {
+                                                    GamepadHid.parseUinputVibrating(sb.toString())?.let(::onVibrating)
                                                 }
-                                                // UHID_OPEN, UHID_CLOSE, UHID_OUTPUT and unknown events are ignored.
-                                                else -> {}
                                             }
                                         }
                                     }
                                 }
-                            } finally {
-                                readerRunning = false
-                                synchronized(reportLock) {
-                                    if (fd === ofd) fd = null
-                                }
                             }
                         }
-                        readerThread = rt
-                        val create = GamepadHid.buildCreate2Packet()
-                        android.system.Os.write(ofd, create, 0, create.size)
-                        if (!started.await(450, java.util.concurrent.TimeUnit.MILLISECONDS)) {
-                            throw IllegalStateException("UHID_START timeout")
-                        }
-                        Thread.sleep(90)
-                        if (!readerRunning) throw IllegalStateException("UHID stopped during start")
-                        // Publish the live fd only after CREATE2 and the neutral report both succeeded.
-                        val wrote = synchronized(reportLock) {
-                            var ok = false
-                            if (readerRunning) {
-                                GamepadHid.writeInput2Packet(
-                                    reportBuf,
-                                    buttons = 0,
-                                    hat = 0,
-                                    lx = GamepadHid.STICK_CENTER,
-                                    ly = GamepadHid.STICK_CENTER,
-                                    rx = GamepadHid.STICK_CENTER,
-                                    ry = GamepadHid.STICK_CENTER,
-                                    lt = 0,
-                                    rt = 0,
-                                )
-                                try {
-                                    android.system.Os.write(ofd, reportBuf, 0, reportBuf.size)
-                                    fd = ofd
-                                    ok = true
-                                } catch (_: Throwable) {}
-                            }
-                            ok
-                        }
-                        if (!wrote) throw IllegalStateException("UHID initial report failed")
-                        associateDisplay(displayId)
-                        return status()
-                    } catch (t: Throwable) {
-                        if (t is InterruptedException) Thread.currentThread().interrupt()
-                        stopInternalLocked()
-                        throw t
+                    } catch (_: Throwable) {
+                    } finally {
+                        publishRumble(false)
                     }
                 }
-                associateDisplay(displayId)
-                return status()
+                thread(isDaemon = true, name = "uinput-gamepad-err") {
+                    try { p.errorStream.copyTo(java.io.OutputStream.nullOutputStream()) } catch (_: Throwable) {}
+                }
+                try {
+                    if (!writeLineLocked(GamepadHid.buildUinputRegisterJson())) {
+                        throw IllegalStateException("uinput register write failed")
+                    }
+                    var dev: InputDevice? = null
+                    val deadline = System.nanoTime() + 2_000_000_000L
+                    while (System.nanoTime() < deadline && p.isAlive) {
+                        dev = findNewDevice(idsBefore)
+                        if (dev != null) break
+                        try { Thread.sleep(40) } catch (_: InterruptedException) {
+                            Thread.currentThread().interrupt()
+                            throw IllegalStateException("gamepad start interrupted")
+                        }
+                    }
+                    if (!p.isAlive) throw IllegalStateException("uinput exited during start")
+                    val found = dev ?: throw IllegalStateException("uinput gamepad device did not appear")
+                    synchronized(ioLock) {
+                        createdId = found.id
+                        createdDescriptor = found.descriptor
+                        lastButtons = 0
+                        lastHat = 0
+                        lastLx = GamepadHid.STICK_CENTER
+                        lastLy = GamepadHid.STICK_CENTER
+                        lastRx = GamepadHid.STICK_CENTER
+                        lastRy = GamepadHid.STICK_CENTER
+                        lastLt = 0
+                        lastRt = 0
+                    }
+                    synchronized(rumbleLock) { lastRumbleOn = null }
+                    publishRumble(false)
+                    associateDisplay(displayId)
+                    return status()
+                } catch (t: Throwable) {
+                    if (t is InterruptedException) Thread.currentThread().interrupt()
+                    stopInternalLocked()
+                    throw t
+                }
             }
         }
 
-        fun status(): String = if (fd == null) "stopped" else "ok:${associatedUnique ?: "default"}"
+        fun status(): String {
+            val alive = proc?.isAlive == true && out != null
+            return if (!alive) "stopped" else "ok:${associatedUnique ?: "default"}"
+        }
 
         fun report(buttons: Int, hat: Int, lx: Int, ly: Int, rx: Int, ry: Int, lt: Int, rt: Int) {
-            var failedFd: java.io.FileDescriptor? = null
-            synchronized(reportLock) {
-                val cur = fd ?: return
-                GamepadHid.writeInput2Packet(reportBuf, buttons, hat, lx, ly, rx, ry, lt, rt)
-                try {
-                    android.system.Os.write(cur, reportBuf, 0, reportBuf.size)
-                } catch (t: Throwable) {
-                    System.err.println("gamepad report: $t")
-                    failedFd = cur
+            val cleanButtons = buttons and GamepadHid.VALID_BUTTON_MASK
+            val cleanHat = hat and 0x0F
+            val clx = lx.coerceIn(0, GamepadHid.STICK_MAX)
+            val cly = ly.coerceIn(0, GamepadHid.STICK_MAX)
+            val crx = rx.coerceIn(0, GamepadHid.STICK_MAX)
+            val cry = ry.coerceIn(0, GamepadHid.STICK_MAX)
+            val clt = lt.coerceIn(0, GamepadHid.TRIGGER_MAX)
+            val crt = rt.coerceIn(0, GamepadHid.TRIGGER_MAX)
+            var failed = false
+            synchronized(ioLock) {
+                val events = ArrayList<Int>(33)
+                val changedButtons = cleanButtons xor lastButtons
+                if (changedButtons != 0) {
+                    for (bit in 0..10) {
+                        val mask = 1 shl bit
+                        if ((changedButtons and mask) != 0) {
+                            events += GamepadHid.EV_KEY
+                            events += GamepadHid.BUTTON_LINUX_CODES[bit]
+                            events += if ((cleanButtons and mask) != 0) 1 else 0
+                        }
+                    }
+                }
+                if (cleanHat != lastHat) {
+                    val (hx, hy) = GamepadHid.hatAxes(cleanHat)
+                    events += GamepadHid.EV_ABS; events += GamepadHid.ABS_HAT0X; events += hx
+                    events += GamepadHid.EV_ABS; events += GamepadHid.ABS_HAT0Y; events += hy
+                }
+                if (clx != lastLx) { events += GamepadHid.EV_ABS; events += GamepadHid.ABS_X; events += clx }
+                if (cly != lastLy) { events += GamepadHid.EV_ABS; events += GamepadHid.ABS_Y; events += cly }
+                if (crx != lastRx) { events += GamepadHid.EV_ABS; events += GamepadHid.ABS_RX; events += crx }
+                if (cry != lastRy) { events += GamepadHid.EV_ABS; events += GamepadHid.ABS_RY; events += cry }
+                if (clt != lastLt) { events += GamepadHid.EV_ABS; events += GamepadHid.ABS_Z; events += clt }
+                if (crt != lastRt) { events += GamepadHid.EV_ABS; events += GamepadHid.ABS_RZ; events += crt }
+                if (events.isNotEmpty()) {
+                    events += GamepadHid.EV_SYN; events += 0; events += 0
+                    val line = GamepadHid.buildInjectJson(events)
+                    if (!writeLineLocked(line)) {
+                        failed = true
+                    } else {
+                        lastButtons = cleanButtons
+                        lastHat = cleanHat
+                        lastLx = clx; lastLy = cly; lastRx = crx; lastRy = cry
+                        lastLt = clt; lastRt = crt
+                    }
                 }
             }
-            failedFd?.let { stopIfSame(it) }
+            if (failed) stop()
         }
 
         fun stop() {
@@ -1380,72 +1475,28 @@ object ShellServer {
         /** Clears only the display association while a pad is running; no-op when stopped. */
         fun disassociate() {
             synchronized(lifecycleLock) {
-                if (fd != null) clearAssociation()
-            }
-        }
-
-        private fun stopIfSame(deadFd: java.io.FileDescriptor) {
-            synchronized(lifecycleLock) {
-                val same = synchronized(reportLock) { fd === deadFd }
-                if (same) stopInternalLocked()
+                if (proc?.isAlive == true) clearAssociation()
             }
         }
 
         private fun stopInternalLocked() {
-            val cur = openFd
+            val p = proc
+            val o = out
+            proc = null
+            out = null
             readerRunning = false
-            synchronized(reportLock) {
-                val wasLive = fd != null
-                fd = null
-                if (cur != null) {
-                    if (wasLive) {
-                        try {
-                            GamepadHid.writeInput2Packet(
-                                reportBuf, 0, 0,
-                                GamepadHid.STICK_CENTER, GamepadHid.STICK_CENTER,
-                                GamepadHid.STICK_CENTER, GamepadHid.STICK_CENTER,
-                                0, 0,
-                            )
-                            android.system.Os.write(cur, reportBuf, 0, reportBuf.size)
-                        } catch (_: Throwable) {}
-                    }
-                    try {
-                        val destroy = GamepadHid.buildDestroyPacket()
-                        android.system.Os.write(cur, destroy, 0, destroy.size)
-                    } catch (_: Throwable) {}
-                }
+            synchronized(ioLock) {
+                synchronized(rumbleLock) { lastRumbleOn = null }
             }
-            val rt = readerThread
-            readerThread = null
-            if (rt != null && rt !== Thread.currentThread()) {
-                var interrupted = false
-                while (rt.isAlive) {
-                    try { rt.join() } catch (_: InterruptedException) { interrupted = true }
-                }
-                if (interrupted) Thread.currentThread().interrupt()
-            }
-            if (cur != null) {
-                try { android.system.Os.close(cur) } catch (_: Throwable) {}
-            }
-            openFd = null
-            createdIdsBefore = null
+            try { o?.close() } catch (_: Throwable) {}
+            try { p?.destroy() } catch (_: Throwable) {}
+            createdId = -1
+            createdDescriptor = null
             clearAssociation()
-        }
-
-        private fun removePortAssociationQuiet(port: String) {
-            for (name in listOf("removeUniqueIdAssociationByPort", "removeUniqueIdAssociation")) {
-                try {
-                    im.javaClass.getMethod(name, String::class.java).invoke(im, port)
-                    return
-                } catch (_: Throwable) {}
-            }
+            publishRumble(false, force = true)
         }
 
         private fun clearAssociation() {
-            if (associatedByPort) {
-                removePortAssociationQuiet(GamepadHid.PHYS)
-                associatedByPort = false
-            }
             associatedDescriptor?.let { desc ->
                 try {
                     im.javaClass.getMethod("removeUniqueIdAssociationByDescriptor", String::class.java).invoke(im, desc)
@@ -1467,44 +1518,12 @@ object ShellServer {
             }
             if (unique == associatedUnique) return
             clearAssociation()
-            for (name in listOf("addUniqueIdAssociationByPort", "addUniqueIdAssociation")) {
-                try {
-                    im.javaClass.getMethod(name, String::class.java, String::class.java).invoke(im, GamepadHid.PHYS, unique)
-                    associatedByPort = true
-                    associatedUnique = unique
-                    return
-                } catch (_: Throwable) {}
-            }
-            // Descriptor fallback: only a device that appeared after our UHID_CREATE2 can be ours, never a
-            // pre-existing physical Xbox pad that happened to be connected already.
-            val before = createdIdsBefore ?: return
+            val desc = synchronized(ioLock) { createdDescriptor } ?: return
             try {
-                val getIds = im.javaClass.getMethod("getInputDeviceIds")
-                val getDev = im.javaClass.getMethod("getInputDevice", Int::class.javaPrimitiveType)
-                var attempts = 0
-                while (attempts < 5) {
-                    val ids = getIds.invoke(im) as? IntArray ?: return
-                    for (id in ids) {
-                        if (id in before) continue
-                        val dev = getDev.invoke(im, id) as? InputDevice ?: continue
-                        if (dev.name == GamepadHid.NAME && dev.vendorId == GamepadHid.VID && dev.productId == GamepadHid.PID) {
-                            im.javaClass.getMethod("addUniqueIdAssociationByDescriptor", String::class.java, String::class.java)
-                                .invoke(im, dev.descriptor, unique)
-                            associatedDescriptor = dev.descriptor
-                            associatedUnique = unique
-                            return
-                        }
-                    }
-                    attempts++
-                    if (attempts < 5) {
-                        try {
-                            Thread.sleep(40)
-                        } catch (_: InterruptedException) {
-                            Thread.currentThread().interrupt()
-                            return
-                        }
-                    }
-                }
+                im.javaClass.getMethod("addUniqueIdAssociationByDescriptor", String::class.java, String::class.java)
+                    .invoke(im, desc, unique)
+                associatedDescriptor = desc
+                associatedUnique = unique
             } catch (_: Throwable) {}
         }
     }

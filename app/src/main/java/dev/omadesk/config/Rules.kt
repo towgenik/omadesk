@@ -17,8 +17,10 @@ data class AppRule(
     val dpi: Int = 0,
     /** Maximum width in dp: 0 = default/inherit, -1 = explicitly off/unlimited (overrides shipped), > 0 = max width in dp. */
     val maxWidth: Int = 0,
+    /** Open new windows in full screen (whole display, hiding the bar). */
+    val fullscreen: Boolean = false,
 ) {
-    val isEmpty get() = float == FloatMode.Default && workspace == 0 && !remember && !maximize && dpi == 0 && maxWidth == 0
+    val isEmpty get() = float == FloatMode.Default && workspace == 0 && !remember && !maximize && dpi == 0 && maxWidth == 0 && !fullscreen
 }
 
 /**
@@ -48,6 +50,7 @@ object Rules {
         var maximize = false
         var dpi = 0
         var maxWidth = 0
+        var fullscreen = false
         for (r in matching) {
             if (float == FloatMode.Default) float = r.float
             if (workspace == 0) workspace = r.workspace
@@ -55,8 +58,9 @@ object Rules {
             maximize = maximize || r.maximize
             if (dpi == 0) dpi = r.dpi
             if (maxWidth == 0) maxWidth = r.maxWidth
+            fullscreen = fullscreen || r.fullscreen
         }
-        return AppRule(pkg, float, workspace, remember, maximize, dpi, maxWidth)
+        return AppRule(pkg, float, workspace, remember, maximize, dpi, maxWidth, fullscreen)
     }
 
     /** The user's rule for [pkg], or an empty one to start editing from. */
@@ -82,6 +86,7 @@ object Rules {
         if (r.workspace > 0) parts += "opens on workspace ${r.workspace}"
         if (r.remember) parts += "remembers its size"
         if (r.maximize) parts += "maximizes"
+        if (r.fullscreen) parts += "full screen"
         if (r.dpi < 0) parts += "phone DPI"
         else if (r.dpi > 0) parts += "${r.dpi} DPI"
         if (r.maxWidth < 0) parts += "no max width"

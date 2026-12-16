@@ -312,6 +312,7 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
     internal val dpiApplied = HashSet<Int>()
     /** Windows that appeared after we started: they open behind our always-on-top windows and must be raised once. */
     internal val fresh = HashSet<Int>()
+    internal val ruleFullscreenApplied = HashSet<Int>()
     internal var known: Set<Int>? = null
     internal val raiseAgain = HashSet<Int>()
     /** New windows still owed a re-layout nudge: id → how many have been done. */

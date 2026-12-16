@@ -1,78 +1,84 @@
 package dev.omadesk.shell
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
 
 class GamepadHidTest {
-    private fun le16(b: ByteArray, off: Int): Int =
-        (b[off].toInt() and 0xFF) or ((b[off + 1].toInt() and 0xFF) shl 8)
-
     @Test
-    fun reportDescriptorHasExpectedLengthAndUnsigned65535Max() {
-        assertEquals(86, GamepadHid.REPORT_DESCRIPTOR.size)
-        // Verify Logical Maximum (65535) uses 4-byte 0x27 encoding, never signed 0x26 0xFF 0xFF (-1).
-        val rd = GamepadHid.REPORT_DESCRIPTOR
-        var found = false
-        for (i in 0..rd.size - 5) {
-            if (rd[i] == 0x27.toByte() && rd[i + 1] == 0xFF.toByte() && rd[i + 2] == 0xFF.toByte() &&
-                rd[i + 3] == 0x00.toByte() && rd[i + 4] == 0x00.toByte()
-            ) {
-                found = true
-            }
-        }
-        assertTrue("Expected 4-byte 0x27 0xFF 0xFF 0x00 0x00 logical max", found)
+    fun uinputRegisterJsonUsesXboxIdentityAndRumbleCapability() {
+        val json = GamepadHid.buildUinputRegisterJson()
+        assertTrue(json.contains("\"name\":\"${GamepadHid.NAME}\""))
+        assertTrue(json.contains("\"vid\":${GamepadHid.VID}"))
+        assertTrue(json.contains("\"pid\":${GamepadHid.PID}"))
+        assertTrue(json.contains("\"bus\":\"usb\""))
+        assertTrue(json.contains("\"ff_effects_max\":16"))
+        // EV_KEY, EV_ABS, EV_FF
+        assertTrue(json.contains("{\"type\":100,\"data\":[1,3,21]}"))
+        // FF_RUMBLE bit
+        assertTrue(json.contains("{\"type\":107,\"data\":[80]}"))
+        // Mapped Xbox key layout key codes
+        assertTrue(json.contains("{\"type\":101,\"data\":[304,305,307,308,310,311,314,315,316,317,318]}"))
+        // Sticks, triggers and hat axes
+        assertTrue(json.contains("{\"type\":103,\"data\":[0,1,2,3,4,5,16,17]}"))
+        // Trigger axes use 0..32767 like the UHID descriptor; sticks use 0..65535 with flat 4095
+        assertTrue(json.contains("{\"code\":2,\"info\":{\"value\":0,\"minimum\":0,\"maximum\":32767,\"fuzz\":127,\"flat\":2047,\"resolution\":0}}"))
+        assertTrue(json.contains("{\"code\":0,\"info\":{\"value\":32768,\"minimum\":0,\"maximum\":65535,\"fuzz\":255,\"flat\":4095,\"resolution\":0}}"))
+        assertTrue(json.endsWith("]}"))
     }
 
     @Test
-    fun create2PacketMatchesKernelStructOffsets() {
-        val pkt = GamepadHid.buildCreate2Packet()
-        assertEquals(280 + 86, pkt.size)
-        assertEquals(GamepadHid.UHID_CREATE2, GamepadHid.readLe32(pkt, 0))
-        assertEquals(GamepadHid.NAME, pkt.copyOfRange(4, 4 + GamepadHid.NAME.length).decodeToString())
-        assertEquals(0, pkt[4 + GamepadHid.NAME.length].toInt())
-        assertEquals("omadesk:gamepad", pkt.copyOfRange(132, 147).decodeToString())
-        assertEquals(0, pkt[147].toInt())
-        assertEquals(86, le16(pkt, 260))
-        assertEquals(GamepadHid.BUS_USB, le16(pkt, 262))
-        assertEquals(GamepadHid.VID, GamepadHid.readLe32(pkt, 264))
-        assertEquals(GamepadHid.PID, GamepadHid.readLe32(pkt, 268))
-        assertEquals(GamepadHid.VERSION, GamepadHid.readLe32(pkt, 272))
-        assertEquals(0, GamepadHid.readLe32(pkt, 276))
-        assertEquals(GamepadHid.REPORT_DESCRIPTOR.toList(), pkt.copyOfRange(280, pkt.size).toList())
+    fun buttonMaskBitsMapToXboxLinuxKeyCodes() {
+        assertEquals(11, GamepadHid.BUTTON_LINUX_CODES.size)
+        assertEquals(304, GamepadHid.BUTTON_LINUX_CODES[0]) // A
+        assertEquals(307, GamepadHid.BUTTON_LINUX_CODES[2]) // X
+        assertEquals(317, GamepadHid.BUTTON_LINUX_CODES[8]) // THUMBL
+        assertEquals(318, GamepadHid.BUTTON_LINUX_CODES[9]) // THUMBR
+        assertEquals(316, GamepadHid.BUTTON_LINUX_CODES[10]) // MODE
+        assertEquals(GamepadHid.BTN_A, 1 shl 0)
+        assertEquals(GamepadHid.BTN_B, 1 shl 1)
+        assertEquals(GamepadHid.BTN_X, 1 shl 2)
+        assertEquals(GamepadHid.BTN_Y, 1 shl 3)
+        assertEquals(GamepadHid.BTN_L1, 1 shl 4)
+        assertEquals(GamepadHid.BTN_R1, 1 shl 5)
+        assertEquals(GamepadHid.BTN_SELECT, 1 shl 6)
+        assertEquals(GamepadHid.BTN_START, 1 shl 7)
+        assertEquals(GamepadHid.BTN_THUMBL, 1 shl 8)
+        assertEquals(GamepadHid.BTN_THUMBR, 1 shl 9)
+        assertEquals(GamepadHid.BTN_MODE, 1 shl 10)
+        assertEquals(0x7FF, GamepadHid.VALID_BUTTON_MASK)
     }
 
     @Test
-    fun input2PacketMasksOutLinuxGapAndTriggerBits() {
-        val out = ByteArray(GamepadHid.INPUT2_PACKET_SIZE)
-        val dirtyMask = 0xFFFF // includes forbidden bits 2 (BTN_C), 5 (BTN_Z), 8/9 (L2/R2), 15
-        GamepadHid.writeInput2Packet(
-            out = out,
-            buttons = dirtyMask,
-            hat = 3,
-            lx = 0,
-            ly = GamepadHid.STICK_MAX,
-            rx = GamepadHid.STICK_CENTER,
-            ry = 12345,
-            lt = 1000,
-            rt = GamepadHid.TRIGGER_MAX,
-        )
-        assertEquals(GamepadHid.UHID_INPUT2, GamepadHid.readLe32(out, 0))
-        assertEquals(GamepadHid.REPORT_SIZE, le16(out, 4))
-        assertEquals(0, le16(out, 6))
-        assertEquals(GamepadHid.STICK_MAX, le16(out, 8))
-        assertEquals(GamepadHid.STICK_CENTER, le16(out, 10))
-        assertEquals(12345, le16(out, 12))
-        assertEquals(1000, le16(out, 14))
-        assertEquals(GamepadHid.TRIGGER_MAX, le16(out, 16))
-        assertEquals(GamepadHid.VALID_BUTTON_MASK, le16(out, 18))
-        assertEquals(0, le16(out, 18) and (1 shl 2))
-        assertEquals(0, le16(out, 18) and (1 shl 5))
-        assertEquals(0, le16(out, 18) and (1 shl 8))
-        assertEquals(0, le16(out, 18) and (1 shl 9))
-        assertEquals(0, le16(out, 18) and (1 shl 15))
-        assertEquals(3, out[20].toInt())
+    fun injectJsonFormatsEventTriples() {
+        val json = GamepadHid.buildInjectJson(listOf(1, 304, 1, 3, 0, 40000, 0, 0, 0))
+        assertEquals("""{"id":9,"command":"inject","events":[1,304,1,3,0,40000,0,0,0]}""", json)
+    }
+
+    @Test
+    fun uinputVibratingJsonParsesOnOffAndIgnoresUnrelated() {
+        assertEquals(true, GamepadHid.parseUinputVibrating("""{"reason":"vibrating","id":9,"status":1}"""))
+        assertEquals(false, GamepadHid.parseUinputVibrating("""{"reason":"vibrating","id":9,"status":0}"""))
+        assertNull(GamepadHid.parseUinputVibrating("""{"reason":"register","id":9}"""))
+        assertNull(GamepadHid.parseUinputVibrating("not json"))
+        assertNull(GamepadHid.parseUinputVibrating("{\"reason\":\"vibrating\"}"))
+    }
+
+    @Test
+    fun hatAxesCoverAllEightDirectionsAndNeutral() {
+        assertEquals(0 to 0, GamepadHid.hatAxes(0))
+        assertEquals(0 to -1, GamepadHid.hatAxes(1))
+        assertEquals(1 to -1, GamepadHid.hatAxes(2))
+        assertEquals(1 to 0, GamepadHid.hatAxes(3))
+        assertEquals(1 to 1, GamepadHid.hatAxes(4))
+        assertEquals(0 to 1, GamepadHid.hatAxes(5))
+        assertEquals(-1 to 1, GamepadHid.hatAxes(6))
+        assertEquals(-1 to 0, GamepadHid.hatAxes(7))
+        assertEquals(-1 to -1, GamepadHid.hatAxes(8))
+        assertEquals(0 to 0, GamepadHid.hatAxes(99))
     }
 
     @Test
@@ -174,35 +180,12 @@ class GamepadHidTest {
     }
 
     @Test
-    fun input2PacketSanitizesOutOfRangeHatToNeutral() {
-        val out = ByteArray(GamepadHid.INPUT2_PACKET_SIZE)
-        for (bad in listOf(-100, -1, 9, 15, 16, 99, Int.MIN_VALUE, Int.MAX_VALUE)) {
-            GamepadHid.writeInput2Packet(
-                out = out,
-                buttons = 0,
-                hat = bad,
-                lx = GamepadHid.STICK_CENTER,
-                ly = GamepadHid.STICK_CENTER,
-                rx = GamepadHid.STICK_CENTER,
-                ry = GamepadHid.STICK_CENTER,
-                lt = 0,
-                rt = 0,
-            )
-            assertEquals("hat=$bad must map to neutral 0", 0, out[20].toInt())
-        }
-        for (valid in 0..8) {
-            GamepadHid.writeInput2Packet(
-                out = out,
-                buttons = 0,
-                hat = valid,
-                lx = 0,
-                ly = 0,
-                rx = 0,
-                ry = 0,
-                lt = 0,
-                rt = 0,
-            )
-            assertEquals(valid, out[20].toInt())
-        }
+    fun triggerMappingClampsAndPreservesEndpoints() {
+        assertEquals(0, GamepadHid.triggerFloatToU15(-1f))
+        assertEquals(0, GamepadHid.triggerFloatToU15(0f))
+        assertEquals(GamepadHid.TRIGGER_MAX, GamepadHid.triggerFloatToU15(1f))
+        assertEquals(GamepadHid.TRIGGER_MAX, GamepadHid.triggerFloatToU15(2f))
+        assertEquals(GamepadHid.TRIGGER_MAX / 2, GamepadHid.triggerFloatToU15(0.5f))
+        assertFalse(GamepadHid.triggerFloatToU15(0.5f) < 0)
     }
 }

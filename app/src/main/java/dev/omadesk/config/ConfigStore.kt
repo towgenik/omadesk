@@ -33,6 +33,9 @@ object ConfigStore {
         notifications = Prefs.notifications,
         autoMouse = Prefs.autoMouse,
         autoTouchpad = Prefs.autoTouchpad,
+        touchpadStartOrientation = Prefs.touchpadStartOrientation,
+        touchpadLandscapeDeck = Prefs.touchpadLandscapeDeck,
+        touchpadPortraitDeck = Prefs.touchpadPortraitDeck,
         touchpadSensitivity = Prefs.touchpadSensitivity,
         touchpadScrollSpeed = Prefs.touchpadScrollSpeed,
         touchpadAccel = Prefs.touchpadAccel,
@@ -120,6 +123,9 @@ object ConfigStore {
         Prefs.notifications = c.notifications
         Prefs.autoMouse = c.autoMouse
         Prefs.autoTouchpad = c.autoTouchpad
+        Prefs.touchpadStartOrientation = c.touchpadStartOrientation
+        Prefs.touchpadLandscapeDeck = c.touchpadLandscapeDeck
+        Prefs.touchpadPortraitDeck = c.touchpadPortraitDeck
         Prefs.touchpadSensitivity = c.touchpadSensitivity
         Prefs.touchpadScrollSpeed = c.touchpadScrollSpeed
         Prefs.touchpadAccel = c.touchpadAccel

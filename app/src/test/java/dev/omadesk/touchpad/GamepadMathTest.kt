@@ -54,7 +54,6 @@ class GamepadMathTest {
                             "preset" to l.presetBtn,
                             "dim" to l.dimBtn,
                             "settings" to l.settingsBtn,
-                            "lock" to l.lockBtn,
                         ) + listOfNotNull(l.centerBay?.let { "bay" to it })
 
                         val circles = listOf(

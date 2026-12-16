@@ -2,7 +2,9 @@ package dev.omadesk.config
 
 import dev.omadesk.wm.*
 
+import dev.omadesk.touchpad.DeckMode
 import dev.omadesk.touchpad.GamepadMath
+import dev.omadesk.touchpad.TouchpadDefaults
 import dev.omadesk.touchpad.TouchpadMath
 import dev.omadesk.ui.Theme
 import dev.omadesk.ui.Themes
@@ -41,6 +43,12 @@ data class ConfigSnapshot(
     val notifications: Boolean = true,
     val autoMouse: Boolean = true,
     val autoTouchpad: Boolean = true,
+    /** Startup orientation: 0 = auto, 1 = landscape, 2 = portrait. */
+    val touchpadStartOrientation: Int = Prefs.ORIENT_AUTO,
+    /** Default deck mode when opened landscape (DeckMode ordinal, default KB). */
+    val touchpadLandscapeDeck: Int = DeckMode.KB.ordinal,
+    /** Default deck mode when opened portrait (DeckMode ordinal, default PAD). */
+    val touchpadPortraitDeck: Int = DeckMode.PAD.ordinal,
     val touchpadSensitivity: Int = 100,
     val touchpadScrollSpeed: Int = 100,
     val touchpadAccel: Boolean = true,
@@ -112,6 +120,9 @@ object Config {
         fields["notifications"] = c.notifications
         fields["autoMouse"] = c.autoMouse
         fields["autoTouchpad"] = c.autoTouchpad
+        fields["touchpadStartOrientation"] = c.touchpadStartOrientation
+        fields["touchpadLandscapeDeck"] = c.touchpadLandscapeDeck
+        fields["touchpadPortraitDeck"] = c.touchpadPortraitDeck
         fields["touchpadSensitivity"] = c.touchpadSensitivity
         fields["touchpadScrollSpeed"] = c.touchpadScrollSpeed
         fields["touchpadAccel"] = c.touchpadAccel
@@ -142,6 +153,7 @@ object Config {
                 if (r.maximize) m["maximize"] = true
                 if (r.dpi != 0) m["dpi"] = r.dpi
                 if (r.maxWidth != 0) m["maxWidth"] = r.maxWidth
+                if (r.fullscreen) m["fullscreen"] = true
             }
         }
         fields["gamepadPreset"] = c.gamepadPreset
@@ -215,6 +227,13 @@ object Config {
             notifications = bool("notifications", base.notifications),
             autoMouse = bool("autoMouse", base.autoMouse),
             autoTouchpad = bool("autoTouchpad", base.autoTouchpad),
+            touchpadStartOrientation = int("touchpadStartOrientation", base.touchpadStartOrientation)
+                .coerceIn(Prefs.ORIENT_AUTO, Prefs.ORIENT_PORTRAIT),
+            touchpadLandscapeDeck = int("touchpadLandscapeDeck", base.touchpadLandscapeDeck)
+                .coerceIn(0, DeckMode.entries.size - 1),
+            touchpadPortraitDeck = TouchpadDefaults.normalizePortraitIndex(
+                int("touchpadPortraitDeck", base.touchpadPortraitDeck).coerceIn(0, DeckMode.entries.size - 1),
+            ),
             touchpadSensitivity = int("touchpadSensitivity", base.touchpadSensitivity)
                 .coerceIn(TouchpadMath.MIN_SENSITIVITY, TouchpadMath.MAX_SENSITIVITY),
             touchpadScrollSpeed = int("touchpadScrollSpeed", base.touchpadScrollSpeed)
@@ -346,6 +365,7 @@ private fun J.ruleList(name: String): List<AppRule> {
             maximize = m["maximize"]?.bool("$name[$idx].maximize") ?: false,
             dpi = dpi,
             maxWidth = maxWidth,
+            fullscreen = m["fullscreen"]?.bool("$name[$idx].fullscreen") ?: false,
         )
     }
 }

@@ -313,6 +313,20 @@ internal class TouchpadTuningOverlay(
             Triple("Haptics", { Prefs.touchpadHaptics }, { v: Boolean -> Prefs.touchpadHaptics = v }),
         ))
 
+        addSection("Launch & orientation")
+        addChoiceRow("Open in orientation", listOf(0 to "Auto", 1 to "Landscape", 2 to "Portrait"), { Prefs.touchpadStartOrientation }) {
+            Prefs.touchpadStartOrientation = it
+        }
+        addChoiceRow(
+            "Landscape default",
+            DeckMode.entries.map { it.ordinal to it.label },
+            { Prefs.touchpadLandscapeDeck },
+        ) { Prefs.touchpadLandscapeDeck = it }
+        addChoiceRow(
+            "Portrait default",
+            listOf(DeckMode.PAD, DeckMode.KEYS, DeckMode.MEDIA, DeckMode.NUMPAD).map { it.ordinal to it.label },
+            { Prefs.touchpadPortraitDeck },
+        ) { Prefs.touchpadPortraitDeck = it }
         addSection("Gamepad")
         addChoiceRow(
             "Layout preset",
@@ -441,6 +455,9 @@ internal class TouchpadTuningOverlay(
                 Prefs.gamepadDpadBias = 0
                 Prefs.gamepadL3Latch = false
                 Prefs.gamepadMiniPad = false
+                Prefs.touchpadStartOrientation = Prefs.ORIENT_AUTO
+                Prefs.touchpadLandscapeDeck = DeckMode.KB.ordinal
+                Prefs.touchpadPortraitDeck = DeckMode.PAD.ordinal
                 refreshGamepadConfig()
                 applyKeepAwake()
                 resetIdleTimer()

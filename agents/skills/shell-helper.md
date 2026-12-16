@@ -4,8 +4,8 @@
 
 ## Key Files
 
-- `app/src/main/java/dev/omadesk/shell/ShellServer.kt` — `ShellServer` (`omadesk_shell`), `Pointer` (uinput mouse), `Gamepad` (on-demand `/dev/uhid` Xbox 360 controller), `DesktopDisplay` (Android 17 virtual display), `Recorder`
-- `app/src/main/java/dev/omadesk/shell/GamepadHid.kt` — pure-JVM UHID/Xbox 360 HID descriptor and packet builders
+- `app/src/main/java/dev/omadesk/shell/ShellServer.kt` — `ShellServer` (`omadesk_shell`), `Pointer` (uinput mouse), `Gamepad` (on-demand `uinput -` Xbox 360 controller with `FF_RUMBLE`), `DesktopDisplay` (Android 17 virtual display), `Recorder`
+- `app/src/main/java/dev/omadesk/shell/GamepadHid.kt` — pure-JVM uinput register/inject JSON builders, FF_RUMBLE playback status parser, button/hat mappings
 - `app/src/main/java/dev/omadesk/shell/ShellClient.kt` — `ShellClient` & `HelperProvider` (`content://dev.omadesk.helper`)
 - `app/src/main/java/dev/omadesk/Bridge.kt` — `Bridge` full-screen `SurfaceView` host for Android 17 (`SDK >= 37`)
 - `app/src/main/java/dev/omadesk/DeskService.kt` — binds helper lifecycle, `syncDisplays()`, and input filtering
@@ -17,7 +17,7 @@ SELinux blocks regular app processes from connecting directly to `ShellServer`'s
 1. `ShellServer` starts with `CLASSPATH=<apk> setsid nohup app_process /system/bin --nice-name=omadesk_shell dev.omadesk.shell.ShellServer <appUid>`.
 2. It posts its `IBinder` to `HelperProvider` (`TRANSACT_REGISTER`), waking `ShellClient.onConnected`.
 3. `ShellClient.request()` sends tab-delimited commands over `TRANSACT_REQUEST`. Fast WM calls (`tasks`, `place`, `resize`, `hide`, `focus`, `reorder`, `move`, `close`, `wmode`, `taskdpi`) run sequentially on `io`; slow calls (`sh`, `shot`, `capture`, `record`) run on `slow` (`CachedThreadPool`) so layout never stalls.
-4. Binary/hot-path transactions bypass text parsing: `TRANSACT_SNAPSHOT` (`HardwareBuffer`), `TRANSACT_POINTER` (`Pointer.event`), `TRANSACT_DISPLAY` (`Surface` → `DesktopDisplay.create`), `TRANSACT_GAMEPAD` (`Gamepad.event`).
+4. Binary/hot-path transactions bypass text parsing: `TRANSACT_SNAPSHOT` (`HardwareBuffer`), `TRANSACT_POINTER` (`Pointer.event`), `TRANSACT_DISPLAY` (`Surface` → `DesktopDisplay.create`), `TRANSACT_GAMEPAD` (8-int packed state → `Gamepad.report`). Reverse notification uses the app's registered binder: `CALLBACK_GAMEPAD_RUMBLE = 1` sends packed `(strong<<16)|weak` (0..100) from the gamepad to `ShellClient.onRumble`.
 
 ## Android 17 (`Bridge`) Path
 
@@ -27,11 +27,12 @@ HyperOS 4 / Android 17 (`SDK >= 37`) forces external monitors into mirroring mod
 
 `ShellServer.Pointer` spawns `uinput -`, registers `"Omadesk Touchpad"` (`vid=6353`, `pid=20107`, `bus="usb"`, `EV_KEY` buttons `272/273/274`, `EV_REL` `0,1,6,8`), and binds pointer devices to the target display (`mouse <displayId>`).
 
-`ShellServer.Gamepad` opens `/dev/uhid` and registers `Omadesk Virtual Xbox 360 Pad` (`BUS_USB`, VID `0x045e`, PID `0x028e`, unique `omadesk:gamepad` port) strictly on demand via `gamepad_start <displayId>` / `gamepad_stop` / `gamepad_disassociate` and `TRANSACT_GAMEPAD`, polling kernel events and associating the pad port to the desk display with `addUniqueIdAssociationByPort`.
+`ShellServer.Gamepad` spawns `uinput -`, registers `"Omadesk Virtual Xbox 360 Pad"` (`bus="usb"`, VID `0x045e`=1118, PID `0x028e`=654, `ff_effects_max=16`, `EV_KEY`/`EV_ABS`/`EV_FF` with `FF_RUMBLE`, sticks 0..65535 flat 4095, triggers 0..32767, hat -1..1, Xbox 360 Linux key codes 304..318) strictly on demand via `gamepad_start <displayId>` / `gamepad_stop` / `gamepad_disassociate` and `TRANSACT_GAMEPAD`. `report()` maps logical button bits/axes/hat to delta evdev events plus `SYN_REPORT` and writes `{"id":9,"command":"inject","events":[...]}` lines. It polls `IInputManager` for the new device, stores its descriptor, and associates it with the desk display via `addUniqueIdAssociationByDescriptor`, clearing on stop/disassociate. A reader thread parses concatenated JSON stdout: `{"reason":"vibrating","id":9,"status":1|0}` becomes `ShellServer.sendGamepadRumble(80|0, 80|0)` via one-way `CALLBACK_GAMEPAD_RUMBLE`; stop/EOF/error forces a zero rumble report. The stock uinput tool auto-answers `UI_FF_UPLOAD`/`UI_FF_ERASE`; playback amplitude is not exposed by its JSON, so simulated rumble is a fixed 80% level pattern.
 
-- **Input detection invariant:** `DeskService.hasHardwareKeyboard()` and `GamepadMath.isHardwareGamepad()` explicitly ignore virtual devices, names containing `"Omadesk"`, `GamepadHid.NAME`, and `uinput-*` so virtual input devices never suppress hardware keyboards or steal Player 1 from a physical gamepad.
+- **Input detection invariant:** `DeskService.hasHardwareKeyboard()` and `GamepadMath.isHardwareGamepad()` explicitly ignore virtual devices, names containing `"Omadesk"`, and `uinput-*` so virtual input devices never suppress hardware keyboards or steal Player 1 from a physical gamepad. The gamepad's `KeyLayoutFile` is `/system/usr/keylayout/Vendor_045e_Product_028e.kl` (Xbox 360 identity).
 
 ## Invariants
 
 - Never enable R8/minification: `ShellServer` is launched by class name through `app_process`.
-- Keep `HelperProvider` authority `dev.omadesk.helper`, socket `omadesk_shell`, and Binder transaction codes stable.
+- Keep `HelperProvider` authority `dev.omadesk.helper`, socket `omadesk_shell`, Binder transaction codes (`TRANSACT_REQUEST`..`TRANSACT_GAMEPAD`) and app callback `CALLBACK_GAMEPAD_RUMBLE = 1` stable.
+- `uinput` JSON is concatenated without newlines; parse balanced objects, not lines. Never hold `linkLock` while transacting to the app. `CALLBACK_GAMEPAD_RUMBLE` accepts only calling uid 2000/0 on the app binder.

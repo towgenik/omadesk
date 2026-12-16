@@ -164,6 +164,60 @@ object Ansi65Layout {
 }
 
 /**
+ * Pure popup/grid geometry shared by [LandscapeKeyboard] and JVM tests. The grid reserves a compact
+ * top band equal to one popup plus its gap/margin so every popup — including the top row — renders
+ * above its key and stays inside the view bounds.
+ */
+object KeyboardGeometry {
+    const val POPUP_WIDTH_SCALE = 1.2f
+    const val POPUP_MIN_WIDTH_DP = 28f
+    const val POPUP_HEIGHT_RATIO = 0.72f
+    const val POPUP_MARGIN_DP = 2f
+    const val POPUP_GAP_DP = 4f
+
+    data class Grid(val topInset: Float, val rowHeight: Float, val popupHeight: Float)
+
+    data class Popup(val left: Float, val top: Float, val right: Float, val bottom: Float) {
+        val width: Float get() = right - left
+        val height: Float get() = bottom - top
+    }
+
+    fun grid(height: Float, density: Float, rowCount: Int): Grid {
+        val margin = POPUP_MARGIN_DP * density
+        val gap = POPUP_GAP_DP * density
+        val usable = (height - margin - gap).coerceAtLeast(0f)
+        val rowH = usable / (rowCount + POPUP_HEIGHT_RATIO)
+        val ph = rowH * POPUP_HEIGHT_RATIO
+        return Grid(ph + gap + margin, rowH, ph)
+    }
+
+    fun popupRect(
+        keyLeft: Float,
+        keyTop: Float,
+        keyWidth: Float,
+        viewWidth: Float,
+        viewHeight: Float,
+        density: Float,
+        popupHeight: Float,
+    ): Popup {
+        val margin = POPUP_MARGIN_DP * density
+        val gap = POPUP_GAP_DP * density
+        val maxWidth = (viewWidth - 2f * margin).coerceAtLeast(0f)
+        val pw = (keyWidth * POPUP_WIDTH_SCALE).coerceAtLeast(POPUP_MIN_WIDTH_DP * density).coerceAtMost(maxWidth)
+        val cx = keyLeft + keyWidth / 2f
+        val maxLeft = (viewWidth - pw - margin).coerceAtLeast(margin)
+        val left = (cx - pw / 2f).coerceIn(margin, maxLeft)
+        val ph = popupHeight.coerceAtLeast(0f)
+        val maxTop = (viewHeight - margin - ph).coerceAtLeast(margin)
+        val top = (keyTop - gap - ph).coerceIn(margin, maxTop)
+        return Popup(left, top, left + pw, (top + ph).coerceAtMost(viewHeight - margin))
+    }
+
+    fun popupTextSize(popupHeight: Float, density: Float): Float =
+        minOf(20f * density, popupHeight * 0.58f).coerceAtLeast(1f)
+}
+
+/**
  * Single-canvas hardware keyboard view for Landscape mode featuring:
  * - Zero dead gaps between keycaps (visual gutters absorb into nearest hit zone + 2.5dp thumb bias),
  * - Multi-touch N-key modifier rollover (hold modifier with one thumb while tapping/chording with the other),
@@ -176,6 +230,7 @@ class LandscapeKeyboard(
     private val deskProvider: () -> Desk?,
     private val hapticsEnabled: () -> Boolean,
     private val onKeyFlash: (String) -> Unit,
+    private val onActivity: () -> Unit = {},
 ) : View(ctx) {
 
     private data class KeyBox(
@@ -236,6 +291,9 @@ class LandscapeKeyboard(
     private val popupRect = RectF()
     private val fm = Paint.FontMetrics()
     private val drawnPressed = ArrayList<KeyBox>(4)
+    private var keyTopInset = 0f
+    private var keyRowHeight = 0f
+    private var popupHeight = 0f
     private var baseCacheBmp: Bitmap? = null
     private var baseCacheW = -1
     private var baseCacheH = -1
@@ -255,12 +313,15 @@ class LandscapeKeyboard(
         keyBoxes.clear()
         if (w <= 0f || h <= 0f) return
         val rowCount = Ansi65Layout.rows.size
-        val rowH = h / rowCount
+        val grid = KeyboardGeometry.grid(h, density, rowCount)
+        keyTopInset = grid.topInset
+        keyRowHeight = grid.rowHeight.coerceAtLeast(0.001f)
+        popupHeight = grid.popupHeight
         for (r in 0 until rowCount) {
             val specs = Ansi65Layout.rows[r]
             val totalU = specs.sumOf { it.weight.toDouble() }.toFloat().coerceAtLeast(1f)
-            val top = r * rowH
-            val bottom = top + rowH
+            val top = keyTopInset + r * grid.rowHeight
+            val bottom = top + grid.rowHeight
             var u = 0f
             val rowList = ArrayList<KeyBox>(specs.size)
             for (spec in specs) {
@@ -275,10 +336,11 @@ class LandscapeKeyboard(
 
     private fun hitTest(x: Float, y: Float): KeyBox? {
         if (keyBoxes.isEmpty() || width <= 0 || height <= 0) return null
+        if (y < keyTopInset) return null
         val cx = x.coerceIn(0f, width - 0.1f)
         // Human thumbs systematically land ~2.5dp below the visual center of keys.
-        val cy = (y - dp(2.5f)).coerceIn(0f, height - 0.1f)
-        val rowIdx = ((cy / height) * keyBoxes.size).toInt().coerceIn(0, keyBoxes.lastIndex)
+        val cy = (y - dp(2.5f)).coerceAtLeast(keyTopInset).coerceAtMost((height - 0.1f).coerceAtLeast(keyTopInset))
+        val rowIdx = ((cy - keyTopInset) / keyRowHeight).toInt().coerceIn(0, keyBoxes.lastIndex)
         val row = keyBoxes[rowIdx]
         var i = 0
         while (i < row.size) {
@@ -366,6 +428,7 @@ class LandscapeKeyboard(
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        onActivity()
         val action = e.actionMasked
         val idx = e.actionIndex
         when (action) {
@@ -490,6 +553,15 @@ class LandscapeKeyboard(
         pointers.clear()
         heldMods = 0
         fnHeld = false
+        invalidate()
+    }
+
+    /** Clear latched modifiers/Caps/Fn when the keyboard deck loses focus. */
+    fun resetLatches() {
+        stickyMods = 0
+        capsLock = false
+        fnActive = false
+        lastShiftTapMs = 0L
         invalidate()
     }
 
@@ -636,44 +708,40 @@ class LandscapeKeyboard(
             drawKey(c, box, gutter, true, cAccent, cOnAccent, cSurface, cCode, cStroke, cText, cDim)
         }
 
-        // Magnified key preview popups for pressed printable keys
-        val margin = dp(2f)
-        var pi = 0
-        while (pi < drawnPressed.size) {
-            val box = drawnPressed[pi]
-            pi++
-            if (!box.spec.showPopup) continue
-            val label = displayLabel(box.spec)
-            val keyW = box.right - box.left
-            val keyH = box.bottom - box.top
-            val pw = (keyW * 1.38f).coerceAtLeast(dp(36f))
-            val ph = (keyH * 1.25f).coerceAtLeast(dp(40f))
-            val cx = box.left + keyW / 2f
-            val maxLeft = (width - pw - margin).coerceAtLeast(margin)
-            val pl = (cx - pw / 2f).coerceIn(margin, maxLeft)
-            val above = box.top - dp(4f) - ph >= margin
-            val pTop: Float
-            val pBottom: Float
-            if (above) {
-                pBottom = box.top - dp(4f)
-                pTop = (pBottom - ph).coerceAtLeast(margin)
-            } else {
-                pTop = box.bottom + dp(4f)
-                pBottom = (pTop + ph).coerceAtMost(height - margin)
+        // Magnified key preview popups for pressed printable keys: always above the key, in the
+        // reserved top band for the first row, with a reduced popup size that fits every row.
+        if (popupHeight > 0f) {
+            var pi = 0
+            while (pi < drawnPressed.size) {
+                val box = drawnPressed[pi]
+                pi++
+                if (!box.spec.showPopup) continue
+                val label = displayLabel(box.spec)
+                val keyW = box.right - box.left
+                val popup = KeyboardGeometry.popupRect(
+                    keyLeft = box.left,
+                    keyTop = box.top,
+                    keyWidth = keyW,
+                    viewWidth = width.toFloat(),
+                    viewHeight = height.toFloat(),
+                    density = density,
+                    popupHeight = popupHeight,
+                )
+                if (popup.width <= 0f || popup.height <= 0f) continue
+                popupRect.set(popup.left, popup.top, popup.right, popup.bottom)
+
+                popupPaint.color = cBg
+                c.drawRect(popupRect, popupPaint)
+                strokePaint.color = cAccent
+                strokePaint.strokeWidth = dp(2f)
+                c.drawRect(popupRect, strokePaint)
+
+                popupTextPaint.color = cText
+                popupTextPaint.textSize = KeyboardGeometry.popupTextSize(popup.height, density)
+                popupTextPaint.getFontMetrics(fm)
+                val py = popupRect.centerY() - (fm.ascent + fm.descent) / 2f
+                c.drawText(label, popupRect.centerX(), py, popupTextPaint)
             }
-            popupRect.set(pl, pTop, pl + pw, pBottom)
-
-            popupPaint.color = cBg
-            c.drawRect(popupRect, popupPaint)
-            strokePaint.color = cAccent
-            strokePaint.strokeWidth = dp(2f)
-            c.drawRect(popupRect, strokePaint)
-
-            popupTextPaint.color = cText
-            popupTextPaint.textSize = dp(20f)
-            popupTextPaint.getFontMetrics(fm)
-            val py = popupRect.centerY() - (fm.ascent + fm.descent) / 2f
-            c.drawText(label, popupRect.centerX(), py, popupTextPaint)
         }
     }
 }

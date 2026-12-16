@@ -10,9 +10,11 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Build
 import android.os.SystemClock
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
@@ -40,7 +42,7 @@ import kotlin.math.sin
  */
 class GamepadView(
     ctx: Context,
-    private val onBackToPad: () -> Unit,
+    private val onBackToKeyboard: () -> Unit,
     private val onCycleDim: () -> Unit,
     private val onLongPressBlackout: () -> Unit,
     private val onOpenSettings: () -> Unit,
@@ -71,12 +73,12 @@ class GamepadView(
         const val ROLE_TOP_PRESET = 17
         const val ROLE_TOP_DIM = 18
         const val ROLE_TOP_SETTINGS = 19
-        const val ROLE_TOP_LOCK = 20
 
         const val GUIDE_HOLD_MS = 250L
-        const val LOCKED_BACK_HOLD_MS = 350L
+        const val BACK_HOLD_MS = 450L
         const val DOUBLE_TAP_MS = 220L
         const val LONG_DIM_MS = 500L
+        const val RUMBLE_WATCHDOG_MS = 60_000L
 
         val FACE_CHORD_PAIRS = intArrayOf(0, 1, 1, 3, 3, 2, 2, 0)
     }
@@ -149,7 +151,7 @@ class GamepadView(
     private var miniRemX = 0f
     private var miniRemY = 0f
 
-    // Timed holds (Guide 250ms, Locked Back 350ms, Dim long-press 500ms)
+    // Timed holds (Guide 250ms, Back lock/unlock 450ms, Dim long-press 500ms)
     private var guidePointerId = -1
     private var dimStartMs = 0L
     private var guideStartMs = 0L
@@ -215,6 +217,70 @@ class GamepadView(
             )
     } catch (_: Throwable) { false }
 
+    private val supportsAmplitude: Boolean = try {
+        val v = vibrator
+        v != null && v.hasVibrator() && v.hasAmplitudeControl()
+    } catch (_: Throwable) { false }
+
+    private var rumbleActive = false
+    private var rumbleAmplitude = 0
+
+    private val rumbleWatchdog = Runnable {
+        if (rumbleActive) stopRumble()
+    }
+
+    private fun systemVibratesInputDevices(): Boolean = try {
+        Settings.System.getInt(context.contentResolver, "vibrate_input_devices", 0) == 1
+    } catch (_: Throwable) { false }
+
+    /**
+     * Apply game-driven force feedback from the virtual gamepad (strong/weak 0..100, mixed to a single
+     * phone motor). The physical phone vibrates continuously until a zero report, lifecycle stop, or watchdog.
+     */
+    fun setRumble(strong: Int, weak: Int) {
+        val s = strong.coerceIn(0, 100)
+        val w = weak.coerceIn(0, 100)
+        val level = maxOf(s, w)
+        val v = vibrator
+        if (level <= 0 || !Prefs.touchpadHaptics || v == null || !v.hasVibrator() || systemVibratesInputDevices()) {
+            stopRumble()
+            return
+        }
+        val amp = ((level * 255 + 50) / 100).coerceIn(1, 255)
+        if (rumbleActive && amp == rumbleAmplitude) {
+            removeCallbacks(rumbleWatchdog)
+            postDelayed(rumbleWatchdog, RUMBLE_WATCHDOG_MS)
+            return
+        }
+        val effect = try {
+            if (supportsAmplitude) {
+                VibrationEffect.createWaveform(longArrayOf(1000L, 1000L), intArrayOf(amp, amp), 0)
+            } else {
+                VibrationEffect.createOneShot(RUMBLE_WATCHDOG_MS, VibrationEffect.DEFAULT_AMPLITUDE)
+            }
+        } catch (_: Throwable) { null } ?: return
+        try {
+            val attrs = VibrationAttributes.createForUsage(VibrationAttributes.USAGE_MEDIA)
+            v.vibrate(effect, attrs)
+            rumbleActive = true
+            rumbleAmplitude = amp
+            removeCallbacks(rumbleWatchdog)
+            postDelayed(rumbleWatchdog, RUMBLE_WATCHDOG_MS)
+        } catch (_: Throwable) {
+            stopRumble()
+        }
+    }
+
+    fun stopRumble() {
+        removeCallbacks(rumbleWatchdog)
+        val wasActive = rumbleActive
+        rumbleActive = false
+        rumbleAmplitude = 0
+        if (wasActive) {
+            try { vibrator?.cancel() } catch (_: Throwable) {}
+        }
+    }
+
     private val holdRefreshTask = object : Runnable {
         override fun run() {
             val now = SystemClock.uptimeMillis()
@@ -229,17 +295,16 @@ class GamepadView(
                 }
                 invalidate()
             }
-            if (backPointerId != -1 && !backFired && locked) {
-                if (now - backStartMs >= LOCKED_BACK_HOLD_MS) {
+            if (backPointerId != -1 && !backFired) {
+                if (now - backStartMs >= BACK_HOLD_MS) {
                     backFired = true
-                    haptic(HapticEvent.CONFIRM)
-                    cancelAll()
-                    onBackToPad()
-                    return
+                    locked = !locked
+                    haptic(if (locked) HapticEvent.SNAP else HapticEvent.CONFIRM)
+                    invalidate()
                 } else {
                     needMore = true
+                    invalidate()
                 }
-                invalidate()
             }
             if (dimPointerId != -1 && !dimLongFired) {
                 needMore = true
@@ -261,7 +326,7 @@ class GamepadView(
     private fun rescheduleHoldRefresh() {
         removeCallbacks(holdRefreshTask)
         val guidePending = guidePointerId != -1 && !guideFired
-        val backPending = locked && backPointerId != -1 && !backFired
+        val backPending = backPointerId != -1 && !backFired
         val dimPending = dimPointerId != -1 && !dimLongFired
         if (guidePending || backPending || dimPending) postDelayed(holdRefreshTask, 32L)
     }
@@ -271,7 +336,7 @@ class GamepadView(
     }
 
     private fun haptic(ev: HapticEvent) {
-        if (!Prefs.touchpadHaptics) return
+        if (!Prefs.touchpadHaptics || rumbleActive) return
         if (supportsPrimitives) {
             val v = vibrator
             if (v != null) {
@@ -381,16 +446,23 @@ class GamepadView(
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
-        if (visibility != VISIBLE) cancelAll()
+        if (visibility != VISIBLE) {
+            cancelAll()
+            stopRumble()
+        }
     }
 
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         super.onVisibilityChanged(changedView, visibility)
-        if (visibility != VISIBLE) cancelAll()
+        if (visibility != VISIBLE) {
+            cancelAll()
+            stopRumble()
+        }
     }
 
     override fun onDetachedFromWindow() {
         cancelAll()
+        stopRumble()
         chassisBmp?.recycle()
         chassisBmp = null
         chassisW = -1
@@ -475,7 +547,6 @@ class GamepadView(
         if (l.presetBtn.contains(x, y, dp(3f))) return if (isRoleHeld(ROLE_TOP_PRESET)) ROLE_NONE else ROLE_TOP_PRESET
         if (l.dimBtn.contains(x, y, dp(3f))) return if (isRoleHeld(ROLE_TOP_DIM)) ROLE_NONE else ROLE_TOP_DIM
         if (l.settingsBtn.contains(x, y, dp(3f))) return if (isRoleHeld(ROLE_TOP_SETTINGS)) ROLE_NONE else ROLE_TOP_SETTINGS
-        if (l.lockBtn.contains(x, y, dp(3f))) return if (isRoleHeld(ROLE_TOP_LOCK)) ROLE_NONE else ROLE_TOP_LOCK
 
         // 2. Shoulders & Triggers (generous top bevel hit)
         val shPad = dp(6f)
@@ -629,15 +700,11 @@ class GamepadView(
                         rescheduleHoldRefresh()
                     }
                     ROLE_TOP_BACK -> {
-                        if (locked) {
-                            backPointerId = pid
-                            backStartMs = now
-                            backFired = false
-                            haptic(HapticEvent.LOW_TICK)
-                            rescheduleHoldRefresh()
-                        } else {
-                            haptic(HapticEvent.TICK)
-                        }
+                        backPointerId = pid
+                        backStartMs = now
+                        backFired = false
+                        haptic(HapticEvent.LOW_TICK)
+                        rescheduleHoldRefresh()
                     }
                     ROLE_TOP_DIM -> {
                         dimPointerId = pid
@@ -648,7 +715,7 @@ class GamepadView(
                         rescheduleHoldRefresh()
                         haptic(HapticEvent.LOW_TICK)
                     }
-                    ROLE_TOP_PRESET, ROLE_TOP_SETTINGS, ROLE_TOP_LOCK, ROLE_BAY_TOGGLE -> {
+                    ROLE_TOP_PRESET, ROLE_TOP_SETTINGS, ROLE_BAY_TOGGLE -> {
                         haptic(HapticEvent.TICK)
                     }
                     ROLE_MINI_PAD -> {
@@ -720,7 +787,7 @@ class GamepadView(
                             }
                         }
                         ROLE_TOP_BACK -> {
-                            if (locked && pid == backPointerId && !l.backBtn.contains(x, y, dp(12f))) {
+                            if (pid == backPointerId && !l.backBtn.contains(x, y, dp(12f))) {
                                 backPointerId = -1
                                 backFired = false
                                 rescheduleHoldRefresh()
@@ -826,16 +893,18 @@ class GamepadView(
                     }
                     ROLE_TOP_BACK -> {
                         if (pid == backPointerId) {
+                            val fired = backFired
+                            val wasLocked = locked
                             backPointerId = -1
                             backFired = false
                             rescheduleHoldRefresh()
-                        }
-                        if (!locked && l.backBtn.contains(x, y, dp(8f))) {
-                            slot.id = -1
-                            slot.role = ROLE_NONE
-                            cancelAll()
-                            onBackToPad()
-                            return true
+                            if (!fired && !wasLocked && l.backBtn.contains(x, y, dp(8f))) {
+                                slot.id = -1
+                                slot.role = ROLE_NONE
+                                cancelAll()
+                                onBackToKeyboard()
+                                return true
+                            }
                         }
                     }
                     ROLE_TOP_PRESET -> {
@@ -861,12 +930,6 @@ class GamepadView(
                         if (l.settingsBtn.contains(x, y, dp(8f))) {
                             if (hasHeldControlExcept(pid)) cancelAll()
                             onOpenSettings()
-                        }
-                    }
-                    ROLE_TOP_LOCK -> {
-                        if (l.lockBtn.contains(x, y, dp(8f))) {
-                            locked = !locked
-                            haptic(HapticEvent.SNAP)
                         }
                     }
                     ROLE_BAY_TOGGLE -> {
@@ -1179,13 +1242,12 @@ class GamepadView(
         val now = SystemClock.uptimeMillis()
 
         // 1. Top utility strip
-        val backProg = if (locked && backPointerId != -1 && !backFired) ((now - backStartMs).toFloat() / LOCKED_BACK_HOLD_MS).coerceIn(0f, 1f) else 0f
+        val backProg = if (backPointerId != -1 && !backFired) ((now - backStartMs).toFloat() / BACK_HOLD_MS).coerceIn(0f, 1f) else 0f
         val dimProg = if (dimPointerId != -1 && !dimLongFired) ((now - dimStartMs).toFloat() / LONG_DIM_MS).coerceIn(0f, 1f) else 0f
-        drawPill(canvas, l.backBtn, if (locked) "HOLD←" else "← Pad", false, field, accent, stroke, text, onAccent, dp(10.5f), backProg)
+        drawPill(canvas, l.backBtn, if (locked) "LOCKED" else "← KB", locked, field, accent, stroke, text, onAccent, dp(10.5f), backProg)
         drawPill(canvas, l.presetBtn, activePreset().shortLabel, false, surface, accent, stroke, text, onAccent, dp(10.5f))
         drawPill(canvas, l.dimBtn, when { stealth -> "OLED"; oledStage == 1 -> "Dim"; else -> "Lit" }, oledStage == 1 || oledStage == 2, surface, accent, stroke, text, onAccent, dp(10.5f), dimProg)
         drawPill(canvas, l.settingsBtn, "SET", false, surface, accent, stroke, text, onAccent, dp(9.5f))
-        drawPill(canvas, l.lockBtn, if (locked) "LCK" else "OPEN", locked, surface, accent, stroke, text, onAccent, dp(9.5f))
 
         // Tiny HID connection status pip right of Back label
         fillPaint.color = if (hidReady) ok else danger
@@ -1300,7 +1362,7 @@ class GamepadView(
         c.drawRect(rectF, fillPaint)
 
         if (holdProgress > 0f) {
-            fillPaint.color = accent
+            fillPaint.color = if (active) withAlpha(onAccent, 70) else accent
             rectF.set(r.l, r.t, r.l + r.w * holdProgress, r.b)
             c.drawRect(rectF, fillPaint)
             rectF.set(r.l, r.t, r.r, r.b)

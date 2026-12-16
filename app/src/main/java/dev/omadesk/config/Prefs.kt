@@ -2,7 +2,9 @@ package dev.omadesk.config
 
 import dev.omadesk.wm.*
 
+import dev.omadesk.touchpad.DeckMode
 import dev.omadesk.touchpad.GamepadMath
+import dev.omadesk.touchpad.TouchpadDefaults
 import dev.omadesk.touchpad.TouchpadMath
 import dev.omadesk.ui.C
 import dev.omadesk.ui.Themes
@@ -28,6 +30,11 @@ object Prefs {
     const val ICON_AUTO = 0
     const val ICON_LIGHT = 1
     const val ICON_DARK = 2
+
+    /** Touchpad launch orientation: follow system, force landscape, or force portrait. */
+    const val ORIENT_AUTO = 0
+    const val ORIENT_LANDSCAPE = 1
+    const val ORIENT_PORTRAIT = 2
 
     private lateinit var sp: SharedPreferences
     lateinit var files: java.io.File
@@ -167,6 +174,21 @@ object Prefs {
     var autoTouchpad: Boolean
         get() = sp.getBoolean("autoTouchpad", true)
         set(v) = persist { putBoolean("autoTouchpad", v) }
+
+    /** Startup orientation for the touchpad: 0 = follow system, 1 = landscape, 2 = portrait. */
+    var touchpadStartOrientation: Int
+        get() = if (ready) sp.getInt("touchpadStartOrientation", ORIENT_AUTO).coerceIn(ORIENT_AUTO, ORIENT_PORTRAIT) else ORIENT_AUTO
+        set(v) = persist { putInt("touchpadStartOrientation", v.coerceIn(ORIENT_AUTO, ORIENT_PORTRAIT)) }
+
+    /** Deck mode opened when the touchpad starts landscape (DeckMode ordinal; default KB). */
+    var touchpadLandscapeDeck: Int
+        get() = if (ready) sp.getInt("touchpadLandscapeDeck", DeckMode.KB.ordinal).coerceIn(0, DeckMode.entries.size - 1) else DeckMode.KB.ordinal
+        set(v) = persist { putInt("touchpadLandscapeDeck", v.coerceIn(0, DeckMode.entries.size - 1)) }
+
+    /** Deck mode opened when the touchpad starts portrait (DeckMode ordinal; default PAD). */
+    var touchpadPortraitDeck: Int
+        get() = if (ready) TouchpadDefaults.normalizePortraitIndex(sp.getInt("touchpadPortraitDeck", DeckMode.PAD.ordinal)) else DeckMode.PAD.ordinal
+        set(v) = persist { putInt("touchpadPortraitDeck", TouchpadDefaults.normalizePortraitIndex(v)) }
 
     /** On-screen touchpad pointer speed in percent (20..300, 100 is default). */
     var touchpadSensitivity: Int
@@ -440,6 +462,7 @@ object Prefs {
                     o.optBoolean("maximize", false),
                     o.optInt("dpi", if (o.optBoolean("phoneDpi", false)) -1 else 0),
                     o.optInt("maxWidth", 0),
+                    o.optBoolean("fullscreen", false),
                 )
             }
         } catch (_: Exception) {
@@ -457,6 +480,7 @@ object Prefs {
             if (r.maximize) put("maximize", true)
             if (r.dpi != 0) put("dpi", r.dpi)
             if (r.maxWidth != 0) put("maxWidth", r.maxWidth)
+            if (r.fullscreen) put("fullscreen", true)
         })
         return arr.toString()
     }

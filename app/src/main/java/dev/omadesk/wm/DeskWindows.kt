@@ -134,7 +134,12 @@ fun Desk.startOnDesk(intent: Intent) {
     val opts = ActivityOptions.makeBasic()
     opts.launchDisplayId = id
     val targetPkg = intent.`package` ?: intent.component?.packageName ?: ""
-    opts.launchBounds = (if (tilingEnabled) nextTileBounds(targetPkg) else null) ?: defaultBounds()
+    val targetRule = Rules.resolve(targetPkg, Prefs.rules)
+    opts.launchBounds = when {
+        targetRule?.fullscreen == true -> Rect(0, 0, screen.width(), screen.height())
+        tilingEnabled -> nextTileBounds(targetPkg) ?: defaultBounds()
+        else -> defaultBounds()
+    }
     try {
         svc.startActivity(intent, opts.toBundle().apply { putInt("android.activity.windowingMode", Desk.MODE_WINDOW) })
     } catch (e: Exception) {
@@ -176,6 +181,7 @@ fun Desk.refresh() {
                     }
                 }
                 normalized.retainAll(ids)
+                ruleFullscreenApplied.retainAll(ids)
                 firstSeen.keys.retainAll(ids)
                 kicks.keys.retainAll(ids)
                 mine.forEach { firstSeen.putIfAbsent(it.id, SystemClock.uptimeMillis()) }
@@ -254,6 +260,7 @@ private fun Desk.adopt(t: Task) {
         val tile = if (tilingEnabled && t.id !in floating && t.id !in minimized && byRule == null) tileFor(t) else null
         val target = clampMaxWidth(
             when {
+                rule?.fullscreen == true -> Rect(0, 0, screen.width(), screen.height())
                 keep -> t.bounds
                 tile != null -> tile
                 rule?.maximize == true -> workArea
@@ -270,6 +277,9 @@ private fun Desk.adopt(t: Task) {
             ShellClient.request("wmode", t.id, Desk.MODE_WINDOW, *rectArgs(target))
         }
         if (t.mode == Desk.MODE_WINDOW) onTop.add(t.id)
+        if (rule?.fullscreen == true && ruleFullscreenApplied.add(t.id)) {
+            enterFullscreen(t)
+        }
         if (t.id in fresh || t.id in raiseAgain) kicks.putIfAbsent(t.id, 0)
         if (fresh.remove(t.id) || t.id in raiseAgain) {
             // Raise it now, and once more after the mode switch has landed.
@@ -285,6 +295,10 @@ private fun Desk.adopt(t: Task) {
         // A freshly launched/converted window on HyperOS keeps the surface crop and layout of its
         // initial launch size until its bounds really change after the launch animation settles.
         // Nudge it by two pixels and back: once early, once after the launch animation finishes.
+        if (fullscreenId == t.id) {
+            kicks.remove(t.id)
+            return@let
+        }
         val age = SystemClock.uptimeMillis() - (firstSeen.getOrPut(t.id) { SystemClock.uptimeMillis() })
         val due = if (done == 0) 250 else 1100
         if (decor.owns(t.id) || !onScreen(t.bounds)) return@let
@@ -407,6 +421,7 @@ internal fun Desk.clampMaxWidth(r: Rect, pkg: String): Rect {
 private fun Desk.initialBounds(pkg: String): Rect {
     val rule = Rules.resolve(pkg, Prefs.rules)
     val r = when {
+        rule?.fullscreen == true -> Rect(0, 0, screen.width(), screen.height())
         rule?.maximize == true -> workArea
         rule?.float == FloatMode.Always -> ruleBounds(rule)
         tilingEnabled -> nextTileBounds(pkg) ?: fit(Prefs.bounds(pkg) ?: defaultBounds())

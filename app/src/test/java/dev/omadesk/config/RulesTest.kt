@@ -66,10 +66,33 @@ class RulesTest {
     }
 
     @Test
+    fun fullscreenIsAnIndependentActionThatMergesAndSurvivesPut() {
+        val user = listOf(AppRule("com.example.game", fullscreen = true))
+        assertEquals(true, Rules.resolve("com.example.game", user)?.fullscreen)
+        val merged = Rules.resolve(
+            "com.example.game",
+            user,
+            listOf(AppRule("com.example.game", maximize = true)),
+        )!!
+        assertEquals(true, merged.fullscreen)
+        assertEquals(true, merged.maximize)
+        var list = Rules.put(emptyList(), AppRule("com.example.game", fullscreen = true))
+        assertEquals(1, list.size)
+        assertEquals(true, list.single().fullscreen)
+        assertEquals("full screen", Rules.summary(AppRule("a", fullscreen = true)))
+        list = Rules.put(list, AppRule("com.example.game"))
+        assertEquals(emptyList<AppRule>(), list)
+    }
+
+    @Test
     fun summaryNamesTheActions() {
         assertEquals(
             "floats · opens on workspace 2 · remembers its size · phone DPI · max 540dp wide",
             Rules.summary(AppRule("a", FloatMode.Always, 2, remember = true, dpi = -1, maxWidth = 540)),
+        )
+        assertEquals(
+            "maximizes · full screen",
+            Rules.summary(AppRule("a", maximize = true, fullscreen = true)),
         )
         assertEquals(
             "320 DPI",

@@ -98,7 +98,6 @@ data class GamepadLayout(
     val presetBtn: Rect2,
     val dimBtn: Rect2,
     val settingsBtn: Rect2,
-    val lockBtn: Rect2,
     val centerBay: Rect2?,
     val bayToggleRect: Rect2?,
     val leftStick: Circle2,
@@ -218,7 +217,7 @@ data class GamepadLayout(
             val stripB = y0 + 0.14f * s
             val stripGap = 0.014f * s
             val stripW = (stripR - stripL).coerceAtLeast(0.4f * s)
-            val weights = floatArrayOf(1.25f, 1.0f, 0.9f, 0.8f, 0.85f)
+            val weights = floatArrayOf(1.25f, 1.0f, 0.9f, 0.8f)
             val totalWeight = weights.sum()
             val availW = stripW - stripGap * (weights.size - 1)
             var curX = stripL
@@ -261,7 +260,6 @@ data class GamepadLayout(
                 presetBtn = topRects[1],
                 dimBtn = topRects[2],
                 settingsBtn = topRects[3],
-                lockBtn = topRects[4],
                 centerBay = centerBay,
                 bayToggleRect = bayToggleRect,
                 leftStick = leftStick,

@@ -26,6 +26,9 @@ class ConfigTest {
         notifications = false,
         autoMouse = false,
         autoTouchpad = false,
+        touchpadStartOrientation = Prefs.ORIENT_PORTRAIT,
+        touchpadLandscapeDeck = dev.omadesk.touchpad.DeckMode.MEDIA.ordinal,
+        touchpadPortraitDeck = dev.omadesk.touchpad.DeckMode.KEYS.ordinal,
         touchpadSensitivity = 150,
         touchpadScrollSpeed = 140,
         touchpadAccel = false,
@@ -68,7 +71,7 @@ class ConfigTest {
 
     @Test fun valuesAreClampedToTheirRange() {
         val back = Config.decode(
-            """{"version":1,"scale":9999,"touchpadSensitivity":999,"touchpadScrollSpeed":999,"touchpadDefaultOled":9,"touchpadDimBrightness":99,"touchpadIdleBlackout":9999,"wsRatios":{"1":5.0}}""",
+            """{"version":1,"scale":9999,"touchpadSensitivity":999,"touchpadScrollSpeed":999,"touchpadDefaultOled":9,"touchpadDimBrightness":99,"touchpadIdleBlackout":9999,"wsRatios":{"1":5.0},"touchpadStartOrientation":9,"touchpadLandscapeDeck":99,"touchpadPortraitDeck":5}""",
         )
         assertEquals(200, back.scale)
         assertEquals(300, back.touchpadSensitivity)
@@ -77,6 +80,23 @@ class ConfigTest {
         assertEquals(50, back.touchpadDimBrightness)
         assertEquals(300, back.touchpadIdleBlackout)
         assertEquals(0.75f, back.wsRatios.getValue(1))
+        assertEquals(Prefs.ORIENT_PORTRAIT, back.touchpadStartOrientation)
+        assertEquals(dev.omadesk.touchpad.DeckMode.GAME.ordinal, back.touchpadLandscapeDeck)
+        assertEquals(dev.omadesk.touchpad.DeckMode.PAD.ordinal, back.touchpadPortraitDeck)
+    }
+
+    @Test fun rulesFullscreenRoundTripsAndDefaultsFalse() {
+        val rules = listOf(
+            AppRule("com.example.game", fullscreen = true),
+            AppRule("com.example.other", workspace = 2),
+        )
+        val snap = ConfigSnapshot(rules = rules)
+        assertEquals(rules, Config.decode(Config.encode(snap)).rules)
+        assertEquals(false, Config.decode("""{"version":1,"rules":[{"pkg":"a"}]}""").rules.single().fullscreen)
+        assertEquals(true, Config.decode("""{"version":1,"rules":[{"pkg":"a","fullscreen":true}]}""").rules.single().fullscreen)
+        assertThrows(IllegalArgumentException::class.java) {
+            Config.decode("""{"version":1,"rules":[{"pkg":"a","fullscreen":"yes"}]}""")
+        }
     }
 
     @Test fun badInputIsRejected() {
@@ -94,6 +114,8 @@ class ConfigTest {
             """{"version":1,"wsLayouts":{"1":99}}""",  // unknown layout
             """{"version":1,"dockMode":7}""",          // out of range
             """{"version":1,"barEdge":"SIDE"}""",      // unknown bar edge
+            """{"version":1,"touchpadStartOrientation":"landscape"}""", // wrong type
+            """{"version":1,"touchpadLandscapeDeck":"KB"}""",           // wrong type
             """{"version":1,}""",                      // trailing comma
         )) {
             assertThrows(bad, IllegalArgumentException::class.java) { Config.decode(bad) }

@@ -4,65 +4,52 @@ import kotlin.math.abs
 import kotlin.math.hypot
 
 /**
- * Pure-Kotlin HID protocol, report descriptor, and UHID packet builders for a kernel-level
- * virtual Xbox 360 USB gamepad (`/dev/uhid`). Zero Android imports so it is JVM-unit-tested.
+ * Pure-Kotlin protocol helpers for the virtual USB Xbox 360 gamepad registered through Android's
+ * `uinput` command with force-feedback (`FF_RUMBLE`) capability. Zero Android imports so it is
+ * JVM-unit-tested.
  */
 object GamepadHid {
-    // Linux /dev/uhid constants (<linux/uhid.h>)
-    const val UHID_DESTROY = 1
-    const val UHID_START = 2
-    const val UHID_STOP = 3
-    const val UHID_OPEN = 4
-    const val UHID_CLOSE = 5
-    const val UHID_OUTPUT = 6
-    const val UHID_CREATE2 = 11
-    const val UHID_INPUT2 = 12
-    const val UHID_EVENT_SIZE = 4380
-
-    // USB bus ensures InputDevice.isExternal() == true and InputDevice.isVirtual() == false.
-    const val BUS_USB = 0x0003
+    const val NAME = "Omadesk Virtual Xbox 360 Pad"
     const val VID = 0x045E
     const val PID = 0x028E
-    const val VERSION = 0x0114
-    const val NAME = "Omadesk Virtual Xbox 360 Pad"
-    const val PHYS = "omadesk:gamepad"
+    const val UINPUT_ID = 9
 
-    /**
-     * Linux hid-input.c maps Usage Page 0x09 Button 1..16 sequentially from BTN_GAMEPAD (304):
-     *   bit 0: BTN_A (304)
-     *   bit 1: BTN_B (305)
-     *   bit 2: BTN_C (306) -- unused gap, must stay 0
-     *   bit 3: BTN_X (307)
-     *   bit 4: BTN_Y (308)
-     *   bit 5: BTN_Z (309) -- unused gap, must stay 0
-     *   bit 6: BTN_TL (310) -> BUTTON_L1
-     *   bit 7: BTN_TR (311) -> BUTTON_R1
-     *   bit 8: BTN_TL2 (312) -- unused (triggers are analog axes; SDL3 maps 312 to MISC1!)
-     *   bit 9: BTN_TR2 (313) -- unused
-     *   bit 10: BTN_SELECT (314)
-     *   bit 11: BTN_START (315)
-     *   bit 12: BTN_MODE (316)
-     *   bit 13: BTN_THUMBL (317)
-     *   bit 14: BTN_THUMBR (318)
-     *   bit 15: undefined (319) -- must stay 0
-     */
+    // Linux evdev event/axis codes used by the uinput JSON protocol.
+    const val EV_SYN = 0
+    const val EV_KEY = 1
+    const val EV_ABS = 3
+    const val ABS_X = 0
+    const val ABS_Y = 1
+    const val ABS_Z = 2
+    const val ABS_RX = 3
+    const val ABS_RY = 4
+    const val ABS_RZ = 5
+    const val ABS_HAT0X = 16
+    const val ABS_HAT0Y = 17
+    const val FF_RUMBLE = 0x50
+
+    // Logical button mask bits (not raw Linux key codes; see BUTTON_LINUX_CODES).
     const val BTN_A = 1 shl 0
     const val BTN_B = 1 shl 1
-    const val BTN_X = 1 shl 3
-    const val BTN_Y = 1 shl 4
-    const val BTN_L1 = 1 shl 6
-    const val BTN_R1 = 1 shl 7
-    const val BTN_SELECT = 1 shl 10
-    const val BTN_START = 1 shl 11
-    const val BTN_MODE = 1 shl 12
-    const val BTN_THUMBL = 1 shl 13
-    const val BTN_THUMBR = 1 shl 14
+    const val BTN_X = 1 shl 2
+    const val BTN_Y = 1 shl 3
+    const val BTN_L1 = 1 shl 4
+    const val BTN_R1 = 1 shl 5
+    const val BTN_SELECT = 1 shl 6
+    const val BTN_START = 1 shl 7
+    const val BTN_THUMBL = 1 shl 8
+    const val BTN_THUMBR = 1 shl 9
+    const val BTN_MODE = 1 shl 10
+    const val VALID_BUTTON_MASK = 0x7FF
 
-    const val VALID_BUTTON_MASK =
-        BTN_A or BTN_B or BTN_X or BTN_Y or
-            BTN_L1 or BTN_R1 or
-            BTN_SELECT or BTN_START or BTN_MODE or
-            BTN_THUMBL or BTN_THUMBR
+    /**
+     * Linux key codes mapped by Android's Vendor_045e_Product_028e.kl for bits 0..10:
+     * A=304, B=305, X=307, Y=308, L1=310, R1=311, SELECT=314, START=315, MODE=316,
+     * THUMBL=317, THUMBR=318.
+     */
+    val BUTTON_LINUX_CODES = intArrayOf(
+        304, 305, 307, 308, 310, 311, 314, 315, 317, 318, 316,
+    )
 
     // 4-bit D-pad cardinal mask for hatFromMask()
     const val DPAD_UP = 1 shl 0
@@ -73,75 +60,12 @@ object GamepadHid {
     const val STICK_CENTER = 32768
     const val STICK_MAX = 65535
     const val TRIGGER_MAX = 32767
-    const val REPORT_SIZE = 15
-    const val INPUT2_PACKET_SIZE = 6 + REPORT_SIZE
 
     // Android Vendor_045e_Product_028e.kl sets `flat 4096` (~12.5% of 32767.5) independently per
     // stick axis. Lift non-zero virtual stick magnitudes above that square deadzone with an
     // angle-aware floor so even 45-degree deflections clear flat 4096 on both axes.
     private const val FLAT_LIFT = 0.135f
     private const val MAX_LIFT = 0.22f
-
-    /**
-     * 86-byte HID Report Descriptor matching Android's Vendor_045e_Product_028e.kl:
-     * - bytes 0..7:   X, Y, Rx, Ry (16-bit unsigned 0..65535 -> Left X/Y, Right X/Y)
-     * - bytes 8..11:  Z, Rz (16-bit unsigned 0..32767 -> LTRIGGER, RTRIGGER)
-     * - bytes 12..13: 16 buttons (Usage Page 0x09, 1..16)
-     * - byte 14:      4-bit Hat Switch (1..8 clockwise from N, 0 = neutral) + 4-bit const pad
-     */
-    val REPORT_DESCRIPTOR = byteArrayOf(
-        0x05, 0x01,                         // Usage Page (Generic Desktop)
-        0x09, 0x05,                         // Usage (Game Pad)
-        0xA1.toByte(), 0x01,                // Collection (Application)
-        0xA1.toByte(), 0x00,                //   Collection (Physical)
-
-        // Left Stick (X, Y) + Right Stick (Rx -> AXIS_Z, Ry -> AXIS_RZ)
-        0x05, 0x01,                         //     Usage Page (Generic Desktop)
-        0x09, 0x30,                         //     Usage (X)
-        0x09, 0x31,                         //     Usage (Y)
-        0x09, 0x33,                         //     Usage (Rx)
-        0x09, 0x34,                         //     Usage (Ry)
-        0x15, 0x00,                         //     Logical Minimum (0)
-        0x27, 0xFF.toByte(), 0xFF.toByte(), 0x00, 0x00, // Logical Maximum (65535)
-        0x75, 0x10,                         //     Report Size (16)
-        0x95.toByte(), 0x04,                //     Report Count (4)
-        0x81.toByte(), 0x02,                //     Input (Data, Variable, Absolute)
-
-        // Analog Triggers (Z -> AXIS_LTRIGGER, Rz -> AXIS_RTRIGGER)
-        0x05, 0x01,                         //     Usage Page (Generic Desktop)
-        0x09, 0x32,                         //     Usage (Z)
-        0x09, 0x35,                         //     Usage (Rz)
-        0x15, 0x00,                         //     Logical Minimum (0)
-        0x26, 0xFF.toByte(), 0x7F,          //     Logical Maximum (32767)
-        0x75, 0x10,                         //     Report Size (16)
-        0x95.toByte(), 0x02,                //     Report Count (2)
-        0x81.toByte(), 0x02,                //     Input (Data, Variable, Absolute)
-
-        // 16 Buttons
-        0x05, 0x09,                         //     Usage Page (Button)
-        0x19, 0x01,                         //     Usage Minimum (1)
-        0x29, 0x10,                         //     Usage Maximum (16)
-        0x15, 0x00,                         //     Logical Minimum (0)
-        0x25, 0x01,                         //     Logical Maximum (1)
-        0x95.toByte(), 0x10,                //     Report Count (16)
-        0x75, 0x01,                         //     Report Size (1)
-        0x81.toByte(), 0x02,                //     Input (Data, Variable, Absolute)
-
-        // D-Pad Hat Switch (4 bits) + 4-bit Constant Padding
-        0x05, 0x01,                         //     Usage Page (Generic Desktop)
-        0x09, 0x39,                         //     Usage (Hat switch)
-        0x15, 0x01,                         //     Logical Minimum (1)
-        0x25, 0x08,                         //     Logical Maximum (8)
-        0x75, 0x04,                         //     Report Size (4)
-        0x95.toByte(), 0x01,                //     Report Count (1)
-        0x81.toByte(), 0x42,                //     Input (Data, Variable, Absolute, Null State)
-        0x75, 0x04,                         //     Report Size (4)
-        0x95.toByte(), 0x01,                //     Report Count (1)
-        0x81.toByte(), 0x03,                //     Input (Constant)
-
-        0xC0.toByte(),                      //   End Collection
-        0xC0.toByte(),                      // End Collection
-    )
 
     /** Convert a 4-bit cardinal D-pad mask into a HID Hat Switch value (0=neutral, 1..8 clockwise from N). */
     fun hatFromMask(mask: Int): Int {
@@ -164,6 +88,19 @@ object GamepadHid {
         }
     }
 
+    /** Convert hat value 1..8 (or 0/neutral) to ABS_HAT0X, ABS_HAT0Y values (-1, 0, 1). */
+    fun hatAxes(hat: Int): Pair<Int, Int> = when (hat) {
+        1 -> 0 to -1
+        2 -> 1 to -1
+        3 -> 1 to 0
+        4 -> 1 to 1
+        5 -> 0 to 1
+        6 -> -1 to 1
+        7 -> -1 to 0
+        8 -> -1 to -1
+        else -> 0 to 0
+    }
+
     /** Map normalized 2D stick vector `[-1..1, -1..1]` to packed `(ly shl 16) or lx` in `0..65535`. */
     fun stickVecToU16(x: Float, y: Float): Int {
         val center = (STICK_CENTER shl 16) or STICK_CENTER
@@ -175,7 +112,7 @@ object GamepadHid {
         val dirY = (y.toDouble() / m).toFloat()
         val axisScale = maxOf(abs(dirX), abs(dirY))
         if (!axisScale.isFinite() || axisScale <= 0f) return center
-        // Lift radially, but raise the floor by 1/max(|dirX|, |dirY|) so the weaker axis still
+        // Lift radially, but raise the floor by 1/max(|dirX|,|dirY|) so the weaker axis still
         // clears Android's per-axis `flat 4096` deadzone (e.g. 45 degrees: 0.135 / 0.7071).
         val minLift = (FLAT_LIFT / axisScale).coerceAtMost(MAX_LIFT)
         val lifted = minLift + (1f - minLift) * clamped
@@ -198,79 +135,58 @@ object GamepadHid {
 
     fun triggerFloatToU15(v: Float): Int = (v.coerceIn(0f, 1f) * TRIGGER_MAX).toInt().coerceIn(0, TRIGGER_MAX)
 
-    fun buildCreate2Packet(
-        name: String = NAME,
-        phys: String = PHYS,
-        uniq: String = "",
-        bus: Int = BUS_USB,
-        vid: Int = VID,
-        pid: Int = PID,
-        version: Int = VERSION,
-        rd: ByteArray = REPORT_DESCRIPTOR,
-    ): ByteArray {
-        val out = ByteArray(280 + rd.size)
-        putLe32(out, 0, UHID_CREATE2)
-        putAsciiZ(out, 4, 128, name)
-        putAsciiZ(out, 132, 64, phys)
-        putAsciiZ(out, 196, 64, uniq)
-        putLe16(out, 260, rd.size)
-        putLe16(out, 262, bus)
-        putLe32(out, 264, vid)
-        putLe32(out, 268, pid)
-        putLe32(out, 272, version)
-        putLe32(out, 276, 0) // country
-        rd.copyInto(out, 280)
-        return out
+    /** Register JSON for `/system/bin/uinput -`: Xbox 360 identity, sticks/triggers/hat, and FF_RUMBLE. */
+    fun buildUinputRegisterJson(): String = buildString {
+        append("""{"id":$UINPUT_ID,"command":"register","name":""")
+        append('"').append(NAME).append('"')
+        append(""","vid":$VID,"pid":$PID,"bus":"usb","ff_effects_max":16,""")
+        append(""""configuration":[""")
+        append("""{"type":100,"data":[1,3,21]},""") // UI_SET_EVBIT: EV_KEY, EV_ABS, EV_FF
+        append("""{"type":101,"data":[304,305,307,308,310,311,314,315,316,317,318]},""") // UI_SET_KEYBIT
+        append("""{"type":103,"data":[0,1,2,3,4,5,16,17]},""") // UI_SET_ABSBIT
+        append("""{"type":107,"data":[$FF_RUMBLE]}""") // UI_SET_FFBIT: FF_RUMBLE
+        append("""],"abs_info":[""")
+        fun abs(code: Int, value: Int, min: Int, max: Int, fuzz: Int, flat: Int) {
+            append("""{"code":$code,"info":{"value":$value,"minimum":$min,"maximum":$max,"fuzz":$fuzz,"flat":$flat,"resolution":0}}""")
+        }
+        abs(ABS_X, 32768, 0, 65535, 255, 4095)
+        append(',')
+        abs(ABS_Y, 32768, 0, 65535, 255, 4095)
+        append(',')
+        abs(ABS_Z, 0, 0, 32767, 127, 2047)
+        append(',')
+        abs(ABS_RX, 32768, 0, 65535, 255, 4095)
+        append(',')
+        abs(ABS_RY, 32768, 0, 65535, 255, 4095)
+        append(',')
+        abs(ABS_RZ, 0, 0, 32767, 127, 2047)
+        append(',')
+        abs(ABS_HAT0X, 0, -1, 1, 0, 0)
+        append(',')
+        abs(ABS_HAT0Y, 0, -1, 1, 0, 0)
+        append("""]}""")
     }
 
-    /** Zero-allocation write of a 21-byte `UHID_INPUT2` event into [out]. */
-    fun writeInput2Packet(
-        out: ByteArray,
-        buttons: Int,
-        hat: Int,
-        lx: Int,
-        ly: Int,
-        rx: Int,
-        ry: Int,
-        lt: Int,
-        rt: Int,
-    ) {
-        putLe32(out, 0, UHID_INPUT2)
-        putLe16(out, 4, REPORT_SIZE)
-        putLe16(out, 6, lx.coerceIn(0, STICK_MAX))
-        putLe16(out, 8, ly.coerceIn(0, STICK_MAX))
-        putLe16(out, 10, rx.coerceIn(0, STICK_MAX))
-        putLe16(out, 12, ry.coerceIn(0, STICK_MAX))
-        putLe16(out, 14, lt.coerceIn(0, TRIGGER_MAX))
-        putLe16(out, 16, rt.coerceIn(0, TRIGGER_MAX))
-        putLe16(out, 18, buttons and VALID_BUTTON_MASK)
-        out[20] = (if (hat in 1..8) hat else 0).toByte()
+    /** Build one inject command from flat (type, code, value) triples. */
+    fun buildInjectJson(events: List<Int>): String {
+        val sb = StringBuilder(64 + events.size * 5)
+        sb.append("""{"id":$UINPUT_ID,"command":"inject","events":[""")
+        for (i in events.indices) {
+            if (i > 0) sb.append(',')
+            sb.append(events[i])
+        }
+        sb.append("]}")
+        return sb.toString()
     }
 
-    fun buildDestroyPacket(): ByteArray = ByteArray(4).also { putLe32(it, 0, UHID_DESTROY) }
-
-    fun readLe32(buf: ByteArray, off: Int): Int =
-        (buf[off].toInt() and 0xFF) or
-            ((buf[off + 1].toInt() and 0xFF) shl 8) or
-            ((buf[off + 2].toInt() and 0xFF) shl 16) or
-            ((buf[off + 3].toInt() and 0xFF) shl 24)
-
-    private fun putLe16(buf: ByteArray, off: Int, v: Int) {
-        buf[off] = (v and 0xFF).toByte()
-        buf[off + 1] = ((v ushr 8) and 0xFF).toByte()
-    }
-
-    private fun putLe32(buf: ByteArray, off: Int, v: Int) {
-        buf[off] = (v and 0xFF).toByte()
-        buf[off + 1] = ((v ushr 8) and 0xFF).toByte()
-        buf[off + 2] = ((v ushr 16) and 0xFF).toByte()
-        buf[off + 3] = ((v ushr 24) and 0xFF).toByte()
-    }
-
-    private fun putAsciiZ(buf: ByteArray, off: Int, maxLen: Int, s: String) {
-        val bytes = s.toByteArray(Charsets.UTF_8)
-        val n = minOf(bytes.size, maxLen - 1)
-        bytes.copyInto(buf, off, 0, n)
-        buf[off + n] = 0
+    /**
+     * Parse one JSON object emitted by the uinput tool for force-feedback playback; returns true for
+     * `status > 0` (vibrating) and false for a stop, or null for unrelated objects.
+     */
+    fun parseUinputVibrating(obj: String): Boolean? {
+        if (!obj.contains("\"reason\"") || !obj.contains("\"vibrating\"")) return null
+        val m = Regex("\"status\"\\s*:\\s*(-?\\d+)").find(obj) ?: return null
+        val status = m.groupValues[1].toIntOrNull() ?: return null
+        return status > 0
     }
 }

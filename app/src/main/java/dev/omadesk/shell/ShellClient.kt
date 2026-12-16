@@ -50,7 +50,22 @@ object ShellClient {
     private val main = Handler(Looper.getMainLooper())
     private val remoteLock = Any()
     @Volatile private var remote: IBinder? = null
-    private val self = Binder()
+    private val rumbleLock = Any()
+    private var pendingRumbleStrong = 0
+    private var pendingRumbleWeak = 0
+    private var rumblePostPending = false
+    private val self = object : Binder() {
+        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+            val uid = Binder.getCallingUid()
+            if (uid != 2000 && uid != 0) return false
+            if (code == ShellServer.CALLBACK_GAMEPAD_RUMBLE) {
+                val packed = try { data.readInt() } catch (_: Throwable) { 0 }
+                postRumble((packed ushr 16) and 0xFFFF, packed and 0xFFFF)
+                return true
+            }
+            return super.onTransact(code, data, reply, flags)
+        }
+    }
 
     val connected get() = remote?.isBinderAlive == true
 
@@ -59,6 +74,38 @@ object ShellClient {
 
     /** Listeners told (on the main thread) when the helper binder goes away. */
     val onDisconnected = ArrayList<() -> Unit>()
+
+    /** Listeners told (on the main thread) when the virtual gamepad receives force-feedback (strong, weak 0..100). */
+    val onRumble = ArrayList<(Int, Int) -> Unit>()
+
+    private fun postRumble(strong: Int, weak: Int) {
+        val s = strong.coerceIn(0, 100)
+        val w = weak.coerceIn(0, 100)
+        synchronized(rumbleLock) {
+            pendingRumbleStrong = s
+            pendingRumbleWeak = w
+            if (rumblePostPending) return
+            rumblePostPending = true
+        }
+        main.post {
+            while (true) {
+                val next = synchronized(rumbleLock) {
+                    if (!rumblePostPending) null else {
+                        rumblePostPending = false
+                        pendingRumbleStrong to pendingRumbleWeak
+                    }
+                } ?: break
+                onRumble.toList().forEach { it(next.first, next.second) }
+            }
+        }
+    }
+
+    private fun clearPendingRumble() {
+        synchronized(rumbleLock) {
+            pendingRumbleStrong = 0
+            pendingRumbleWeak = 0
+        }
+    }
 
     private fun clearRemoteIfSame(b: IBinder) {
         val changed = synchronized(remoteLock) {
@@ -69,12 +116,16 @@ object ShellClient {
                 false
             }
         }
-        if (changed) main.post { onDisconnected.toList().forEach { it() } }
+        if (changed) {
+            postRumble(0, 0)
+            main.post { onDisconnected.toList().forEach { it() } }
+        }
     }
 
     fun attach(binder: IBinder) {
         resetPointerCache()
         resetGamepadCache()
+        postRumble(0, 0)
         synchronized(remoteLock) { remote = binder }
         val data = Parcel.obtain()
         try {
@@ -125,7 +176,10 @@ object ShellClient {
         val cmd = parts.firstOrNull()?.toString()
         when (cmd) {
             "pointer_stop" -> resetPointerCache()
-            "gamepad_stop", "gamepad_start" -> resetGamepadCache()
+            "gamepad_stop", "gamepad_start" -> {
+                resetGamepadCache()
+                postRumble(0, 0)
+            }
         }
         val exec = if (cmd == "sh" || cmd == "shot" || cmd == "capture" || cmd == "record") slow else io
         exec.execute {

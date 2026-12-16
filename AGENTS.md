@@ -45,7 +45,7 @@ export JAVA_HOME=/usr/lib/jvm/java-17-openjdk   # JDK 17 required by AGP
 ```
 
 Pure Kotlin modules are covered by JVM unit tests in `app/src/test/java/dev/omadesk/` (`AdbSupportTest`,
-`ConfigTest`, `KeymapTest`, `RulesTest`, `LandscapeKeyboardTest`, `TouchpadMathTest`, `GamepadMathTest`, `GamepadHidTest`, `ThemesTest`,
+`ConfigTest`, `KeymapTest`, `RulesTest`, `LandscapeKeyboardTest`, `TouchpadMathTest`, `TouchpadDefaultsTest`, `GamepadMathTest`, `GamepadHidTest`, `ThemesTest`,
 `BarLayoutTest`, `LayoutEngineTest`). Keep those models free of Android framework state.
 
 ## Package Map
@@ -56,9 +56,9 @@ Pure Kotlin modules are covered by JVM unit tests in `app/src/test/java/dev/omad
 | `app/src/main/java/dev/omadesk/wm/` | Window manager & overlays: `Desk`, `DeskWorkspaces`, `DeskGroups`, `DeskWindows`, `DeskDisplays`, `DeskMenus`, `DeskOverlays`, `DeskCapture`, `DeskModels`, `LayoutEngine`, `Decor`, `Overlay`, `Bar`, `Overview` |
 | `app/src/main/java/dev/omadesk/ui/` | Compose shell & themes: `UiTheme` (`C`, `DeskTheme`), `TaskbarUi`, `DockUi`, `LauncherUi`, `CaptureUi`, `FeedbackUi`, `PanelsUi`, `Themes` |
 | `app/src/main/java/dev/omadesk/settings/` | Phone settings & 2-step onboarding UI: `SettingsScreen`, `SetupGuide`, `KeymapScreen`, `SettingsComponents` |
-| `app/src/main/java/dev/omadesk/touchpad/` | Phone trackpad, keyboard & gamepad: `PadView`, `TouchpadDecks`, `TouchpadTuningOverlay`, `TouchpadMath`, `LandscapeKeyboard`, `GamepadMath`, `GamepadView` |
+| `app/src/main/java/dev/omadesk/touchpad/` | Phone trackpad, keyboard & gamepad: `PadView`, `TouchpadDecks`, `TouchpadTuningOverlay`, `TouchpadMath`, `TouchpadDefaults` (startup orientation/default decks), `LandscapeKeyboard`, `GamepadMath`, `GamepadView` |
 | `app/src/main/java/dev/omadesk/adb/` | On-device provisioning: `Adb`, `AdbSupport`, `WirelessPortFinder`, `ShizukuBridge` |
 | `app/src/main/java/dev/omadesk/config/` | Persistence & config: `Prefs`, `Sys`, `Apps`, `AppIcon`, `Search`, `Keymap`, `Rules`, `Config`, `ConfigStore` |
-| `app/src/main/java/dev/omadesk/shell/` | Unprivileged shell helper (`uid 2000`): `ShellServer` (`omadesk_shell`), `ShellClient`, `HelperProvider` (`dev.omadesk.helper`), `GamepadHid` (UHID/Xbox 360 HID protocol) |
+| `app/src/main/java/dev/omadesk/shell/` | Unprivileged shell helper (`uid 2000`): `ShellServer` (`omadesk_shell`), `ShellClient`, `HelperProvider` (`dev.omadesk.helper`), `GamepadHid` (uinput Xbox 360 gamepad JSON + FF_RUMBLE protocol/rumble parser) |
 | `app/src/main/aidl/moe/shizuku/server/` | Upstream-compatible Shizuku Binder AIDL (`IRemoteProcess`, `IShizukuApplication`, `IShizukuService`) |
 | `scripts/` & `manual/` | Device scripts (`build.sh`, `od`, `dbg`, `emu-chord.sh`, `release.sh`) and end-user manual |

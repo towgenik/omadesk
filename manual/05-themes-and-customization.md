@@ -28,6 +28,7 @@ Available per-app actions:
 - **Open on workspace:** `1–9`
 - **Remember size:** save and restore floating bounds across opens
 - **Open maximized:** start maximized on the monitor
+- **Full screen on open:** launch new windows of this app in Omadesk full screen (covers the whole display with no bar/title chrome; takes precedence over maximize/float/tile)
 - **Per-app DPI:** `0` (monitor default), `-1` (match phone screen DPI), or explicit DPI
 - **Max width (dp):** `0` (inherit), `-1` (unlimited, overrides shipped cap), or explicit max width in dp
 
@@ -37,6 +38,6 @@ Available per-app actions:
 
 In *Settings → Configuration*:
 
-- **Export** writes a validated version-1 JSON snapshot (`omadesk-config.json` via the system file picker) covering theme, wallpaper (including your custom photo in base64), interface size, dock/bar layout, workspace count/layouts/splits, pinned apps, night light, notifications, mouse/touchpad/keyboard/behaviour settings.
+- **Export** writes a validated version-1 JSON snapshot (`omadesk-config.json` via the system file picker) covering theme, wallpaper (including your custom photo in base64), interface size, dock/bar layout, workspace count/layouts/splits, pinned apps, night light, notifications, mouse/touchpad/keyboard/behaviour settings, startup orientation/default decks, gamepad tuning, and window rules (including full screen on open).
 - **Import** validates types and bounds and applies the configuration to the running desktop immediately without restarting.
 - **Never exported:** Wireless debugging pairing state, ADB RSA keys, per-app window bounds, clipboard history, and Quake console history.

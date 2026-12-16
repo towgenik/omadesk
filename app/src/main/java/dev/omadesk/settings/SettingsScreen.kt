@@ -57,6 +57,7 @@ import dev.omadesk.config.Prefs
 import dev.omadesk.config.Rules
 import dev.omadesk.config.Sys
 import dev.omadesk.shell.ShellClient
+import dev.omadesk.touchpad.DeckMode
 import dev.omadesk.touchpad.TouchpadMath
 import dev.omadesk.ui.C
 import dev.omadesk.ui.HoverBox
@@ -107,6 +108,9 @@ fun SettingsScreen(
         if (Wallpaper.photo.exists()) Wallpaper.render(480, 200, -1).asImageBitmap() else null
     }
     var autoTouchpad by remember(configVersion) { mutableStateOf(Prefs.autoTouchpad) }
+    var touchpadStartOrientation by remember(configVersion) { mutableStateOf(Prefs.touchpadStartOrientation) }
+    var touchpadLandscapeDeck by remember(configVersion) { mutableStateOf(Prefs.touchpadLandscapeDeck) }
+    var touchpadPortraitDeck by remember(configVersion) { mutableStateOf(Prefs.touchpadPortraitDeck) }
     var touchpadSensitivity by remember(configVersion) { mutableStateOf(Prefs.touchpadSensitivity) }
     var touchpadScrollSpeed by remember(configVersion) { mutableStateOf(Prefs.touchpadScrollSpeed) }
     var touchpadAccel by remember(configVersion) { mutableStateOf(Prefs.touchpadAccel) }
@@ -425,6 +429,36 @@ fun SettingsScreen(
                     autoKeyboard = it; Prefs.autoKeyboard = it
                 }
 
+                SubSection("Launch & orientation")
+                Label("Open touchpad in", 13.sp, C.dim)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for ((value, name) in listOf(Prefs.ORIENT_AUTO to "Auto", Prefs.ORIENT_LANDSCAPE to "Landscape", Prefs.ORIENT_PORTRAIT to "Portrait")) {
+                        Pill(name, accent = touchpadStartOrientation == value) {
+                            touchpadStartOrientation = value
+                            Prefs.touchpadStartOrientation = value
+                        }
+                    }
+                }
+                Label("Default mode in landscape", 13.sp, C.dim)
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (m in DeckMode.entries) {
+                        Pill(m.label, accent = touchpadLandscapeDeck == m.ordinal) {
+                            touchpadLandscapeDeck = m.ordinal
+                            Prefs.touchpadLandscapeDeck = m.ordinal
+                        }
+                    }
+                }
+                Label("Default mode in portrait", 13.sp, C.dim)
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (m in listOf(DeckMode.PAD, DeckMode.KEYS, DeckMode.MEDIA, DeckMode.NUMPAD)) {
+                        Pill(m.label, accent = touchpadPortraitDeck == m.ordinal) {
+                            touchpadPortraitDeck = m.ordinal
+                            Prefs.touchpadPortraitDeck = m.ordinal
+                        }
+                    }
+                }
+                Label("Launch orientation applies to fresh opens; rotate ↻ flips the current session. Keyboard is landscape-only; Game rotates into landscape.", 12.sp, C.dim, maxLines = 3)
+
                 SubSection("Pointer & scrolling")
                 SliderRow(
                     "Mouse sensitivity",
@@ -661,7 +695,12 @@ private fun RuleEditor(
         Toggle("Remember size and position", "A floated window opens where you left it.", draft.remember) {
             draft = draft.copy(remember = it)
         }
-        Toggle("Maximize on open", "Fills the desk area.", draft.maximize) { draft = draft.copy(maximize = it) }
+        Toggle("Maximize on open", "Fills the desk area.", draft.maximize) {
+            draft = draft.copy(maximize = it, fullscreen = if (it) false else draft.fullscreen)
+        }
+        Toggle("Full screen on open", "Covers the whole display in full screen when the app opens.", draft.fullscreen) {
+            draft = draft.copy(fullscreen = it, maximize = if (it) false else draft.maximize)
+        }
         Label("Max width", 13.sp, C.dim)
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val offMax = if (Rules.hasShippedMaxWidth(pkg)) -1 else 0

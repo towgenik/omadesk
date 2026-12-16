@@ -40,7 +40,7 @@ fun Desk.isFullscreen(taskId: Int) = taskId == fullscreenId
 
 fun Desk.toggleFullscreen(t: Task) = if (fullscreenId == t.id) exitFullscreen() else enterFullscreen(t)
 
-private fun Desk.enterFullscreen(t: Task) {
+internal fun Desk.enterFullscreen(t: Task) {
     exitFullscreen()
     if (!helper) return
     rememberNormal(t, t.bounds)

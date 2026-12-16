@@ -10,6 +10,7 @@ import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.hardware.input.InputManager
 import android.os.Build
 import android.os.Bundle
@@ -30,10 +31,12 @@ import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ListPopupWindow
 import android.widget.TextView
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.view.WindowCompat
@@ -51,6 +54,7 @@ import dev.omadesk.touchpad.LandscapeKeyboard
 import dev.omadesk.touchpad.PadHost
 import dev.omadesk.touchpad.PadView
 import dev.omadesk.touchpad.TouchpadDecks
+import dev.omadesk.touchpad.TouchpadDefaults
 import dev.omadesk.touchpad.TouchpadMath
 import dev.omadesk.touchpad.TouchpadTuningOverlay
 import dev.omadesk.touchpad.dp
@@ -129,6 +133,8 @@ class TouchpadActivity : Activity(), PadHost {
     private var autoRotatedForGame = false
     private var pendingGame = false
     private var initializing = false
+    private var orientationRedirect = false
+    private var preGameOrientation: Int? = null
     private val heldMouseReleases = ArrayList<() -> Unit>()
 
     private var cachedDensity = 1f
@@ -144,6 +150,9 @@ class TouchpadActivity : Activity(), PadHost {
     private var statusView: TextView? = null
     private var hudView: TextView? = null
     private var dimBtn: TextView? = null
+    private var deckMenuButton: TextView? = null
+    private var deckMenuPopup: ListPopupWindow? = null
+    private var mouseDock: LinearLayout? = null
     private val hideOnBlackout = ArrayList<View>()
 
     override var isLandscape = false
@@ -174,8 +183,18 @@ class TouchpadActivity : Activity(), PadHost {
     }
     private val onHelperDisconnected: () -> Unit = {
         gamepadStarted = false
-        if (::gamepadView.isInitialized) gamepadView.setHidReady(false)
+        if (::gamepadView.isInitialized) {
+            gamepadView.setRumble(0, 0)
+            gamepadView.setHidReady(false)
+        }
         refreshStatusText()
+    }
+
+    private val onRumble: (Int, Int) -> Unit = { strong, weak ->
+        if (::gamepadView.isInitialized) {
+            val active = gamepadActive() && !isTuningVisible() && (allowPlayer2 || findHardwareGamepadName() == null)
+            gamepadView.setRumble(if (active) strong else 0, if (active) weak else 0)
+        }
     }
 
     private val inputDeviceListener = object : InputManager.InputDeviceListener {
@@ -228,6 +247,8 @@ class TouchpadActivity : Activity(), PadHost {
     } else null
 
     private fun handleBack() {
+        if (orientationRedirect) { finish(); return }
+        if (deckMenuPopup?.isShowing == true) { dismissDeckMenu(); return }
         when {
             isTuningVisible() -> toggleTuningOverlay(false)
             deckMode == DeckMode.GAME && isGamepadReady() && gamepadView.isLocked() -> { /* mode lock */ }
@@ -238,6 +259,8 @@ class TouchpadActivity : Activity(), PadHost {
 
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
+        if (orientationRedirect) { finish(); return }
+        if (deckMenuPopup?.isShowing == true) { dismissDeckMenu(); return }
         if (isTuningVisible()) {
             toggleTuningOverlay(false)
             return
@@ -252,6 +275,7 @@ class TouchpadActivity : Activity(), PadHost {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (orientationRedirect) return
         val wantKb = intent.getBooleanExtra("keyboard", false)
         val wantGp = intent.getBooleanExtra("gamepad", false)
         intent.removeExtra("keyboard")
@@ -274,45 +298,66 @@ class TouchpadActivity : Activity(), PadHost {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        if (orientationRedirect) {
+            outState.putBoolean("wantGamepad", wantGamepad)
+            outState.putBoolean("wantKeyboard", wantKeyboard)
+            return
+        }
         outState.putInt("oledStage", oledStage)
         outState.putInt("lastLitStage", lastLitStage)
         outState.putInt("deckMode", deckMode.ordinal)
+        outState.putBoolean("wasLandscape", isLandscape)
         outState.putBoolean("autoRotatedForGame", autoRotatedForGame)
         outState.putBoolean("pendingGame", pendingGame)
         outState.putBoolean("wantGamepad", wantGamepad)
         outState.putBoolean("wantKeyboard", wantKeyboard)
         outState.putBoolean("allowPlayer2", allowPlayer2)
         outState.putInt("preBlackoutDeck", preBlackoutDeck?.ordinal ?: -1)
+        outState.putInt("preGameOrientation", preGameOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED)
         outState.putBoolean("gamepadLocked", if (::gamepadView.isInitialized) gamepadView.isLocked() else false)
     }
 
+    private fun releaseHeldMouseButtons() {
+        for (release in heldMouseReleases) release()
+    }
+
     override fun onPause() {
+        if (orientationRedirect) {
+            super.onPause()
+            return
+        }
         resumed = false
+        dismissDeckMenu()
         ui.removeCallbacks(idleBlackoutRunnable)
         showImeRunnable?.let { ui.removeCallbacks(it) }
         showImeRunnable = null
         if (::padView.isInitialized) padView.cancelTransientState()
         if (::gamepadView.isInitialized) {
+            gamepadView.setRumble(0, 0)
             gamepadView.cancelAll()
             gamepadView.setHidReady(false)
         }
         hideGamepadPause()
         stopGamepadIfRunning()
         landscapeKeyboard?.cancelActivePointers()
+        landscapeKeyboard?.resetLatches()
         decks.cancelRepeats()
         decks.resetModifiers()
-        for (release in heldMouseReleases) release()
+        releaseHeldMouseButtons()
         if (::typer.isInitialized) setKeyboard(false)
         try { inputManager?.unregisterInputDeviceListener(inputDeviceListener) } catch (_: Exception) {}
         super.onPause()
     }
 
     override fun onDestroy() {
+        dismissDeckMenu()
         ui.removeCallbacksAndMessages(null)
         ShellClient.onConnected.remove(onHelperConnected)
         ShellClient.onDisconnected.remove(onHelperDisconnected)
+        ShellClient.onRumble.remove(onRumble)
         try { inputManager?.unregisterInputDeviceListener(inputDeviceListener) } catch (_: Exception) {}
         if (::gamepadView.isInitialized) {
+            gamepadView.setRumble(0, 0)
             gamepadView.cancelAll()
             if (deckMode == DeckMode.GAME || gamepadStarted) {
                 gamepadStarted = false
@@ -434,6 +479,7 @@ class TouchpadActivity : Activity(), PadHost {
     private fun toggleOrientation() {
         autoRotatedForGame = false
         pendingGame = false
+        preGameOrientation = null
         if (deckMode == DeckMode.GAME) {
             if (::gamepadView.isInitialized) gamepadView.cancelAll()
             allowPlayer2 = false
@@ -460,9 +506,26 @@ class TouchpadActivity : Activity(), PadHost {
             wantGamepad = intent.getBooleanExtra("gamepad", false)
             intent.removeExtra("keyboard")
             intent.removeExtra("gamepad")
+            // Apply the configured launch orientation on a fresh launch only. Explicit gamepad=true
+            // wins: Game handles its own landscape rotation and restores the configured lock on exit.
+            val launchOri = TouchpadDefaults.launchOrientation(Prefs.touchpadStartOrientation)
+            if (launchOri != TouchpadDefaults.LaunchOrientation.AUTO && !wantGamepad && !isInMultiWindowMode) {
+                val wantLandscape = launchOri == TouchpadDefaults.LaunchOrientation.LANDSCAPE
+                requestedOrientation = if (wantLandscape) {
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                } else {
+                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                }
+                if (wantLandscape != (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE)) {
+                    orientationRedirect = true
+                    return
+                }
+            }
         } else {
             wantKeyboard = savedInstanceState.getBoolean("wantKeyboard", false)
             wantGamepad = savedInstanceState.getBoolean("wantGamepad", false)
+            val pg = savedInstanceState.getInt("preGameOrientation", ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED)
+            if (pg != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) preGameOrientation = pg
         }
         autoRotatedForGame = savedInstanceState?.getBoolean("autoRotatedForGame", false) ?: false
         pendingGame = savedInstanceState?.getBoolean("pendingGame", false) ?: false
@@ -554,6 +617,7 @@ class TouchpadActivity : Activity(), PadHost {
                 when (e.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         held = true
+                        resetIdleTimer()
                         v.background = activeBg
                         (v as TextView).setTextColor(C.onAccent.toArgb())
                         haptic(HapticKind.CLICK)
@@ -572,7 +636,7 @@ class TouchpadActivity : Activity(), PadHost {
             textSize = textSizeSp
             typeface = monoRegular
             background = pillBg(C.surface.toArgb(), radiusDp = 0)
-            setOnClickListener { haptic(HapticKind.TICK); onClick() }
+            setOnClickListener { resetIdleTimer(); haptic(HapticKind.TICK); onClick() }
         }
 
         if (isLandscape) {
@@ -631,6 +695,22 @@ class TouchpadActivity : Activity(), PadHost {
             hideOnBlackout += wsScroll
             topBar.addView(wsScroll, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
+            val navRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            fun addLandscapeNav(label: String, widthDp: Int, onClick: () -> Unit) {
+                val b = clickToolButton(label, 10.5f, onClick)
+                hideOnBlackout += b
+                navRow.addView(b, LinearLayout.LayoutParams(dp(widthDp), dp(36)).apply { leftMargin = dp(2) })
+            }
+            addLandscapeNav("Back", 42) { desk()?.navigateBack() }
+            addLandscapeNav("Home", 42) { desk()?.showDesktop() }
+            addLandscapeNav("Overview", 64) { desk()?.toggleOverview() }
+            topBar.addView(navRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                leftMargin = dp(4)
+            })
+
             val rotateBtn = clickToolButton("↻", 13f) { toggleOrientation() }
             val gearBtn = clickToolButton("⚙", 12f) { toggleTuningOverlay() }
             hideOnBlackout += rotateBtn
@@ -665,6 +745,7 @@ class TouchpadActivity : Activity(), PadHost {
                 deskProvider = ::desk,
                 hapticsEnabled = { Prefs.touchpadHaptics },
                 onKeyFlash = ::flashHud,
+                onActivity = ::resetIdleTimer,
             )
             landscapeKeyboard = kb
             deck.addView(kb, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
@@ -688,7 +769,7 @@ class TouchpadActivity : Activity(), PadHost {
             )
             rootLayout.addView(bodyRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         } else {
-            // Portrait: Touch Bar -> Deck -> Bottom click bar
+            // Portrait: workspace pills + deck dropdown + top-right tools -> Deck -> nav bar
             topBar = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -706,41 +787,35 @@ class TouchpadActivity : Activity(), PadHost {
             }
             topBar.addView(wsScroll, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-            val modesRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            for (m in DeckMode.entries.filter { it != DeckMode.KB }) {
-                val tab = TextView(this).apply {
-                    text = m.label
-                    gravity = Gravity.CENTER
-                    textSize = 11.5f
-                    typeface = monoBold
-                    setPadding(dp(7), dp(5), dp(7), dp(5))
-                    setOnClickListener {
-                        haptic(HapticKind.TICK)
-                        switchDeck(m)
-                    }
-                }
-                modeButtons[m] = tab
-                modesRow.addView(tab, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(34)).apply {
-                    leftMargin = dp(2)
-                })
-            }
-            val rotateBtn = TextView(this).apply {
-                text = "↻"
+            deckMenuButton = TextView(this).apply {
+                text = "${deckMode.label} ▾"
                 gravity = Gravity.CENTER
-                textSize = 14f
-                typeface = monoRegular
+                textSize = 11.5f
+                typeface = monoBold
                 setTextColor(C.text.toArgb())
+                setPadding(dp(8), 0, dp(8), 0)
                 background = pillBg(C.field.toArgb(), radiusDp = 0)
                 setOnClickListener {
                     haptic(HapticKind.TICK)
-                    toggleOrientation()
+                    toggleDeckMenu()
                 }
             }
-            modesRow.addView(rotateBtn, LinearLayout.LayoutParams(dp(34), dp(34)).apply { leftMargin = dp(3) })
-            topBar.addView(modesRow)
+            topBar.addView(deckMenuButton, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(34)).apply { leftMargin = dp(4) })
+
+            val rotateBtn = clickToolButton("↻", 13f) { toggleOrientation() }
+            hideOnBlackout += rotateBtn
+            topBar.addView(rotateBtn, LinearLayout.LayoutParams(dp(34), dp(34)).apply { leftMargin = dp(2) })
+            val gearBtn = clickToolButton("⚙", 12f) { toggleTuningOverlay() }
+            hideOnBlackout += gearBtn
+            topBar.addView(gearBtn, LinearLayout.LayoutParams(dp(34), dp(34)).apply { leftMargin = dp(2) })
+            dimBtn = clickToolButton("Dim", 11f) { cycleDim() }.apply {
+                setOnLongClickListener {
+                    haptic(HapticKind.SNAP)
+                    setOledStage(2)
+                    true
+                }
+            }
+            topBar.addView(dimBtn, LinearLayout.LayoutParams(dp(42), dp(34)).apply { leftMargin = dp(2) })
             rootLayout.addView(topBar)
 
             val deck = FrameLayout(this)
@@ -760,28 +835,37 @@ class TouchpadActivity : Activity(), PadHost {
             }
             rootLayout.addView(deck, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
+            // Mouse buttons sit inside the lower touchpad panel (the circled area above the nav bar).
+            val dock = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(dp(6), 0, dp(6), dp(6))
+            }
+            mouseDock = dock
+            fun addDockButton(label: String, code: Int, weight: Float) {
+                val b = holdMouseButton(label, code)
+                dock.addView(b, LinearLayout.LayoutParams(0, dp(42), weight).apply { setMargins(dp(3), 0, dp(3), 0) })
+            }
+            addDockButton("Left", BTN_LEFT, 1.8f)
+            addDockButton("Mid", BTN_MIDDLE, 0.9f)
+            addDockButton("Right", BTN_RIGHT, 1.5f)
+            padContainer.addView(
+                dock,
+                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM),
+            )
+
             val bar = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(0, dp(8), 0, 0)
             }
             bottomBar = bar
-            fun addBottom(v: View, weight: Float, hideInBlack: Boolean = true) {
-                if (hideInBlack) hideOnBlackout += v
+            fun addBottom(v: View, weight: Float) {
+                hideOnBlackout += v
                 bar.addView(v, LinearLayout.LayoutParams(0, dp(54), weight).apply { setMargins(dp(3), 0, dp(3), 0) })
             }
-            addBottom(holdMouseButton("Left", BTN_LEFT), 1.8f)
-            addBottom(holdMouseButton("Mid", BTN_MIDDLE), 0.9f)
-            addBottom(holdMouseButton("Right", BTN_RIGHT), 1.5f)
+            addBottom(clickToolButton("Back", 13f) { desk()?.navigateBack() }, 1.3f)
+            addBottom(clickToolButton("Home", 13f) { desk()?.showDesktop() }, 1.2f)
+            addBottom(clickToolButton("Overview", 12.5f) { desk()?.toggleOverview() }, 1.5f)
             addBottom(clickToolButton("Kb", 13f, ::toggleKeyboard), 1.0f)
-            addBottom(clickToolButton("⚙", 13f) { toggleTuningOverlay() }, 0.95f)
-            dimBtn = clickToolButton("Dim", 13f) { cycleDim() }.apply {
-                setOnLongClickListener {
-                    haptic(HapticKind.SNAP)
-                    setOledStage(2)
-                    true
-                }
-            }
-            addBottom(dimBtn!!, 1.15f, hideInBlack = false)
             rootLayout.addView(bar)
         }
 
@@ -824,7 +908,7 @@ class TouchpadActivity : Activity(), PadHost {
         }
         gamepadView = GamepadView(
             this,
-            onBackToPad = { exitGamepad() },
+            onBackToKeyboard = { exitGamepad() },
             onCycleDim = { cycleDim() },
             onLongPressBlackout = { setOledStage(if (oledStage == 2) lastLitStage else 2) },
             onOpenSettings = { toggleTuningOverlay() },
@@ -898,10 +982,26 @@ class TouchpadActivity : Activity(), PadHost {
         }
         ShellClient.onConnected.add(onHelperConnected)
         ShellClient.onDisconnected.add(onHelperDisconnected)
+        ShellClient.onRumble.add(onRumble)
 
         rebuildWorkspaces()
+        val defaultMode = TouchpadDefaults.defaultMode(
+            isLandscape = isLandscape,
+            landscapeIndex = Prefs.touchpadLandscapeDeck,
+            portraitIndex = Prefs.touchpadPortraitDeck,
+        )
         val savedOrd = savedInstanceState?.getInt("deckMode", -1) ?: -1
-        val savedMode = DeckMode.entries.getOrNull(savedOrd) ?: if (isLandscape) DeckMode.KB else DeckMode.PAD
+        var savedMode = DeckMode.entries.getOrNull(savedOrd) ?: defaultMode
+        val wasLandscape = savedInstanceState?.getBoolean("wasLandscape", isLandscape) ?: isLandscape
+        if (savedInstanceState != null && wasLandscape != isLandscape) {
+            if (!wasLandscape && isLandscape) {
+                // Rotating from portrait to landscape opens the configured landscape default (KB)
+                // instead of keeping the portrait touchpad deck.
+                if (savedMode == DeckMode.PAD || savedMode == DeckMode.KB) savedMode = defaultMode
+            } else if (savedMode == DeckMode.KB || savedMode == DeckMode.GAME) {
+                savedMode = defaultMode
+            }
+        }
         preBlackoutDeck = DeckMode.entries.getOrNull(savedInstanceState?.getInt("preBlackoutDeck", -1) ?: -1)
         gamepadView.setLocked(savedInstanceState?.getBoolean("gamepadLocked", false) ?: false)
         if (wantGamepad) {
@@ -909,6 +1009,7 @@ class TouchpadActivity : Activity(), PadHost {
             pendingGame = true
             if (!isLandscape && !isInMultiWindowMode) {
                 autoRotatedForGame = true
+                preGameOrientation = currentOrConfiguredLaunchOrientation()
                 requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             }
         }
@@ -923,7 +1024,7 @@ class TouchpadActivity : Activity(), PadHost {
         }
         val initialOled = savedInstanceState?.getInt("oledStage") ?: Prefs.touchpadDefaultOled
         lastLit = savedInstanceState?.getInt("lastLitStage") ?: if (initialOled != 2) initialOled else 1
-        if (savedMode == DeckMode.GAME && restoredMode != DeckMode.GAME && ShellClient.connected) {
+        if (savedOrd == DeckMode.GAME.ordinal && restoredMode != DeckMode.GAME && ShellClient.connected) {
             gamepadStarted = false
             ShellClient.stopGamepad()
         }
@@ -1036,6 +1137,7 @@ class TouchpadActivity : Activity(), PadHost {
         if (!::gamepadView.isInitialized) return
         if (!gamepadActive()) {
             hideGamepadPause()
+            gamepadView.setRumble(0, 0)
             gamepadView.cancelAll()
             gamepadView.setHidReady(false)
             stopGamepadIfRunning()
@@ -1044,6 +1146,7 @@ class TouchpadActivity : Activity(), PadHost {
         val hw = if (allowPlayer2) null else findHardwareGamepadName()
         if (hw != null) {
             showGamepadPause(hw)
+            gamepadView.setRumble(0, 0)
             gamepadView.cancelAll()
             gamepadView.setHidReady(false)
             stopGamepadIfRunning()
@@ -1052,6 +1155,7 @@ class TouchpadActivity : Activity(), PadHost {
         hideGamepadPause()
         if (!ShellClient.connected) {
             gamepadStarted = false
+            gamepadView.setRumble(0, 0)
             gamepadView.setHidReady(false)
             return
         }
@@ -1100,6 +1204,7 @@ class TouchpadActivity : Activity(), PadHost {
 
     override fun onResume() {
         super.onResume()
+        if (orientationRedirect) return
         C.apply(this)
         if (appliedTheme != null && appliedTheme != C.theme) {
             recreate()
@@ -1172,10 +1277,16 @@ class TouchpadActivity : Activity(), PadHost {
     private fun toggleTuningOverlay(force: Boolean? = null) {
         val show = force ?: !isTuningVisible()
         if (show) {
+            dismissDeckMenu()
             if (oledStage == 2) setOledStage(lastLitStage)
             padView.cancelTransientState()
-            if (::gamepadView.isInitialized) gamepadView.cancelAll()
+            if (::gamepadView.isInitialized) {
+                gamepadView.setRumble(0, 0)
+                gamepadView.cancelAll()
+            }
             landscapeKeyboard?.cancelActivePointers()
+            landscapeKeyboard?.resetLatches()
+            releaseHeldMouseButtons()
             decks.cancelRepeats()
             syncTuningOverlay()
             tuningOverlay.show()
@@ -1192,7 +1303,69 @@ class TouchpadActivity : Activity(), PadHost {
         })
     }
 
+    private fun portraitDeckChoices(): List<DeckMode> = DeckMode.entries.filter { it != DeckMode.KB }
+
+    private fun toggleDeckMenu() {
+        if (deckMenuPopup?.isShowing == true) dismissDeckMenu() else showDeckMenu()
+    }
+
+    private fun showDeckMenu() {
+        val anchor = deckMenuButton ?: return
+        dismissDeckMenu()
+        val modes = portraitDeckChoices()
+        val popup = ListPopupWindow(this)
+        popup.anchorView = anchor
+        popup.setWidth(dp(136))
+        popup.isModal = true
+        popup.setBackgroundDrawable(pillBg(C.bg.toArgb(), radiusDp = 0, strokeColor = C.accent.toArgb(), strokeDp = 2))
+        popup.setVerticalOffset(dp(4))
+        popup.setListSelector(ColorDrawable(Color.TRANSPARENT))
+        popup.setAdapter(object : ArrayAdapter<DeckMode>(this, 0, modes) {
+            override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
+                val tv = convertView as? TextView ?: TextView(this@TouchpadActivity).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    textSize = 13f
+                    typeface = monoBold
+                    setPadding(dp(14), dp(10), dp(14), dp(10))
+                    layoutParams = android.widget.AbsListView.LayoutParams(
+                        android.widget.AbsListView.LayoutParams.MATCH_PARENT,
+                        dp(44),
+                    )
+                }
+                val mode = modes[position]
+                val on = mode == deckMode
+                tv.text = mode.label
+                tv.setTextColor(if (on) C.onAccent.toArgb() else C.text.toArgb())
+                tv.background = pillBg(
+                    if (on) C.accent.toArgb() else C.bg.toArgb(),
+                    radiusDp = 0,
+                    strokeColor = if (on) C.accent.toArgb() else C.stroke.toArgb(),
+                )
+                return tv
+            }
+        })
+        popup.setOnItemClickListener { _, _, position, _ ->
+            resetIdleTimer()
+            haptic(HapticKind.TICK)
+            dismissDeckMenu()
+            switchDeck(modes[position])
+        }
+        popup.setOnDismissListener { if (deckMenuPopup === popup) deckMenuPopup = null }
+        deckMenuPopup = popup
+        try {
+            popup.show()
+        } catch (_: Exception) {
+            deckMenuPopup = null
+        }
+    }
+
+    private fun dismissDeckMenu() {
+        deckMenuPopup?.let { try { it.dismiss() } catch (_: Exception) {} }
+        deckMenuPopup = null
+    }
+
     private fun updateModeTabs() {
+        deckMenuButton?.text = "${deckMode.label} ▾"
         for ((m, tab) in modeButtons) {
             val on = m == deckMode
             tab.setTextColor(if (on) C.onAccent.toArgb() else C.text.toArgb())
@@ -1207,15 +1380,41 @@ class TouchpadActivity : Activity(), PadHost {
     private fun exitGamepad() {
         if (oledStage == 2) setOledStage(lastLitStage)
         allowPlayer2 = false
-        switchDeck(DeckMode.PAD)
+        if (::gamepadView.isInitialized) gamepadView.setLocked(false)
+        switchDeck(DeckMode.KB)
+    }
+
+    private fun configuredStartOrientation(): Int? = when (TouchpadDefaults.launchOrientation(Prefs.touchpadStartOrientation)) {
+        TouchpadDefaults.LaunchOrientation.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        TouchpadDefaults.LaunchOrientation.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        TouchpadDefaults.LaunchOrientation.AUTO -> null
+    }
+
+    private fun currentOrConfiguredLaunchOrientation(): Int? {
+        val cur = requestedOrientation
+        if (cur != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) return cur
+        return configuredStartOrientation()
+    }
+
+    /** Restore the orientation that was active before Game temporarily rotated to landscape. */
+    private fun restorePostGameOrientation() {
+        if (!autoRotatedForGame) return
+        autoRotatedForGame = false
+        pendingGame = false
+        val target = preGameOrientation ?: configuredStartOrientation() ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        preGameOrientation = null
+        requestedOrientation = target
     }
 
     private fun switchDeck(mode: DeckMode) {
+        if (orientationRedirect) return
+        dismissDeckMenu()
         val target = if (!isLandscape && mode == DeckMode.KB) DeckMode.PAD else mode
         if (target == DeckMode.GAME && !isLandscape) {
             if (!isInMultiWindowMode) {
                 pendingGame = true
                 autoRotatedForGame = true
+                preGameOrientation = currentOrConfiguredLaunchOrientation()
                 requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             } else {
                 pendingGame = false
@@ -1227,17 +1426,20 @@ class TouchpadActivity : Activity(), PadHost {
             updateModeTabs()
             return
         }
-        if (target != DeckMode.GAME && !initializing && (pendingGame || autoRotatedForGame)) {
-            val restore = autoRotatedForGame && deckMode != DeckMode.GAME
+        if (target != DeckMode.GAME && !initializing && (pendingGame || autoRotatedForGame) && deckMode != DeckMode.GAME) {
+            // Cancelling a pending Game rotation before choosing another deck.
             pendingGame = false
-            autoRotatedForGame = false
-            if (restore) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            if (autoRotatedForGame) restorePostGameOrientation()
         }
         val prevMode = deckMode
         deckMode = target
         decks.cancelRepeats()
         decks.resetModifiers()
-        if (prevMode == DeckMode.KB && target != DeckMode.KB) landscapeKeyboard?.cancelActivePointers()
+        releaseHeldMouseButtons()
+        if (prevMode == DeckMode.KB && target != DeckMode.KB) {
+            landscapeKeyboard?.cancelActivePointers()
+            landscapeKeyboard?.resetLatches()
+        }
         if (target != DeckMode.GAME && (prevMode == DeckMode.PAD || (isPadReady() && padView.isInteracting()))) padView.cancelTransientState()
         if (target == DeckMode.GAME) {
             pendingGame = false
@@ -1250,6 +1452,7 @@ class TouchpadActivity : Activity(), PadHost {
             if (resumed) ensureHelperBindings()
         } else {
             if (prevMode == DeckMode.GAME || (::gamepadContainer.isInitialized && gamepadContainer.visibility == View.VISIBLE)) {
+                gamepadView.setRumble(0, 0)
                 gamepadView.cancelAll()
                 gamepadContainer.visibility = View.GONE
                 rootLayout.visibility = View.VISIBLE
@@ -1258,11 +1461,7 @@ class TouchpadActivity : Activity(), PadHost {
                 allowPlayer2 = false
                 gamepadStarted = false
                 ShellClient.stopGamepad()
-                if (autoRotatedForGame) {
-                    autoRotatedForGame = false
-                    pendingGame = false
-                    requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                }
+                if (autoRotatedForGame) restorePostGameOrientation()
             }
             if (isLandscape) {
                 leftDeck?.visibility = if (target == DeckMode.PAD) View.GONE else View.VISIBLE
@@ -1325,13 +1524,18 @@ class TouchpadActivity : Activity(), PadHost {
         rootLayout.setBackgroundColor(if (black) Color.BLACK else C.bg.toArgb())
         applyLayoutInsets()
         if (black) {
+            dismissDeckMenu()
             padView.cancelTransientState()
+            landscapeKeyboard?.cancelActivePointers()
+            releaseHeldMouseButtons()
             decks.cancelRepeats()
             topBar.visibility = View.GONE
             bottomBar?.visibility = View.GONE
+            mouseDock?.visibility = View.GONE
         } else {
             topBar.visibility = View.VISIBLE
             bottomBar?.visibility = View.VISIBLE
+            mouseDock?.visibility = View.VISIBLE
             for (v in hideOnBlackout) v.visibility = View.VISIBLE
         }
         statusView?.visibility = if (black) View.GONE else View.VISIBLE
