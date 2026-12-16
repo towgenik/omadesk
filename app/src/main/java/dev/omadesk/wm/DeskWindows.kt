@@ -131,21 +131,27 @@ fun Desk.startOnDesk(intent: Intent) {
     hideMenu()
     revealDock(false)
     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    val opts = ActivityOptions.makeBasic()
-    opts.launchDisplayId = id
     val targetPkg = intent.`package` ?: intent.component?.packageName ?: ""
-    val targetRule = Rules.resolve(targetPkg, Prefs.rules)
-    opts.launchBounds = when {
-        targetRule?.fullscreen == true -> Rect(0, 0, screen.width(), screen.height())
-        tilingEnabled -> nextTileBounds(targetPkg) ?: defaultBounds()
-        else -> defaultBounds()
-    }
     try {
-        svc.startActivity(intent, opts.toBundle().apply { putInt("android.activity.windowingMode", Desk.MODE_WINDOW) })
+        startWindow(intent, initialBounds(targetPkg))
+        if (targetPkg.isNotEmpty()) pendingClean[targetPkg] = SystemClock.uptimeMillis()
     } catch (e: Exception) {
         toast("Nothing on the phone can open that")
     }
     svc.scheduleRefresh(150)
+}
+
+/**
+ * Every Desk launch goes through here: display id, launch bounds, and the multi-window windowing mode
+ * bundle extra together let MIUI reclassify the task before its freeform bookkeeping sees it.
+ */
+private fun Desk.startWindow(intent: Intent, bounds: Rect) {
+    val opts = ActivityOptions.makeBasic()
+    opts.launchDisplayId = id
+    opts.launchBounds = bounds
+    val bundle = opts.toBundle()
+    for ((key, value) in LaunchPolicy.windowExtras()) bundle.putInt(key, value)
+    svc.startActivity(intent, bundle)
 }
 
 fun Desk.isMinimized(t: Task) = t.id in minimized
@@ -181,6 +187,10 @@ fun Desk.refresh() {
                     }
                 }
                 normalized.retainAll(ids)
+                legacyFreeform.retainAll(ids)
+                sanitizing.retainAll(ids)
+                migrationAttempted.retainAll(ids)
+                migrationBudget.retain(ids)
                 ruleFullscreenApplied.retainAll(ids)
                 firstSeen.keys.retainAll(ids)
                 kicks.keys.retainAll(ids)
@@ -248,6 +258,20 @@ fun Desk.refresh() {
 private fun Desk.adopt(t: Task) {
     // Hidden tabs stay parked until they are the active one.
     if (t.id in minimized || t.id in groupHidden) return
+    if (t.id in sanitizing) return
+    val tracked = LaunchPolicy.isFreeformTracked(t.mode, t.ffmode, t.id in legacyFreeform)
+    if (tracked) {
+        legacyFreeform.add(t.id)
+        // MIUI/WMShell keeps a stale freeform task id after Desk sets mode 6, because its task-info
+        // handler skips mode-6 tasks before cleanup. Try one bounded fullscreen->mode-6 transition in
+        // place; a launcher-root task falls back to a clean relaunch, deeper tasks keep their state and
+        // stay flagged for the recovery layer instead of being killed.
+        if (t.id !in migrationAttempted && shouldAutoMigrate(t)) {
+            migrationAttempted.add(t.id)
+            migrateTask(t, activateAfter = false)
+            return
+        }
+    }
     // First sighting (or not yet in window mode): window mode, a sane rectangle, and kept above the home screen.
     if (t.mode != Desk.MODE_WINDOW || t.id !in onTop) {
         normalized.remove(t.id)
@@ -478,20 +502,125 @@ fun Desk.applyBounds(t: Task, r: Rect) {
 fun Desk.launch(pkg: String) {
     hideMenu()
     revealDock(false)
-    tasks.firstOrNull { it.pkg == pkg }?.let { activate(it); return }
+    val existing = tasks.filter { it.pkg == pkg }
+    val clean = existing.firstOrNull { LaunchPolicy.isCleanManaged(it.mode, it.ffmode, it.id in legacyFreeform) }
+    if (clean != null) {
+        activate(clean)
+        return
+    }
+    val legacy = existing.firstOrNull()
+    if (legacy != null) {
+        // Existing task came from outside Desk (or is already flagged): try to clean its MIUI freeform
+        // tracking instead of just focusing it, which would keep the stale tracked id alive.
+        migrateTask(legacy, activateAfter = true)
+        return
+    }
+    launchFresh(pkg)
+}
+
+/** Resolve the enabled launcher alias fresh every time, launch clean, and give migration a short grace period. */
+private fun Desk.launchFresh(pkg: String) {
     val intent = ctx.packageManager.getLaunchIntentForPackage(pkg) ?: return
     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    val opts = ActivityOptions.makeBasic()
-    opts.launchDisplayId = id
-    opts.launchBounds = initialBounds(pkg)
     try {
-        // Ask for multi-window mode up front so the window does not flash in Xiaomi's phone-shaped frame first.
-        val bundle = opts.toBundle().apply { putInt("android.activity.windowingMode", Desk.MODE_WINDOW) }
-        svc.startActivity(intent, bundle)
+        startWindow(intent, initialBounds(pkg))
+        pendingClean[pkg] = SystemClock.uptimeMillis()
     } catch (e: Exception) {
         Log.w("Omadesk", "launch $pkg failed", e)
     }
     svc.scheduleRefresh(150)
+}
+
+private fun Desk.recentlyLaunchedClean(pkg: String): Boolean {
+    val at = pendingClean[pkg] ?: return false
+    if (SystemClock.uptimeMillis() - at > 1500) {
+        pendingClean.remove(pkg)
+        return false
+    }
+    return true
+}
+
+private fun Desk.shouldAutoMigrate(t: Task): Boolean =
+    !stopped && helper && t.visible && onScreen(t.bounds) && t.id !in wsParked &&
+        workspaceOf(t) == workspace && !recentlyLaunchedClean(t.pkg)
+
+private fun Desk.migrationBounds(t: Task): Rect {
+    val b = if (t.bounds.width() > 0 && t.bounds.height() > 0) t.bounds else initialBounds(t.pkg)
+    return clampMaxWidth(b, t.pkg)
+}
+
+/**
+ * Move a legacy MIUI-freeform task into managed multi-window mode. First try ShellServer's in-place
+ * sanitize (mode 1 lets WMShell clean its freeform bookkeeping, then mode 6 + bounds); if that fails or
+ * is unavailable, only a task sitting on its launcher root is safely relaunched through Desk's clean
+ * options. Deeper tasks are left untouched and stay in legacyFreeform for defensive recovery.
+ */
+private fun Desk.migrateTask(t: Task, activateAfter: Boolean) {
+    if (stopped) return
+    if (t.id in sanitizing) return
+    if (!helper) {
+        if (activateAfter) tasks.firstOrNull { it.id == t.id }?.let(::activate)
+        return
+    }
+    if (migrationBudget.claimInPlace(t.id)) {
+        sanitizing.add(t.id)
+        val bounds = migrationBounds(t)
+        ShellClient.requestSlow("sanitize", t.id, *rectArgs(bounds)) { r ->
+            if (stopped) return@requestSlow
+            sanitizing.remove(t.id)
+            when (LaunchPolicy.parseSanitize(r)) {
+                LaunchPolicy.SanitizeResult.OK, LaunchPolicy.SanitizeResult.GONE -> {
+                    legacyFreeform.remove(t.id)
+                    if (activateAfter) tasks.firstOrNull { it.id == t.id }?.let(::activate)
+                    svc.scheduleRefresh(80)
+                }
+                LaunchPolicy.SanitizeResult.FAILED -> {
+                    Log.w("Omadesk", "freeform migration failed for task ${t.id} (${t.pkg}): $r")
+                    fallbackMigration(t, activateAfter)
+                }
+            }
+        }
+        return
+    }
+    fallbackMigration(t, activateAfter)
+}
+
+private fun Desk.fallbackMigration(t: Task, activateAfter: Boolean) {
+    if (stopped) return
+    if (helper && canCleanRelaunch(t) && migrationBudget.claimRelaunch(t.pkg)) {
+        closeAndRelaunchClean(t, activateAfter)
+        return
+    }
+    if (activateAfter) tasks.firstOrNull { it.id == t.id }?.let(::activate)
+    svc.scheduleRefresh(120)
+}
+
+private fun Desk.canCleanRelaunch(t: Task): Boolean {
+    if (t.pkg.isEmpty() || isHome(t.pkg)) return false
+    val intent = ctx.packageManager.getLaunchIntentForPackage(t.pkg) ?: return false
+    val comp = intent.component ?: return false
+    val pkg = comp.packageName.ifEmpty { t.pkg }
+    val names = try {
+        LaunchPolicy.launcherClassNames(pkg, comp.className, ctx.packageManager.getActivityInfo(comp, 0).targetActivity)
+    } catch (_: Exception) {
+        LaunchPolicy.launcherClassNames(pkg, comp.className)
+    }
+    return LaunchPolicy.isLauncherRoot(t.cls, names)
+}
+
+private fun Desk.closeAndRelaunchClean(t: Task, activateAfter: Boolean) {
+    // The old task must really be gone before the clean launch, or a singleTask launcher would simply
+    // reuse it and keep its stale MIUI bookkeeping. Keep legacyFreeform until it leaves the task list.
+    ShellClient.request("close", t.id) { r ->
+        if (stopped) return@request
+        if (r == null) {
+            Log.w("Omadesk", "could not close legacy task ${t.id} for clean relaunch")
+            if (activateAfter) tasks.firstOrNull { it.id == t.id }?.let(::activate)
+            svc.scheduleRefresh(120)
+            return@request
+        }
+        launchFresh(t.pkg)
+    }
 }
 
 /** Taskbar click: open the app, bring it forward, step through its windows, or minimize it if it is already in front. */

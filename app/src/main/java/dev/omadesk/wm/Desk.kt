@@ -202,6 +202,15 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
     internal val normalized = HashSet<Int>()
     internal val firstSeen = HashMap<Int, Long>()
     internal val attempts = HashMap<Int, Int>()
+    /** Task ids seen with MIUI freeform tracking; remembered while the task lives because MIUI hides its info after mode 6. */
+    internal val legacyFreeform = HashSet<Int>()
+    /** Task ids currently running the bounded in-place freeform-cleanup command. */
+    internal val sanitizing = HashSet<Int>()
+    /** Task ids for which automatic migration has already been considered once. */
+    internal val migrationAttempted = HashSet<Int>()
+    internal val migrationBudget = LaunchPolicy.MigrationBudget()
+    /** Packages launched by Desk recently: given a short grace period before auto-migration can react. */
+    internal val pendingClean = HashMap<String, Long>()
     internal var topId = -1
     internal var zOrder: List<Int> = emptyList()
     val decor = Decor(this)
@@ -774,7 +783,8 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
                 "ws=$workspace/$wsCount tiling=$tilingEnabled order=${wsOrder.mapValues { it.value }} " +
                     "wsOf=$wsOf min=${minimized.keys} wsParked=$wsParked float=$floating scratch=$scratchpadId " +
                     "focus=${focusedTask()?.id} groups=${groupMembers.mapValues { it.value }} gactive=$groupActive ghidden=$groupHidden " +
-                    "letterbox=$letterbox refused=${refused.keys} tasks=${tasks.map { it.id to it.pkg }} top=$topId",
+                    "letterbox=$letterbox refused=${refused.keys} legacy=$legacyFreeform sanitizing=$sanitizing " +
+                    "tasks=${tasks.map { it.id to it.pkg }} top=$topId",
             )
         }
     }

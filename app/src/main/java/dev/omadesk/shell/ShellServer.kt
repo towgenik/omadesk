@@ -302,6 +302,9 @@ object ShellServer {
         "move" -> { move(a[1].toInt(), a[2].toInt()); "" }
         "place" -> { place(a[1].toInt(), Rect(a[2].toInt(), a[3].toInt(), a[4].toInt(), a[5].toInt()), a[6].toFloat()); "" }
         "wmode" -> { wmode(a[1].toInt(), a[2].toInt(), Rect(a[3].toInt(), a[4].toInt(), a[5].toInt(), a[6].toInt()), a.getOrNull(7)?.toIntOrNull() ?: 0); "" }
+        // Bounded in-place migration of a task MIUI may have tracked as freeform: mode 1 lets WMShell's
+        // task-info listener run its cleanup branch, then mode 6 + bounds reassert a managed desktop window.
+        "sanitize" -> sanitize(a[1].toInt(), Rect(a[2].toInt(), a[3].toInt(), a[4].toInt(), a[5].toInt()))
         "taskdpi" -> { taskDpi(a[1].toInt(), a[2].toInt()); "" }
         "hide" -> { hide(a[1].toInt(), a[2] == "1"); "" }
         "mouse" -> mouse(a[1].toInt())
@@ -425,14 +428,22 @@ object ShellServer {
             val wctClass = Class.forName("android.window.WindowContainerTransaction")
             val tokenClass = Class.forName("android.window.WindowContainerToken")
             val wct = wctClass.getConstructor().newInstance()
+            val toPhone = displayId == android.view.Display.DEFAULT_DISPLAY
             try {
-                wctClass.getMethod("setAlwaysOnTop", tokenClass, Boolean::class.javaPrimitiveType).invoke(wct, token, false)
+                wctClass.getMethod("setAlwaysOnTop", tokenClass, Boolean::class.javaPrimitiveType).invoke(wct, token, !toPhone)
             } catch (_: Throwable) {
             }
-            if (displayId == android.view.Display.DEFAULT_DISPLAY) {
+            if (toPhone) {
                 wctClass.getMethod("setWindowingMode", tokenClass, Int::class.javaPrimitiveType).invoke(wct, token, 1)
                 wctClass.getMethod("setBounds", tokenClass, Rect::class.java).invoke(wct, token, Rect())
                 try {
+                    wctClass.getMethod("setDensityDpi", tokenClass, Int::class.javaPrimitiveType).invoke(wct, token, 0)
+                } catch (_: Throwable) {
+                }
+            } else {
+                // Entering an external desktop starts managed multi-window mode instead of MIUI freeform.
+                try {
+                    wctClass.getMethod("setWindowingMode", tokenClass, Int::class.javaPrimitiveType).invoke(wct, token, 6)
                     wctClass.getMethod("setDensityDpi", tokenClass, Int::class.javaPrimitiveType).invoke(wct, token, 0)
                 } catch (_: Throwable) {
                 }
@@ -483,6 +494,94 @@ object ShellServer {
         }
         val org = Class.forName("android.window.WindowOrganizer")
         org.getMethod("applyTransaction", wctClass).invoke(org.getConstructor().newInstance(), wct)
+    }
+
+    /** Current windowing mode reported for a task, or null when the task no longer exists. */
+    private fun taskMode(taskId: Int): Int? = try {
+        val list = atmCall("getTasks", 200, false, false, -1) as List<*>
+        val t = list.firstOrNull { field(it, "taskId") == taskId } ?: return null
+        val wc = field(field(t, "configuration"), "windowConfiguration") ?: return null
+        wcMethod(wc, "getWindowingMode").invoke(wc) as? Int
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun applyTaskMode(taskId: Int, mode: Int, bounds: Rect?, alwaysOnTop: Boolean?, clearFreeformScale: Boolean = false) {
+        val token = taskToken(taskId)
+        val wctClass = Class.forName("android.window.WindowContainerTransaction")
+        val tokenClass = Class.forName("android.window.WindowContainerToken")
+        val wct = wctClass.getConstructor().newInstance()
+        wctClass.getMethod("setWindowingMode", tokenClass, Int::class.javaPrimitiveType).invoke(wct, token, mode)
+        if (bounds != null) wctClass.getMethod("setBounds", tokenClass, Rect::class.java).invoke(wct, token, bounds)
+        if (alwaysOnTop != null) {
+            try {
+                wctClass.getMethod("setAlwaysOnTop", tokenClass, Boolean::class.javaPrimitiveType).invoke(wct, token, alwaysOnTop)
+            } catch (_: Throwable) {
+            }
+        }
+        if (clearFreeformScale) {
+            try {
+                val changeClass = Class.forName("miui.app.MiuiFreeFormManager\$MiuiFreeFormInfoChange")
+                val change = changeClass.getConstructor().newInstance()
+                changeClass.getMethod("setMiuiFreeformScale", Float::class.javaPrimitiveType).invoke(change, 1.0f)
+                wctClass.getMethod("setMiuiFreeformInfoChange", tokenClass, changeClass).invoke(wct, token, change)
+            } catch (_: Throwable) {
+            }
+        }
+        val org = Class.forName("android.window.WindowOrganizer")
+        org.getMethod("applyTransaction", wctClass).invoke(org.getConstructor().newInstance(), wct)
+    }
+
+    /**
+     * Attempt to clear stale MIUI freeform bookkeeping for [taskId] without removing the task.
+     * WMShell's task-info listener skips mode 6 before running its cleanup branch, but its mode-1
+     * branch still removes the tracked id; passing through fullscreen once then restoring mode 6 with
+     * [bounds] gives it that transition. Bounded (~1s worst case) and best-effort: on timeout the task
+     * is left in mode 6 with the requested bounds and the caller may fall back to a clean relaunch.
+     */
+    private fun sanitize(taskId: Int, bounds: Rect): String {
+        if (taskMode(taskId) == null) return "gone"
+        try {
+            applyTaskMode(taskId, 1, null, null)
+        } catch (_: Throwable) {
+        }
+        val fsDeadline = android.os.SystemClock.uptimeMillis() + 450
+        var sawFullscreen = false
+        while (android.os.SystemClock.uptimeMillis() < fsDeadline) {
+            val m = taskMode(taskId)
+            if (m == null) return "gone"
+            if (m == 1) {
+                sawFullscreen = true
+                break
+            }
+            try { Thread.sleep(25) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); break }
+        }
+        if (!sawFullscreen) {
+            try { applyTaskMode(taskId, 6, bounds, true, clearFreeformScale = true) } catch (_: Throwable) {}
+            try { atmCall("resizeTask", taskId, bounds, 0) } catch (_: Throwable) {}
+            return "timeout-nofs"
+        }
+        // Give SystemUI/WMShell's main thread a moment to process the mode-1 task info and drop the id.
+        try { Thread.sleep(140) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+        try {
+            applyTaskMode(taskId, 6, bounds, true, clearFreeformScale = true)
+        } catch (_: Throwable) {
+            return "error"
+        }
+        val settleDeadline = android.os.SystemClock.uptimeMillis() + 450
+        var settled = false
+        while (android.os.SystemClock.uptimeMillis() < settleDeadline) {
+            val m = taskMode(taskId)
+            if (m == null) return "gone"
+            if (m == 6) {
+                settled = true
+                break
+            }
+            try { Thread.sleep(25) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); break }
+        }
+        if (!settled) return "timeout"
+        try { atmCall("resizeTask", taskId, bounds, 0) } catch (_: Throwable) {}
+        return "ok"
     }
 
     /** Override one task's density DPI (-1 = match phone Display 0, 0 = inherit monitor DPI). */
@@ -826,7 +925,9 @@ object ShellServer {
             val id = field(t, "taskId") as Int
             o.put("id", id)
             o.put("display", field(t, "displayId") ?: 0)
-            val top = field(t, "baseActivity") ?: field(t, "realActivity") ?: field(t, "topActivity")
+            // Top activity matters for safe migration: only a task sitting on its launcher root may be
+            // recreated without discarding a deep page/session. Fall back to real/base when absent.
+            val top = field(t, "topActivity") ?: field(t, "realActivity") ?: field(t, "baseActivity")
             val cn = top as? android.content.ComponentName
             o.put("pkg", cn?.packageName ?: "")
             o.put("cls", cn?.className ?: "")

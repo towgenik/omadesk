@@ -53,7 +53,12 @@ object Notifs {
             if (Build.VERSION.SDK_INT >= 34) {
                 opts.pendingIntentBackgroundActivityStartMode = ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
             }
-            pi.send(ctx, 0, null, null, null, null, opts.toBundle())
+            val bundle = opts.toBundle()
+            // On an external desktop display MIUI otherwise creates the task in freeform mode and tracks it.
+            if (displayId != android.view.Display.DEFAULT_DISPLAY) {
+                for ((key, value) in dev.omadesk.wm.LaunchPolicy.windowExtras()) bundle.putInt(key, value)
+            }
+            pi.send(ctx, 0, null, null, null, null, bundle)
             true
         } catch (e: Exception) {
             false

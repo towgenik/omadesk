@@ -39,7 +39,7 @@ case "$1" in
     adb shell 'dumpsys activity activities' | grep -E '^Display #|^  \* Task\{' | cut -c1-140 | awk '/^Display/{d=$0; print; n=0; next} n<6{print; n++}'
     ;;
   launch)
-    adb shell am start --display "$2" --windowingMode 5 -n "$3"
+    adb shell am start --display "$2" --windowingMode 6 -n "$3"
     ;;
   *)
     sed -n '2,9p' "$0"; exit 1
