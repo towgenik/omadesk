@@ -25,7 +25,28 @@ adb shell dumpsys SurfaceFlinger --display-id
 adb shell screencap -d <display_id> -p /sdcard/desk.png && adb pull /sdcard/desk.png
 ```
 
-Use `uiautomator dump` for phone-screen Compose UI if `adb screencap` omits it.
+On the phone, prefer raw `adb exec-out screencap -p` for layout checks. **Warning:** `uiautomator dump` on HyperOS temporarily unbinds/rebinds accessibility services (`DeskService`), which recreates Desk overlays/TouchpadActivity and re-adopts/reorders desktop tasks; avoid it during rotation/window tests (if unavoidable, wait several seconds for Desk to stabilize before baseline).
+
+## Touchpad Rotation Isolation (HyperOS phone)
+
+Required invariant: switching the touchpad portrait↔landscape (rotate button, startup orientation, Game auto-rotate, or AUTO physical rotation) must keep display 0 at its locked rotation and must not change orientation, bounds, mode, configuration, or visible layout of apps on the external desktop display.
+
+```bash
+export ANDROID_SERIAL=af3c5db2
+# After installing a new APK, restart the helper so ShellServer gains new commands (sanitize etc.):
+scripts/start-helper.sh
+# Rebuild/install; then run the screenshot-only verifier (no uiautomator):
+/tmp/opencode/verify-rotation.sh --pkg com.miui.calculator --manual-droiddeck \
+  --settle 2 --stabilize 4 --screenshot-threshold 20 --cleanup-created
+```
+
+Manual checks:
+- `scripts/od tasks 10` bounds/modes must be identical before/after rotation and Game entry/exit.
+- `dumpsys display` display 0 stays `ROTATION_0`; logcat must show no new `MiuiFreeformModeController: onDisplayChange fromRotation` or `adjustBoundsForDisplayChange` lines.
+- The touchpad UI rotates logically inside the portrait window; visual `↻` centers are ~`(885,213)` portrait and `(1125,2323)` landscape on the 1200×2608 phone (use a ~120ms press: `input -d 0 swipe x y x y 120` for in-app menu items like Game).
+- `scripts/od gamepad_status` returns `ok stopped` when inactive and `ok ok:<device>` while active. Back from Game must leave landscape KB and `stopped`.
+- Freeform migration: a bare `am start --display 10 -n <pkg>/<activity>` is adopted by Desk; logcat/helper log shows `sanitize` mode1→mode6 and `dumpsys activity service SystemUIService WMShell` reports `freeform task num : 0`. This mode-1 step can make `LaunchParamsPersister` remember `windowingMode=1` for that component (later bare launches start fullscreen/untracked; Desk explicit mode-6 launches are unaffected).
+- Guard recovery: forcing a task to phone-aspect bounds (e.g. `scripts/od resize <id> 31 144 1231 2064`) should be restored to its intended bounds within ~0.5–2s (`desk guard: watchdog restored <id>:RESIZE`).
 
 ## Driving Input & Helper Commands
 
@@ -43,4 +64,4 @@ Use `uiautomator dump` for phone-screen Compose UI if `adb screencap` omits it.
   - `scripts/desktop-mode.sh on|off|sim|sim-off|status` — toggle stock desktop flags or a simulated `overlay_display_devices` screen.
   - `scripts/stop.sh` — kills `omadesk_shell`, disables `dev.omadesk` accessibility service, and restores `disable_decoration_dot`.
 
-> After reinstalling over an existing run, re-enable `DeskService` and re-run `scripts/start-helper.sh` so the restarted app receives a fresh helper Binder.
+> After reinstalling over an existing run, re-enable `DeskService`, run `scripts/start-helper.sh` so ShellServer reloads the new APK/commands, and wait for Desk/TouchpadActivity to reconnect before baseline snapshots.

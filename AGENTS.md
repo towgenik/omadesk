@@ -45,8 +45,8 @@ export JAVA_HOME=/usr/lib/jvm/java-17-openjdk   # JDK 17 required by AGP
 ```
 
 Pure Kotlin modules are covered by JVM unit tests in `app/src/test/java/dev/omadesk/` (`AdbSupportTest`,
-`ConfigTest`, `KeymapTest`, `RulesTest`, `LandscapeKeyboardTest`, `TouchpadMathTest`, `TouchpadDefaultsTest`, `GamepadMathTest`, `GamepadHidTest`, `ThemesTest`,
-`BarLayoutTest`, `LayoutEngineTest`, `DeskGuardPolicyTest`). Keep those models free of Android framework state.
+`ConfigTest`, `KeymapTest`, `RulesTest`, `LandscapeKeyboardTest`, `TouchpadMathTest`, `TouchpadDefaultsTest`, `TouchpadOrientationTest`, `GamepadMathTest`, `GamepadHidTest`, `ThemesTest`,
+`BarLayoutTest`, `LayoutEngineTest`, `DeskGuardPolicyTest`, `LaunchPolicyTest`). Keep those models free of Android framework state.
 
 ## Package Map
 
@@ -62,3 +62,22 @@ Pure Kotlin modules are covered by JVM unit tests in `app/src/test/java/dev/omad
 | `app/src/main/java/dev/omadesk/shell/` | Unprivileged shell helper (`uid 2000`): `ShellServer` (`omadesk_shell`), `ShellClient`, `HelperProvider` (`dev.omadesk.helper`), `GamepadHid` (uinput Xbox 360 gamepad JSON + FF_RUMBLE protocol/rumble parser) |
 | `app/src/main/aidl/moe/shizuku/server/` | Upstream-compatible Shizuku Binder AIDL (`IRemoteProcess`, `IShizukuApplication`, `IShizukuService`) |
 | `scripts/` & `manual/` | Device scripts (`build.sh`, `od`, `dbg`, `emu-chord.sh`, `release.sh`) and end-user manual |
+
+## Solved: touchpad rotation rotating/resizing desktop apps (2026-12-16)
+
+- **Root cause:** `TouchpadActivity` used `requestedOrientation` (startup pref, rotate button, Game auto-rotate/restore, physical sensor), rotating default display 0. HyperOS/MIUI `MiuiFreeformModeController` (in SystemUI WMShell) reacts to display-0 rotation/configuration changes and loops its global `mFreeformTaskIdsInZOrder` list without filtering by display, rewriting tracked secondary-display tasks to phone-aspect bounds (`adjustBoundsForDisplayChange`). Tasks launched with bare `am start --display 10` start in mode 5 (display 10 defaults to freeform) and stay stale-tracked even after Desk sets mode 6; Desk `ActivityOptions` launches (`launchDisplayId` + `launchBounds` + `android.activity.windowingMode=6`) avoid tracking. No Settings flag or Binder API clears stale tracking in place; the only clean state-preserving migration is the fullscreen bridge cycle (mode 1 with display full bounds → WMShell removes tracking → mode 6 + bounds + freeform scale reset + `resizeTask`).
+- **Fix layers now on `main`:**
+  1. `TouchpadActivity` is locked (`screenOrientation="locked"`, `resizeableActivity="false"`) and never writes `requestedOrientation`; logical orientation + rotated stage in `TouchpadOrientation`/`contentHost`/`stage`, mapped logical insets, `OrientationEventListener` for AUTO, in-stage deck dropdown, IME routing to landscape KB when rotated. Game still auto-rotates logically to landscape and exits to landscape KB.
+  2. `Desk` launch paths unified in `LaunchPolicy`/startWindow (always display + bounds + mode 6), `Notifs` external-display mode 6, `scripts/desktop-mode.sh` mode 6, `ShellServer.sanitize` bounded fullscreen-bridge migration on adopt (`tasks()` exposes `topCls` separate from base `pkg`; safe clean relaunch only for launcher-root deep tasks fallback).
+  3. `DeskGuard`/`DeskGuardPolicy` bounded recovery on display-0 rotation/config (commanded bounds snapshots, debounced probes, batched `resize_batch`, 2s absent grace, bounded auto-minimize/size holds) plus typed `DisplaySig` in `DeskService` (no Desk/Bridge teardown on display-0 or refresh-only changes; Bridge resizes in place on monitor geometry changes); fullscreen window rule is open-only (`fresh` + once per task) and covered by recovery.
+- **Live verification on `af3c5db2` (Xiaomi 2512BPNDAG, HyperOS 3 Android 16, 1200x2608, scrcpy display 10 1280x720/160 without uhid flags):**
+  - Touchpad portrait↔landscape and Game auto-rotate/Back leave display 0 at `ROTATION_0` and desktop task bounds/modes identical; zero `MiuiFreeformModeController: onDisplayChange fromRotation`/`adjustBoundsForDisplayChange` logs.
+  - DroidDeck (manual bare launch) was adopted/sanitized to mode 6, `freeform task num: 0`; its `SessionActivity` (Frames `[6,32][1274,714]`) rendered correctly across touchpad rotations with no phone-aspect surface resize.
+  - Forcing a task to `[31,144,1231,2064]` triggered `desk guard: watchdog restored <id>:RESIZE` back to intended bounds within ~0.4s.
+  - `/tmp/opencode/verify-rotation.sh --no-launch --settle 2` and full `--pkg com.miui.calculator --manual-droiddeck --stabilize 4 --screenshot-threshold 20 --cleanup-created` passed (`VERDICT: PASS`, 51 PASS / 0 FAIL / 9 WARN from animated DroidDeck screenshots + live check note; latest artifact `/tmp/opencode/rot-verify-20261216-113710`). `./gradlew :app:testDebugUnitTest :app:assembleDebug` passes (161 tests).
+- **Critical QA gotchas for this phone:**
+  - `uiautomator dump` unbinds/destroys and rebinds `DeskService` (~1–2s), recreating Desk/TouchpadActivity and reordering tasks; never use it during rotation/window tests. Use raw `screencap` + Pillow visual detection.
+  - After installing a new APK, run `scripts/start-helper.sh` (old `omadesk_shell` lacks new commands like `sanitize`), then wait for Desk/Touchpad reconnect before baseline snapshots.
+  - On-screen touch buttons in the rotated stage are at visual coordinates; adb taps on in-app menu items (`Game`) need a short press (`input -d 0 swipe x y x y 120`, not 0ms tap).
+  - `ShellServer.sanitize` mode-1 transition makes `LaunchParamsPersister` cache `windowingMode=1` for that component; later bare launches start fullscreen then Desk adopts/tiles; Desk's explicit mode-6 launch options are unaffected. Do not `pm clear` user apps.
+  - `scripts/od gamepad_status` prints helper-wrapped `ok\tstopped` or `ok\tok:<device>`. `screencap -d 0` is invalid; use `screencap -p` for default display.

@@ -23,6 +23,8 @@ When a monitor connects and no hardware mouse is attached, Omadesk automatically
 
 ## Portrait, Landscape Keyboard & Virtual Gamepad
 
+- **How orientation works:** Omadesk locks the phone's base display orientation while the touchpad is open and rotates only the touchpad interface inside the screen. Choosing Landscape or Portrait, tapping **↻**, or using **Auto** (phone motion sensor with system auto-rotate) changes the touchpad layout without rotating the phone's display orientation. When the touchpad is in landscape mode on a portrait display, the sideways phone keyboard is replaced by Omadesk's in-app split **KB** deck.
+- **Desktop windows stay put:** switching touchpad orientation (portrait↔landscape, rotate button, startup orientation, physical Auto rotation, or Game auto-rotate) never rotates, resizes, or re-flows apps and windows on the external desktop display. Apps launched outside Omadesk that HyperOS still tracks as freeform are migrated/cleaned automatically when Desk adopts them, and Desk restores intended bounds if HyperOS rewrites a task after another phone rotation/config change.
 - **Portrait layout:** workspace pills stay top-left; the deck selector is a dropdown (Pad ▾) choosing **Pad**, **Keys** (modifier & function deck), **Media** (transport + live volume slider), **123** (numpad), or **Game** (auto-rotates into full-screen landscape gamepad). Rotate, gear (settings) and Dim sit at the top-right. The bottom bar has **Back**, **Home**, **Overview**, and **Kb** (IME); **Left/Mid/Right** mouse buttons move into the bottom of the trackpad panel. Landscape top bar adds **Back/Home/Overview** between the workspace pills and rotate/gear/Dim, and keeps the mouse buttons at top-left.
 - **Landscape split mode (`KB`):** rotates to a **16.0u ANSI 65% mechanical staggered keyboard** on the left alongside a **right-hand trackpad** with large thumb mouse buttons, or collapse into full-width **Pad** mode:
   - True staggered rows with an inverted-T arrow cluster (`PgUp`, `PgDn`, `Home`, `End`, `Del`).
@@ -38,7 +40,7 @@ When a monitor connects and no hardware mouse is attached, Omadesk automatically
 
 Tap the gear icon on the touchpad bar to open the **live tuning overlay** without leaving the desktop:
 
-- **Launch & orientation:** *Open in orientation* (`Auto`/`Landscape`/`Portrait`), *Landscape default* (default **KB**), and *Portrait default* (Pad/Keys/Media/123; KB and Game are landscape-only). The same controls live in *Settings → Phone as touchpad → Launch & orientation* and apply to fresh opens; rotating portrait→landscape opens the landscape default (KB) instead of Pad. *Settings → Window rules* also has **Full screen on open** for apps that should launch covering the whole display.
+- **Launch & orientation:** *Open in orientation* (`Auto`/`Landscape`/`Portrait`), *Landscape default* (default **KB**), and *Portrait default* (Pad/Keys/Media/123; KB and Game are landscape-only). The same controls live in *Settings → Phone as touchpad → Launch & orientation* and apply to fresh opens; rotating portrait→landscape opens the landscape default (KB) instead of Pad. Changing these settings or rotating the touchpad only rearranges the touchpad on the phone; desktop windows keep their size, position, and orientation. *Settings → Window rules* also has **Full screen on open** for apps that should launch covering the whole display.
 
 - **Pointer sensitivity:** `20–300%` (default `100%`)
 - **Scroll speed:** `25–250%` (default `100%`)
