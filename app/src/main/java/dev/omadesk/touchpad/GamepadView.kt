@@ -26,16 +26,17 @@ import dev.omadesk.shell.ShellClient
 import dev.omadesk.shell.ShellServer.Pointer
 import dev.omadesk.ui.C
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.atan2
-import kotlin.math.cos
 import kotlin.math.hypot
-import kotlin.math.sin
 
 /**
  * Dedicated full-screen virtual Xbox 360 hardware surface backed by `/dev/uhid`.
  *
  * Designed for eyes-up play on the external monitor:
  * - Floating-origin analog sticks with scaled radial deadzone and power curve
+ * - Optional analog-as-trackpad: a replaced left/right stick becomes a real rectangular
+ *   Steam Deck-style trackpad surface (relative cursor, tap/drag/scroll/right-click, haptics)
  * - Continuous 8-way sliding D-pad with boundary hysteresis
  * - Continuous ABXY thumb-roll cluster supporting single-thumb adjacent chording and 2-finger claw grip
  * - Pre-baked static chassis bitmap + 0fps idle draw loop for minimal CPU/GPU/thermal load
@@ -43,15 +44,15 @@ import kotlin.math.sin
 class GamepadView(
     ctx: Context,
     private val onBackToKeyboard: () -> Unit,
-    private val onCycleDim: () -> Unit,
-    private val onLongPressBlackout: () -> Unit,
     private val onOpenSettings: () -> Unit,
     private val onIdleActivity: () -> Unit,
     private val onMiniPadEnabled: () -> Unit = {},
+    private val onWakeFromBlackout: () -> Unit = {},
 ) : View(ctx) {
 
     private companion object {
         const val MAX_POINTERS = 10
+        const val MAX_MINI_POINTERS = 2
 
         const val ROLE_NONE = 0
         const val ROLE_LS = 1
@@ -68,16 +69,15 @@ class GamepadView(
         const val ROLE_START = 12
         const val ROLE_GUIDE = 13
         const val ROLE_MINI_PAD = 14
-        const val ROLE_BAY_TOGGLE = 15
         const val ROLE_TOP_BACK = 16
-        const val ROLE_TOP_PRESET = 17
-        const val ROLE_TOP_DIM = 18
-        const val ROLE_TOP_SETTINGS = 19
+        const val ROLE_TOP_SETTINGS = 17
+        const val ROLE_LEFT_PAD = 20
+        const val ROLE_RIGHT_PAD = 21
+        val TRACKPAD_ROLES = intArrayOf(ROLE_MINI_PAD, ROLE_LEFT_PAD, ROLE_RIGHT_PAD)
 
         const val GUIDE_HOLD_MS = 250L
         const val BACK_HOLD_MS = 450L
         const val DOUBLE_TAP_MS = 220L
-        const val LONG_DIM_MS = 500L
         const val RUMBLE_WATCHDOG_MS = 60_000L
 
         val FACE_CHORD_PAIRS = intArrayOf(0, 1, 1, 3, 3, 2, 2, 0)
@@ -90,6 +90,7 @@ class GamepadView(
         var downY: Float = 0f
         var lastX: Float = 0f
         var lastY: Float = 0f
+        var major: Float = 0f
         var downTime: Long = 0L
         var originX: Float = 0f
         var originY: Float = 0f
@@ -108,6 +109,11 @@ class GamepadView(
 
     private val slots = Array(MAX_POINTERS) { PointerSlot() }
     private var layout: GamepadLayout? = null
+    private var layoutPreset: GamepadPreset = GamepadPreset.XBOX
+    private var layoutEpoch: Int = 0
+    private var layoutMiniPadEnabled: Boolean = true
+    private var dpadGeom: DpadGeometry = dpadGeometry(Circle2(0f, 0f, 0f))
+    private var mappingKey: Int = -1
 
     // Safe display-cutout insets passed from TouchpadActivity
     private var insetL = 0f
@@ -130,6 +136,14 @@ class GamepadView(
     private var curLt = 0f
     private var curRt = 0f
 
+    // Additive motion contributions pushed by TouchpadActivity's MotionController: gyro aim
+    // adds to the right stick X/Y, tilt steering adds to the left stick X. They are kept
+    // separate from the physical stick state so touch events never overwrite motion and
+    // emitState() always recomputes the blended output.
+    private var motionGyroX = 0f
+    private var motionGyroY = 0f
+    private var motionTiltX = 0f
+
     // Stick visual cap state (snaps to resting center on release)
     private var lsOriginX = 0f
     private var lsOriginY = 0f
@@ -147,13 +161,127 @@ class GamepadView(
     private var rsClickLit = false
     private var lastRsTapUp = 0L
 
-    // Mini-trackpad fractional accumulator inside lower-center bay
-    private var miniRemX = 0f
-    private var miniRemY = 0f
+    // Mini-trackpad pointer buffer + right-stick output
+    private val miniXs = FloatArray(MAX_POINTERS)
+    private val miniYs = FloatArray(MAX_POINTERS)
+    private val miniMajors = FloatArray(MAX_POINTERS)
+    private var miniTargetIndex = -1
+    private var miniStickX = 0f
+    private var miniStickY = 0f
 
-    // Timed holds (Guide 250ms, Back lock/unlock 450ms, Dim long-press 500ms)
+    private val miniSink = object : TrackpadSink {
+        override fun move(dx: Int, dy: Int) {
+            ShellClient.pointer(Pointer.MOVE, dx, dy)
+        }
+
+        override fun scroll(v: Int, h: Int) {
+            ShellClient.pointer(Pointer.SCROLL, v, h)
+        }
+
+        override fun button(code: Int, down: Boolean) {
+            ShellClient.pointer(Pointer.BUTTON, code, if (down) 1 else 0)
+        }
+
+        override fun stick(x: Float, y: Float) {
+            // A right analog stick replaced by a trackpad stays centered; the center bay in
+            // Right stick mode must not silently re-enable the replaced right stick axes.
+            if (layout?.rightTrackpadRect != null) return
+            miniStickX = x
+            miniStickY = y
+            if (!rsActive) {
+                curRx = x
+                curRy = y
+                emitState()
+                invalidate()
+            }
+        }
+
+        override fun haptic(kind: Int) {
+            handleTrackpadHaptic(kind)
+        }
+    }
+
+    private val miniTrackpad = GamepadTrackpad(miniSink)
+
+    // Analog-as-trackpad zones reuse GamepadTrackpad but always run in mouse mode, even when
+    // the center bay is configured as a right stick. They only emit virtual pointer events.
+    private val leftSink = object : TrackpadSink {
+        override fun move(dx: Int, dy: Int) {
+            ShellClient.pointer(Pointer.MOVE, dx, dy)
+        }
+
+        override fun scroll(v: Int, h: Int) {
+            ShellClient.pointer(Pointer.SCROLL, v, h)
+        }
+
+        override fun button(code: Int, down: Boolean) {
+            ShellClient.pointer(Pointer.BUTTON, code, if (down) 1 else 0)
+        }
+
+        override fun stick(x: Float, y: Float) {
+            // Analog trackpads never drive a stick.
+        }
+
+        override fun haptic(kind: Int) {
+            handleTrackpadHaptic(kind)
+        }
+    }
+
+    private val rightSink = object : TrackpadSink {
+        override fun move(dx: Int, dy: Int) {
+            ShellClient.pointer(Pointer.MOVE, dx, dy)
+        }
+
+        override fun scroll(v: Int, h: Int) {
+            ShellClient.pointer(Pointer.SCROLL, v, h)
+        }
+
+        override fun button(code: Int, down: Boolean) {
+            ShellClient.pointer(Pointer.BUTTON, code, if (down) 1 else 0)
+        }
+
+        override fun stick(x: Float, y: Float) {
+            // Analog trackpads never drive a stick.
+        }
+
+        override fun haptic(kind: Int) {
+            handleTrackpadHaptic(kind)
+        }
+    }
+
+    private val leftTrackpadModel = GamepadTrackpad(leftSink).apply {
+        outputMode = GamepadTrackpad.MODE_MOUSE
+    }
+
+    private val rightTrackpadModel = GamepadTrackpad(rightSink).apply {
+        outputMode = GamepadTrackpad.MODE_MOUSE
+    }
+
+    private fun handleTrackpadHaptic(kind: Int) {
+        when (kind) {
+            GamepadTrackpad.HAPTIC_TICK -> haptic(HapticEvent.TICK)
+            GamepadTrackpad.HAPTIC_CLICK -> haptic(HapticEvent.BTN_DOWN)
+            GamepadTrackpad.HAPTIC_SNAP -> {
+                haptic(HapticEvent.SNAP)
+                invalidate()
+            }
+        }
+    }
+
+    private val miniFrame = object : Runnable {
+        override fun run() {
+            val now = SystemClock.uptimeMillis()
+            miniTrackpad.onFrame(now)
+            leftTrackpadModel.onFrame(now)
+            rightTrackpadModel.onFrame(now)
+            if (miniTrackpad.needsFrames || leftTrackpadModel.needsFrames || rightTrackpadModel.needsFrames) {
+                postOnAnimation(this)
+            }
+        }
+    }
+
+    // Timed holds (Guide 250ms, Back lock/unlock 450ms)
     private var guidePointerId = -1
-    private var dimStartMs = 0L
     private var guideStartMs = 0L
     private var guideFired = false
 
@@ -161,25 +289,24 @@ class GamepadView(
     private var backStartMs = 0L
     private var backFired = false
 
-    private var dimPointerId = -1
-    private var dimLongFired = false
-
     private var lastDetentHapticMs = 0L
 
-    // Pre-allocated offscreen chassis bitmap cache (only fields baked into the bitmap)
+    // Pre-allocated offscreen chassis bitmap cache (keyed on layout provenance, not live Prefs)
     private var chassisBmp: Bitmap? = null
+    private var retiredChassisBmp: Bitmap? = null
     private var chassisW = -1
     private var chassisH = -1
     private var chassisInsetL = 0f
     private var chassisInsetT = 0f
     private var chassisInsetR = 0f
     private var chassisInsetB = 0f
-    private var chassisPreset = -1
+    private var chassisPresetOrdinal = -1
+    private var chassisEpoch = -1
     private var chassisOledStage = -1
     private var chassisThemeId: String? = null
+    private var chassisBayPresent = false
 
     // Paints & reusable primitives (zero allocations in onDraw)
-    private val monoRegular = Typeface.MONOSPACE
     private val monoBold = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -187,14 +314,10 @@ class GamepadView(
         textAlign = Paint.Align.CENTER
         typeface = monoBold
     }
-    private val subTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textAlign = Paint.Align.CENTER
-        typeface = monoRegular
-    }
     private val fm = Paint.FontMetrics()
     private val rectF = RectF()
     private val path = Path()
-    private val telemetrySb = StringBuilder(48)
+    private val stickCapOut = FloatArray(2)
 
     // Haptics (Android 13+ linear primitives with clean HapticFeedbackConstants fallback)
     private val vibrator: Vibrator? = try {
@@ -242,7 +365,10 @@ class GamepadView(
         val w = weak.coerceIn(0, 100)
         val level = maxOf(s, w)
         val v = vibrator
-        if (level <= 0 || !Prefs.touchpadHaptics || v == null || !v.hasVibrator() || systemVibratesInputDevices()) {
+        val hasVibrator = try {
+            v != null && v.hasVibrator()
+        } catch (_: Throwable) { false }
+        if (!HapticsPolicy.rumbleEnabled(Prefs.gamepadRumble, level, hasVibrator, systemVibratesInputDevices()) || v == null) {
             stopRumble()
             return
         }
@@ -306,20 +432,7 @@ class GamepadView(
                     invalidate()
                 }
             }
-            if (dimPointerId != -1 && !dimLongFired) {
-                needMore = true
-                invalidate()
-            }
             if (needMore) postDelayed(this, 32L)
-        }
-    }
-
-    private val dimLongPressTask = Runnable {
-        if (dimPointerId != -1 && !dimLongFired) {
-            dimLongFired = true
-            haptic(HapticEvent.SNAP)
-            if (hasHeldControlExcept(dimPointerId)) cancelAll()
-            onLongPressBlackout()
         }
     }
 
@@ -327,8 +440,7 @@ class GamepadView(
         removeCallbacks(holdRefreshTask)
         val guidePending = guidePointerId != -1 && !guideFired
         val backPending = backPointerId != -1 && !backFired
-        val dimPending = dimPointerId != -1 && !dimLongFired
-        if (guidePending || backPending || dimPending) postDelayed(holdRefreshTask, 32L)
+        if (guidePending || backPending) postDelayed(holdRefreshTask, 32L)
     }
 
     private enum class HapticEvent {
@@ -336,7 +448,7 @@ class GamepadView(
     }
 
     private fun haptic(ev: HapticEvent) {
-        if (!Prefs.touchpadHaptics || rumbleActive) return
+        if (!HapticsPolicy.localEnabled(Prefs.touchpadHaptics, rumbleActive)) return
         if (supportsPrimitives) {
             val v = vibrator
             if (v != null) {
@@ -385,6 +497,8 @@ class GamepadView(
         if (insetL != l || insetT != t || insetR != r || insetB != b) {
             insetL = l; insetT = t; insetR = r; insetB = b
             recomputeLayout()
+            syncTrackpadConfig()
+            syncTrackpadBounds()
             invalidate()
         }
     }
@@ -403,21 +517,81 @@ class GamepadView(
         }
     }
 
+    fun isHidReady(): Boolean = hidReady
+
+    private fun finiteUnit(v: Float): Float = if (v.isFinite()) v.coerceIn(-1f, 1f) else 0f
+
+    /**
+     * Feed additive motion controls: gyro aim (right stick X/Y) and tilt steering (left stick X).
+     * Sensor samples arrive at about 50 Hz, so each real change emits one HID state immediately;
+     * unchanged values (including still sensors) are ignored. Zeroing through this method stops
+     * motion without touching the physical sticks, and works even when an analog region has been
+     * replaced by a trackpad (its physical axes are centered, motion still drives the target).
+     */
+    fun setMotionInputs(gyroX: Float, gyroY: Float, tiltX: Float) {
+        val gx = finiteUnit(gyroX)
+        val gy = finiteUnit(gyroY)
+        val tx = finiteUnit(tiltX)
+        if (abs(gx - motionGyroX) < 1e-4f &&
+            abs(gy - motionGyroY) < 1e-4f &&
+            abs(tx - motionTiltX) < 1e-4f
+        ) return
+        motionGyroX = gx
+        motionGyroY = gy
+        motionTiltX = tx
+        emitState()
+    }
+
     fun refreshConfig() {
+        if (!Prefs.gamepadRumble) stopRumble()
         val unlatched = !Prefs.gamepadL3Latch && l3Latched
         if (unlatched) l3Latched = false
+        val prevMapping = mappingKey
+        val oldLayout = layout
+        syncTrackpadConfig()
         recomputeLayout()
-        if (unlatched) emitState()
+        syncTrackpadBounds()
+        releaseAllTrackpadSlots()
+        val newMapping = currentMappingKey()
+        val mappingChanged = prevMapping != -1 && prevMapping != newMapping
+        if (mappingChanged) cancelAll()
+        // Disabled motion channels are cleared defensively so a stale sample can never linger.
+        var motionCleared = false
+        if (!Prefs.gamepadGyroAim && (motionGyroX != 0f || motionGyroY != 0f)) {
+            motionGyroX = 0f; motionGyroY = 0f; motionCleared = true
+        }
+        if (!Prefs.gamepadTiltSteer && motionTiltX != 0f) {
+            motionTiltX = 0f; motionCleared = true
+        }
+        mappingKey = newMapping
+        if (unlatched || mappingChanged || layout != oldLayout || motionCleared) emitState()
         invalidate()
     }
 
-    private fun activePreset(): GamepadPreset = GamepadPreset.entries[Prefs.gamepadPreset]
-    private fun activeCurve(): StickCurve = StickCurve.entries[Prefs.gamepadCurve]
-    private fun activeTriggerMode(): TriggerMode = TriggerMode.entries[Prefs.gamepadTriggerMode]
-    private fun activeDpadBias(): DpadBias = DpadBias.entries[Prefs.gamepadDpadBias]
+    private fun activePreset(): GamepadPreset =
+        GamepadPreset.entries.getOrElse(Prefs.gamepadPreset) { GamepadPreset.XBOX }
 
-    private fun recomputeLayout() {
+    private fun activeCurve(): StickCurve =
+        StickCurve.entries.getOrElse(Prefs.gamepadCurve) { StickCurve.BALANCED }
+
+    private fun activeTriggerMode(): TriggerMode =
+        TriggerMode.entries.getOrElse(Prefs.gamepadTriggerMode) { TriggerMode.QUICK_FULL }
+
+    private fun activeDpadBias(): DpadBias =
+        DpadBias.entries.getOrElse(Prefs.gamepadDpadBias) { DpadBias.EIGHT_WAY }
+
+    private fun currentMappingKey(): Int {
+        var k = activePreset().ordinal
+        k = k * 2 + (if (Prefs.gamepadSwapShoulders) 1 else 0)
+        k = k * 2 + (if (Prefs.gamepadMiniPad) 1 else 0)
+        k = k * 2 + Prefs.gamepadMiniPadMode.coerceIn(0, 1)
+        k = k * 4 + Prefs.gamepadAnalogTrackpad.coerceIn(0, 3)
+        return k
+    }
+
+    private fun recomputeLayout(cancelOnChange: Boolean = true) {
         if (width <= 0 || height <= 0) return
+        val preset = activePreset()
         val l = GamepadLayout.compute(
             width = width.toFloat(),
             height = height.toFloat(),
@@ -425,23 +599,115 @@ class GamepadView(
             insetT = insetT,
             insetR = insetR,
             insetB = insetB,
-            preset = activePreset(),
+            preset = preset,
             swapShoulders = Prefs.gamepadSwapShoulders,
+            trackpadEnabled = Prefs.gamepadMiniPad,
+            padButton = false,
+            analogTrackpad = Prefs.gamepadAnalogTrackpad,
         )
+        val old = layout
+        val oldPreset = layoutPreset
+        val oldMiniPad = layoutMiniPadEnabled
         layout = l
-        if (lsActive || rsActive) {
-            // Layout moved (insets/config/size change): release active pointers and re-anchor cleanly.
+        layoutPreset = preset
+        layoutMiniPadEnabled = Prefs.gamepadMiniPad
+        if (old == null || old != l || oldPreset != preset || oldMiniPad != layoutMiniPadEnabled) {
+            layoutEpoch++
+        }
+        dpadGeom = dpadGeometry(l.dpad)
+        if (old != null && old != l && cancelOnChange) {
+            // Layout geometry changed: release active pointers and re-anchor cleanly.
             cancelAll()
         }
-        lsOriginX = l.leftStick.cx; lsOriginY = l.leftStick.cy
-        lsKnobX = l.leftStick.cx; lsKnobY = l.leftStick.cy
-        rsOriginX = l.rightStick.cx; rsOriginY = l.rightStick.cy
-        rsKnobX = l.rightStick.cx; rsKnobY = l.rightStick.cy
+        if (!lsActive) {
+            lsOriginX = l.leftStick.cx; lsOriginY = l.leftStick.cy
+            lsKnobX = l.leftStick.cx; lsKnobY = l.leftStick.cy
+        }
+        if (!rsActive) {
+            rsOriginX = l.rightStick.cx; rsOriginY = l.rightStick.cy
+            rsKnobX = l.rightStick.cx; rsKnobY = l.rightStick.cy
+        }
+    }
+
+    private fun applyPointerConfig(t: GamepadTrackpad) {
+        t.density = resources.displayMetrics.density
+        t.sensitivityPct = Prefs.touchpadSensitivity
+        t.acceleration = Prefs.touchpadAccel
+        t.naturalScroll = Prefs.touchpadNaturalScroll
+        t.scrollSpeedPct = Prefs.touchpadScrollSpeed
+        t.inertia = Prefs.touchpadInertia
+        t.tapClick = Prefs.touchpadTapClick
+        t.applyConfig()
+    }
+
+    private fun syncTrackpadConfig() {
+        val densityNow = resources.displayMetrics.density
+        miniTrackpad.density = densityNow
+        miniTrackpad.sensitivityPct = Prefs.touchpadSensitivity
+        miniTrackpad.acceleration = Prefs.touchpadAccel
+        miniTrackpad.naturalScroll = Prefs.touchpadNaturalScroll
+        miniTrackpad.scrollSpeedPct = Prefs.touchpadScrollSpeed
+        miniTrackpad.inertia = Prefs.touchpadInertia
+        miniTrackpad.tapClick = Prefs.touchpadTapClick
+        miniTrackpad.deadzone = Prefs.gamepadDeadzone / 100f
+        miniTrackpad.gamma = activeCurve().gamma
+        val mode = Prefs.gamepadMiniPadMode.coerceIn(0, 1)
+        val modeChanged = miniTrackpad.outputMode != mode
+        miniTrackpad.applyConfig()
+        if (modeChanged) {
+            miniTrackpad.setMode(mode)
+            miniStickX = 0f
+            miniStickY = 0f
+            if (!rsActive) {
+                curRx = 0f
+                curRy = 0f
+            }
+            emitState()
+        }
+        applyPointerConfig(leftTrackpadModel)
+        if (leftTrackpadModel.outputMode != GamepadTrackpad.MODE_MOUSE) {
+            leftTrackpadModel.setMode(GamepadTrackpad.MODE_MOUSE)
+        }
+        applyPointerConfig(rightTrackpadModel)
+        if (rightTrackpadModel.outputMode != GamepadTrackpad.MODE_MOUSE) {
+            rightTrackpadModel.setMode(GamepadTrackpad.MODE_MOUSE)
+        }
+    }
+
+    private fun syncTrackpadBounds() {
+        val l = layout
+        val bay = l?.centerBay
+        if (bay != null) {
+            miniTrackpad.setBounds(bay.l, bay.t, bay.r, bay.b)
+        } else {
+            releaseZoneSlots(ROLE_MINI_PAD)
+        }
+        val leftRect = l?.leftTrackpadRect
+        if (leftRect != null) {
+            leftTrackpadModel.setBounds(leftRect.l, leftRect.t, leftRect.r, leftRect.b)
+        } else {
+            releaseZoneSlots(ROLE_LEFT_PAD)
+        }
+        val rightRect = l?.rightTrackpadRect
+        if (rightRect != null) {
+            rightTrackpadModel.setBounds(rightRect.l, rightRect.t, rightRect.r, rightRect.b)
+        } else {
+            releaseZoneSlots(ROLE_RIGHT_PAD)
+        }
+        if (bay == null && leftRect == null && rightRect == null) removeCallbacks(miniFrame)
+    }
+
+    private fun scheduleTrackpadFramesIfNeeded() {
+        if (!miniTrackpad.needsFrames && !leftTrackpadModel.needsFrames && !rightTrackpadModel.needsFrames) return
+        removeCallbacks(miniFrame)
+        postOnAnimation(miniFrame)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         recomputeLayout()
+        syncTrackpadConfig()
+        syncTrackpadBounds()
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
@@ -449,6 +715,7 @@ class GamepadView(
         if (visibility != VISIBLE) {
             cancelAll()
             stopRumble()
+            removeCallbacks(miniFrame)
         }
     }
 
@@ -457,17 +724,25 @@ class GamepadView(
         if (visibility != VISIBLE) {
             cancelAll()
             stopRumble()
+            removeCallbacks(miniFrame)
         }
     }
 
     override fun onDetachedFromWindow() {
         cancelAll()
         stopRumble()
-        chassisBmp?.recycle()
+        removeCallbacks(miniFrame)
+        chassisBmp?.let { if (!it.isRecycled) it.recycle() }
         chassisBmp = null
+        retiredChassisBmp?.let { if (!it.isRecycled) it.recycle() }
+        retiredChassisBmp = null
         chassisW = -1
         chassisH = -1
+        chassisEpoch = -1
+        chassisPresetOrdinal = -1
+        chassisOledStage = -1
         chassisThemeId = null
+        chassisBayPresent = false
         super.onDetachedFromWindow()
     }
 
@@ -487,24 +762,30 @@ class GamepadView(
 
     fun cancelAll() {
         removeCallbacks(holdRefreshTask)
-        removeCallbacks(dimLongPressTask)
+        removeCallbacks(miniFrame)
         for (slot in slots) {
             slot.id = -1
             slot.role = ROLE_NONE
             slot.mask = 0
             slot.value = 0f
             slot.doubleClickActive = false
+            slot.major = 0f
+            slot.moved = false
         }
         guidePointerId = -1; guideFired = false
         backPointerId = -1; backFired = false
-        dimPointerId = -1; dimLongFired = false
         l3Latched = false
         lsActive = false; rsActive = false
         lsClickLit = false; rsClickLit = false
+        miniTrackpad.reset()
+        leftTrackpadModel.reset()
+        rightTrackpadModel.reset()
+        miniStickX = 0f; miniStickY = 0f
         curButtons = 0; curDpadMask = 0
         curLx = 0f; curLy = 0f
         curRx = 0f; curRy = 0f
         curLt = 0f; curRt = 0f
+        motionGyroX = 0f; motionGyroY = 0f; motionTiltX = 0f
         layout?.let { l ->
             lsOriginX = l.leftStick.cx; lsOriginY = l.leftStick.cy
             lsKnobX = l.leftStick.cx; lsKnobY = l.leftStick.cy
@@ -541,11 +822,61 @@ class GamepadView(
     private fun hasHeldControlExcept(pid: Int): Boolean =
         lsActive || rsActive || hasOtherActivePointer(pid)
 
+    private fun roleSlotCount(role: Int): Int {
+        var c = 0
+        for (s in slots) if (s.id != -1 && s.role == role) c++
+        return c
+    }
+
+    /** Gather all active pointers for [role] into the shared trackpad buffers; returns count. */
+    private fun gatherZoneSlots(role: Int, target: PointerSlot?): Int {
+        var n = 0
+        var targetIdx = -1
+        for (s in slots) {
+            if (s.id != -1 && s.role == role) {
+                if (s === target) targetIdx = n
+                miniXs[n] = s.lastX
+                miniYs[n] = s.lastY
+                miniMajors[n] = s.major
+                n++
+            }
+        }
+        miniTargetIndex = targetIdx
+        return n
+    }
+
+    private fun clearSlot(s: PointerSlot) {
+        s.id = -1
+        s.role = ROLE_NONE
+        s.mask = 0
+        s.value = 0f
+        s.doubleClickActive = false
+        s.major = 0f
+        s.moved = false
+    }
+
+    /** Release one trackpad zone's pointer slots and reset its gesture model. */
+    private fun releaseZoneSlots(role: Int) {
+        for (s in slots) {
+            if (s.id != -1 && s.role == role) clearSlot(s)
+        }
+        when (role) {
+            ROLE_MINI_PAD -> miniTrackpad.reset()
+            ROLE_LEFT_PAD -> leftTrackpadModel.reset()
+            ROLE_RIGHT_PAD -> rightTrackpadModel.reset()
+        }
+    }
+
+    private fun releaseAllTrackpadSlots() {
+        releaseZoneSlots(ROLE_MINI_PAD)
+        releaseZoneSlots(ROLE_LEFT_PAD)
+        releaseZoneSlots(ROLE_RIGHT_PAD)
+        removeCallbacks(miniFrame)
+    }
+
     private fun hitTestRole(x: Float, y: Float, l: GamepadLayout): Int {
         // 1. Top utility strip (exact bounds; ignore a second finger on an already-held button)
         if (l.backBtn.contains(x, y, dp(3f))) return if (isRoleHeld(ROLE_TOP_BACK)) ROLE_NONE else ROLE_TOP_BACK
-        if (l.presetBtn.contains(x, y, dp(3f))) return if (isRoleHeld(ROLE_TOP_PRESET)) ROLE_NONE else ROLE_TOP_PRESET
-        if (l.dimBtn.contains(x, y, dp(3f))) return if (isRoleHeld(ROLE_TOP_DIM)) ROLE_NONE else ROLE_TOP_DIM
         if (l.settingsBtn.contains(x, y, dp(3f))) return if (isRoleHeld(ROLE_TOP_SETTINGS)) ROLE_NONE else ROLE_TOP_SETTINGS
 
         // 2. Shoulders & Triggers (generous top bevel hit)
@@ -563,12 +894,18 @@ class GamepadView(
         if (l.guideRect.contains(x, y, btnPad) && !isRoleHeld(ROLE_GUIDE)) return ROLE_GUIDE
         if (l.startRect.contains(x, y, btnPad) && !isRoleHeld(ROLE_START)) return ROLE_START
 
-        // 4. Lower-center bay toggle + mini-trackpad
+        // 4. Lower-center bay mini-trackpad + optional analog-as-trackpad zones (2 pointers each)
         if (Prefs.gamepadMiniPad) {
-            if (l.bayToggleRect?.contains(x, y, dp(6f)) == true) return if (isRoleHeld(ROLE_BAY_TOGGLE)) ROLE_NONE else ROLE_BAY_TOGGLE
-            if (l.centerBay?.contains(x, y) == true && !isRoleHeld(ROLE_MINI_PAD)) return ROLE_MINI_PAD
-        } else {
-            if (l.bayToggleRect?.contains(x, y, dp(8f)) == true) return if (isRoleHeld(ROLE_BAY_TOGGLE)) ROLE_NONE else ROLE_BAY_TOGGLE
+            val bay = l.centerBay
+            if (bay != null && bay.contains(x, y) && roleSlotCount(ROLE_MINI_PAD) < MAX_MINI_POINTERS) return ROLE_MINI_PAD
+        }
+        val leftTp = l.leftTrackpadRect
+        if (leftTp != null && leftTp.contains(x, y)) {
+            return if (roleSlotCount(ROLE_LEFT_PAD) < MAX_MINI_POINTERS) ROLE_LEFT_PAD else ROLE_NONE
+        }
+        val rightTp = l.rightTrackpadRect
+        if (rightTp != null && rightTp.contains(x, y)) {
+            return if (roleSlotCount(ROLE_RIGHT_PAD) < MAX_MINI_POINTERS) ROLE_RIGHT_PAD else ROLE_NONE
         }
 
         // 5. Primary & Secondary wing controls (Voronoi tie-break between adjacent wings)
@@ -578,13 +915,17 @@ class GamepadView(
         val rsDistSq = l.rightStick.distSq(x, y)
         val fcDistSq = l.faceCluster.distSq(x, y)
 
-        val inLs = !isRoleHeld(ROLE_LS) && l.leftStick.contains(x, y, pad)
-        val inDp = !isRoleHeld(ROLE_DPAD) && l.dpad.contains(x, y, pad)
+        val leftPadOn = l.leftTrackpadRect != null
+        val rightPadOn = l.rightTrackpadRect != null
+        val inLs = !leftPadOn && !isRoleHeld(ROLE_LS) && l.leftStick.contains(x, y, pad)
+        val dpadCapturePad = minOf(l.capturePad, l.dpad.r * 0.12f)
+        val inDp = !isRoleHeld(ROLE_DPAD) && dpadGeom.hitTest(x, y, dpadCapturePad)
         if (inLs && inDp) return if (lsDistSq <= dpDistSq) ROLE_LS else ROLE_DPAD
         if (inLs) return ROLE_LS
         if (inDp) return ROLE_DPAD
 
-        val inRs = !isRoleHeld(ROLE_RS) && l.rightStick.contains(x, y, pad)
+        // A replaced analog stick never participates in stick/face/dpad routing.
+        val inRs = !rightPadOn && !isRoleHeld(ROLE_RS) && l.rightStick.contains(x, y, pad)
         // Face cluster allows up to 2 simultaneous pointers for claw grip.
         var faceCount = 0
         for (s in slots) if (s.id != -1 && s.role == ROLE_FACE) faceCount++
@@ -597,6 +938,10 @@ class GamepadView(
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (oledStage == 2) {
+            onWakeFromBlackout()
+            return true
+        }
         val l = layout ?: return true
         val now = SystemClock.uptimeMillis()
         onIdleActivity()
@@ -623,6 +968,7 @@ class GamepadView(
                 slot.downY = y
                 slot.lastX = x
                 slot.lastY = y
+                slot.major = e.getTouchMajor(idx)
                 slot.downTime = now
                 slot.moved = false
                 slot.doubleClickActive = false
@@ -685,10 +1031,8 @@ class GamepadView(
                     ROLE_L3 -> {
                         if (Prefs.gamepadL3Latch) {
                             l3Latched = !l3Latched
-                            haptic(HapticEvent.CLICK_HEAVY)
-                        } else {
-                            haptic(HapticEvent.CLICK_HEAVY)
                         }
+                        haptic(HapticEvent.CLICK_HEAVY)
                     }
                     ROLE_R3 -> haptic(HapticEvent.CLICK_HEAVY)
                     ROLE_SELECT, ROLE_START -> haptic(HapticEvent.CONFIRM)
@@ -706,20 +1050,19 @@ class GamepadView(
                         haptic(HapticEvent.LOW_TICK)
                         rescheduleHoldRefresh()
                     }
-                    ROLE_TOP_DIM -> {
-                        dimPointerId = pid
-                        dimStartMs = now
-                        dimLongFired = false
-                        removeCallbacks(dimLongPressTask)
-                        postDelayed(dimLongPressTask, LONG_DIM_MS)
-                        rescheduleHoldRefresh()
-                        haptic(HapticEvent.LOW_TICK)
-                    }
-                    ROLE_TOP_PRESET, ROLE_TOP_SETTINGS, ROLE_BAY_TOGGLE -> {
+                    ROLE_TOP_SETTINGS -> {
                         haptic(HapticEvent.TICK)
                     }
-                    ROLE_MINI_PAD -> {
-                        miniRemX = 0f; miniRemY = 0f
+                    ROLE_MINI_PAD, ROLE_LEFT_PAD, ROLE_RIGHT_PAD -> {
+                        val model = when (role) {
+                            ROLE_LEFT_PAD -> leftTrackpadModel
+                            ROLE_RIGHT_PAD -> rightTrackpadModel
+                            else -> miniTrackpad
+                        }
+                        val n = gatherZoneSlots(role, slot)
+                        val action = if (n <= 1) GamepadTrackpad.DOWN else GamepadTrackpad.POINTER_DOWN
+                        model.onTouch(action, n, miniTargetIndex, miniXs, miniYs, miniMajors, now)
+                        scheduleTrackpadFramesIfNeeded()
                     }
                 }
                 emitState()
@@ -728,7 +1071,8 @@ class GamepadView(
             }
 
             MotionEvent.ACTION_MOVE -> {
-                var dirty = false
+                var stateDirty = false
+                var visualDirty = false
                 for (i in 0 until e.pointerCount) {
                     val pid = e.getPointerId(i)
                     val slot = findSlot(pid) ?: continue
@@ -740,11 +1084,11 @@ class GamepadView(
                     when (slot.role) {
                         ROLE_LS -> {
                             updateStickSlot(slot, x, y, l.stickTravelLeft, isLeft = true)
-                            dirty = true
+                            stateDirty = true
                         }
                         ROLE_RS -> {
                             updateStickSlot(slot, x, y, l.stickTravelRight, isLeft = false)
-                            dirty = true
+                            stateDirty = true
                         }
                         ROLE_DPAD -> {
                             val next = GamepadMath.evalDpad(
@@ -757,7 +1101,7 @@ class GamepadView(
                             if (next != slot.mask) {
                                 slot.mask = next
                                 if (next != 0) haptic(HapticEvent.TICK)
-                                dirty = true
+                                stateDirty = true
                             }
                         }
                         ROLE_FACE -> {
@@ -770,7 +1114,7 @@ class GamepadView(
                                 slot.mask = next
                                 if (added != 0) haptic(HapticEvent.BTN_DOWN)
                                 else if (removed != 0) haptic(HapticEvent.BTN_UP)
-                                dirty = true
+                                stateDirty = true
                             }
                         }
                         ROLE_GUIDE -> {
@@ -783,7 +1127,7 @@ class GamepadView(
                                 slot.mask = 0
                                 slot.value = 0f
                                 slot.doubleClickActive = false
-                                dirty = true
+                                stateDirty = true
                             }
                         }
                         ROLE_TOP_BACK -> {
@@ -796,21 +1140,7 @@ class GamepadView(
                                 slot.mask = 0
                                 slot.value = 0f
                                 slot.doubleClickActive = false
-                                dirty = true
-                            }
-                        }
-                        ROLE_TOP_DIM -> {
-                            if (pid == dimPointerId && !l.dimBtn.contains(x, y, dp(12f))) {
-                                removeCallbacks(dimLongPressTask)
-                                rescheduleHoldRefresh()
-                                dimPointerId = -1
-                                dimLongFired = false
-                                slot.id = -1
-                                slot.role = ROLE_NONE
-                                slot.mask = 0
-                                slot.value = 0f
-                                slot.doubleClickActive = false
-                                dirty = true
+                                stateDirty = true
                             }
                         }
                         ROLE_L2, ROLE_R2 -> {
@@ -830,35 +1160,37 @@ class GamepadView(
                                         lastDetentHapticMs = now
                                         haptic(if (zone == 3) HapticEvent.RIM_THUD else HapticEvent.TICK)
                                     }
-                                    dirty = true
+                                    stateDirty = true
                                 }
                             }
                         }
-                        ROLE_MINI_PAD -> {
-                            val dx = x - slot.lastX
-                            val dy = y - slot.lastY
+                        ROLE_MINI_PAD, ROLE_LEFT_PAD, ROLE_RIGHT_PAD -> {
                             slot.lastX = x
                             slot.lastY = y
-                            if (slot.moved) {
-                                val speedDp = hypot(dx, dy) / density
-                                val gain = TouchpadMath.pointerGain(speedDp, Prefs.touchpadSensitivity, Prefs.touchpadAccel)
-                                miniRemX += dx * gain
-                                miniRemY += dy * gain
-                                val ix = miniRemX.toInt()
-                                val iy = miniRemY.toInt()
-                                if (ix != 0 || iy != 0) {
-                                    ShellClient.pointer(Pointer.MOVE, ix, iy)
-                                    miniRemX -= ix
-                                    miniRemY -= iy
-                                }
-                            }
+                            slot.major = e.getTouchMajor(i)
+                            visualDirty = true
                         }
                     }
                 }
-                if (dirty) {
-                    emitState()
-                    invalidate()
+                var padMoved = false
+                for (role in TRACKPAD_ROLES) {
+                    if (roleSlotCount(role) > 0) {
+                        val model = when (role) {
+                            ROLE_LEFT_PAD -> leftTrackpadModel
+                            ROLE_RIGHT_PAD -> rightTrackpadModel
+                            else -> miniTrackpad
+                        }
+                        val n = gatherZoneSlots(role, null)
+                        model.onTouch(GamepadTrackpad.MOVE, n, -1, miniXs, miniYs, miniMajors, now)
+                        padMoved = true
+                    }
                 }
+                if (padMoved) {
+                    visualDirty = true
+                    scheduleTrackpadFramesIfNeeded()
+                }
+                if (stateDirty) emitState()
+                if (stateDirty || visualDirty) invalidate()
                 return true
             }
 
@@ -907,45 +1239,25 @@ class GamepadView(
                             }
                         }
                     }
-                    ROLE_TOP_PRESET -> {
-                        if (l.presetBtn.contains(x, y, dp(8f))) {
-                            if (hasHeldControlExcept(pid)) cancelAll()
-                            Prefs.gamepadPreset = (Prefs.gamepadPreset + 1) % GamepadPreset.entries.size
-                            recomputeLayout()
-                        }
-                    }
-                    ROLE_TOP_DIM -> {
-                        if (pid == dimPointerId) {
-                            removeCallbacks(dimLongPressTask)
-                            rescheduleHoldRefresh()
-                            dimPointerId = -1
-                            if (!dimLongFired && l.dimBtn.contains(x, y, dp(8f))) {
-                                if (hasHeldControlExcept(pid)) cancelAll()
-                                onCycleDim()
-                            }
-                            dimLongFired = false
-                        }
-                    }
                     ROLE_TOP_SETTINGS -> {
                         if (l.settingsBtn.contains(x, y, dp(8f))) {
                             if (hasHeldControlExcept(pid)) cancelAll()
                             onOpenSettings()
                         }
                     }
-                    ROLE_BAY_TOGGLE -> {
-                        if (l.bayToggleRect?.contains(x, y, dp(8f)) == true) {
-                            val enabling = !Prefs.gamepadMiniPad
-                            Prefs.gamepadMiniPad = enabling
-                            if (enabling) onMiniPadEnabled()
-                            haptic(HapticEvent.SNAP)
+                    ROLE_MINI_PAD, ROLE_LEFT_PAD, ROLE_RIGHT_PAD -> {
+                        slot.lastX = x
+                        slot.lastY = y
+                        slot.major = e.getTouchMajor(idx)
+                        val model = when (role) {
+                            ROLE_LEFT_PAD -> leftTrackpadModel
+                            ROLE_RIGHT_PAD -> rightTrackpadModel
+                            else -> miniTrackpad
                         }
-                    }
-                    ROLE_MINI_PAD -> {
-                        if (!hadMove && elapsed < 260L) {
-                            ShellClient.pointer(Pointer.BUTTON, 272, 1)
-                            ShellClient.pointer(Pointer.BUTTON, 272, 0)
-                            haptic(HapticEvent.BTN_DOWN)
-                        }
+                        val n = gatherZoneSlots(role, slot)
+                        val action = if (n <= 1) GamepadTrackpad.UP else GamepadTrackpad.POINTER_UP
+                        model.onTouch(action, n, miniTargetIndex, miniXs, miniYs, miniMajors, now)
+                        scheduleTrackpadFramesIfNeeded()
                     }
                 }
 
@@ -954,12 +1266,17 @@ class GamepadView(
                 slot.mask = 0
                 slot.value = 0f
                 slot.doubleClickActive = false
+                slot.major = 0f
+                slot.moved = false
                 emitState()
                 invalidate()
                 return true
             }
 
             MotionEvent.ACTION_CANCEL -> {
+                miniTrackpad.reset()
+                leftTrackpadModel.reset()
+                rightTrackpadModel.reset()
                 cancelAll()
                 return true
             }
@@ -1079,7 +1396,13 @@ class GamepadView(
         }
 
         if (!lsFound) { curLx = 0f; curLy = 0f }
-        if (!rsFound) { curRx = 0f; curRy = 0f }
+        if (!rsFound) {
+            if (layout?.rightTrackpadRect != null) {
+                curRx = 0f; curRy = 0f
+            } else {
+                curRx = miniStickX; curRy = miniStickY
+            }
+        }
         lsClickLit = lsClick
         rsClickLit = rsClick
         curButtons = btns and GamepadHid.VALID_BUTTON_MASK
@@ -1087,8 +1410,15 @@ class GamepadView(
         curLt = lt
         curRt = rt
 
-        val packedL = GamepadHid.stickVecToU16(curLx, curLy)
-        val packedR = GamepadHid.stickVecToU16(curRx, curRy)
+        // Additive motion: tilt steering joins the left stick X, gyro aiming joins the right
+        // stick X/Y. Both are computed here from the physical base so a touch update, trackpad
+        // replacement, or center-bay right-stick input can never clobber the motion part.
+        val outLx = MotionControls.combineStick(curLx, motionTiltX)
+        val outRx = MotionControls.combineStick(curRx, motionGyroX)
+        val outRy = MotionControls.combineStick(curRy, motionGyroY)
+        // stickVecToU16 normalizes and clamps the final 2D vector into the unit circle.
+        val packedL = GamepadHid.stickVecToU16(outLx, curLy)
+        val packedR = GamepadHid.stickVecToU16(outRx, outRy)
         ShellClient.gamepad(
             buttons = curButtons,
             hat = GamepadHid.hatFromMask(curDpadMask),
@@ -1105,20 +1435,27 @@ class GamepadView(
 
     private fun ensureChassisBitmap(l: GamepadLayout): Bitmap? {
         if (width <= 0 || height <= 0) return null
-        val preset = Prefs.gamepadPreset
         val themeId = C.theme.id
         val stealthKey = if (oledStage == 2) 2 else 0
+        val bayPresent = l.centerBay != null
         val existing = chassisBmp
         if (existing != null && !existing.isRecycled &&
             width == chassisW && height == chassisH &&
             insetL == chassisInsetL && insetT == chassisInsetT &&
             insetR == chassisInsetR && insetB == chassisInsetB &&
-            preset == chassisPreset && stealthKey == chassisOledStage &&
-            themeId == chassisThemeId
+            layoutEpoch == chassisEpoch &&
+            layoutPreset.ordinal == chassisPresetOrdinal &&
+            stealthKey == chassisOledStage &&
+            themeId == chassisThemeId &&
+            bayPresent == chassisBayPresent
         ) return existing
 
-        existing?.recycle()
-        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val bmp = try {
+            Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        } catch (_: OutOfMemoryError) {
+            return existing?.takeIf { !it.isRecycled }
+        }
+        bmp.setHasAlpha(false)
         val c = Canvas(bmp)
         val stealth = oledStage == 2
 
@@ -1154,8 +1491,40 @@ class GamepadView(
             c.drawLine(circle.cx - circle.r, circle.cy, circle.cx - circle.r + tick, circle.cy, strokePaint)
             c.drawLine(circle.cx + circle.r - tick, circle.cy, circle.cx + circle.r, circle.cy, strokePaint)
         }
-        drawStickWell(l.leftStick)
-        drawStickWell(l.rightStick)
+
+        // Replaced analog stick: rounded-rectangle trackpad surface (well fill, 1dp border,
+        // subtle dot-grid, no text) instead of a circular stick well.
+        fun drawTrackpadWell(rect: Rect2) {
+            val rad = minOf(rect.w, rect.h) * 0.10f
+            rectF.set(rect.l, rect.t, rect.r, rect.b)
+            fillPaint.color = well
+            c.drawRoundRect(rectF, rad, rad, fillPaint)
+            strokePaint.color = stroke
+            strokePaint.strokeWidth = dp(1f)
+            c.drawRoundRect(rectF, rad, rad, strokePaint)
+            if (!stealth) {
+                path.reset()
+                path.addRoundRect(rectF, rad, rad, Path.Direction.CW)
+                c.save()
+                c.clipPath(path)
+                fillPaint.color = withAlpha(dim, 45)
+                val step = dp(12f)
+                var py = rect.t + step * 0.75f
+                while (py < rect.b - dp(3f)) {
+                    var px = rect.l + step * 0.75f
+                    while (px < rect.r - dp(3f)) {
+                        c.drawRect(px, py, px + dp(1.2f), py + dp(1.2f), fillPaint)
+                        px += step
+                    }
+                    py += step
+                }
+                c.restore()
+            }
+        }
+        val leftTp = l.leftTrackpadRect
+        if (leftTp != null) drawTrackpadWell(leftTp) else drawStickWell(l.leftStick)
+        val rightTp = l.rightTrackpadRect
+        if (rightTp != null) drawTrackpadWell(rightTp) else drawStickWell(l.rightStick)
 
         // D-pad circular recess
         fillPaint.color = well
@@ -1174,7 +1543,7 @@ class GamepadView(
         strokePaint.color = withAlpha(dim, if (stealth) 28 else 75)
         c.drawCircle(l.faceCluster.cx, l.faceCluster.cy, orbitR, strokePaint)
 
-        // Lower-center telemetry / mini-trackpad bay
+        // Lower-center bay frame/recess + subtle dot-grid (baked once, 0 runtime cost)
         l.centerBay?.let { bay ->
             rectF.set(bay.l, bay.t, bay.r, bay.b)
             fillPaint.color = well
@@ -1183,8 +1552,7 @@ class GamepadView(
             strokePaint.strokeWidth = dp(1f)
             c.drawRect(rectF, strokePaint)
 
-            // Crisp micro dot-grid inside bay (baked once, 0 runtime cost)
-            if (!stealth) {
+            if (!stealth && layoutMiniPadEnabled) {
                 fillPaint.color = withAlpha(dim, 45)
                 val step = dp(12f)
                 var py = bay.t + step
@@ -1199,6 +1567,9 @@ class GamepadView(
             }
         }
 
+        // Retire the previous bitmap safely: keep it alive until the next bake, never recycle in-flight.
+        retiredChassisBmp?.let { if (!it.isRecycled) it.recycle() }
+        retiredChassisBmp = existing
         chassisBmp = bmp
         chassisW = width
         chassisH = height
@@ -1206,9 +1577,11 @@ class GamepadView(
         chassisInsetT = insetT
         chassisInsetR = insetR
         chassisInsetB = insetB
-        chassisPreset = preset
-        chassisOledStage = if (oledStage == 2) 2 else 0
+        chassisPresetOrdinal = layoutPreset.ordinal
+        chassisEpoch = layoutEpoch
+        chassisOledStage = stealthKey
         chassisThemeId = themeId
+        chassisBayPresent = bayPresent
         return bmp
     }
 
@@ -1222,13 +1595,6 @@ class GamepadView(
             canvas.drawColor(if (stealth) Color.BLACK else C.bg.toArgb())
         }
 
-        // Deadzone reference rings are dynamic so live deadzone slider previews never rebuild the chassis bitmap
-        val chassisDim = if (stealth) withAlpha(C.dim.toArgb(), 56) else withAlpha(C.dim.toArgb(), 145)
-        strokePaint.color = withAlpha(chassisDim, if (stealth) 30 else 65)
-        strokePaint.strokeWidth = dp(1f)
-        canvas.drawCircle(l.leftStick.cx, l.leftStick.cy, l.stickTravelLeft * (Prefs.gamepadDeadzone / 100f), strokePaint)
-        canvas.drawCircle(l.rightStick.cx, l.rightStick.cy, l.stickTravelRight * (Prefs.gamepadDeadzone / 100f), strokePaint)
-
         val accent = if (stealth) withAlpha(C.accent.toArgb(), 180) else C.accent.toArgb()
         val onAccent = if (stealth) withAlpha(C.text.toArgb(), 245) else C.onAccent.toArgb()
         val surface = if (stealth) Color.BLACK else C.surface.toArgb()
@@ -1241,12 +1607,9 @@ class GamepadView(
 
         val now = SystemClock.uptimeMillis()
 
-        // 1. Top utility strip
+        // 1. Top utility strip: Back (tap exit, hold 450ms lock) + Settings only
         val backProg = if (backPointerId != -1 && !backFired) ((now - backStartMs).toFloat() / BACK_HOLD_MS).coerceIn(0f, 1f) else 0f
-        val dimProg = if (dimPointerId != -1 && !dimLongFired) ((now - dimStartMs).toFloat() / LONG_DIM_MS).coerceIn(0f, 1f) else 0f
         drawPill(canvas, l.backBtn, if (locked) "LOCKED" else "← KB", locked, field, accent, stroke, text, onAccent, dp(10.5f), backProg)
-        drawPill(canvas, l.presetBtn, activePreset().shortLabel, false, surface, accent, stroke, text, onAccent, dp(10.5f))
-        drawPill(canvas, l.dimBtn, when { stealth -> "OLED"; oledStage == 1 -> "Dim"; else -> "Lit" }, oledStage == 1 || oledStage == 2, surface, accent, stroke, text, onAccent, dp(10.5f), dimProg)
         drawPill(canvas, l.settingsBtn, "SET", false, surface, accent, stroke, text, onAccent, dp(9.5f))
 
         // Tiny HID connection status pip right of Back label
@@ -1254,8 +1617,9 @@ class GamepadView(
         canvas.drawRect(l.backBtn.l + dp(4f), l.backBtn.t + dp(4f), l.backBtn.l + dp(8f), l.backBtn.t + dp(8f), fillPaint)
 
         // 2. Shoulders & Analog Triggers
-        drawTrigger(canvas, l.l2Rect, "L2", curLt, chamferLeft = !Prefs.gamepadSwapShoulders, chamferRight = false, surface, accent, stroke, text, onAccent, dim)
-        drawTrigger(canvas, l.r2Rect, "R2", curRt, chamferLeft = false, chamferRight = !Prefs.gamepadSwapShoulders, surface, accent, stroke, text, onAccent, dim)
+        val swap = Prefs.gamepadSwapShoulders
+        drawTrigger(canvas, l.l2Rect, "L2", curLt, chamferLeft = !swap, chamferRight = false, surface, accent, stroke, text, onAccent, dim)
+        drawTrigger(canvas, l.r2Rect, "R2", curRt, chamferLeft = false, chamferRight = !swap, surface, accent, stroke, text, onAccent, dim)
         drawPill(canvas, l.l1Rect, "L1", (curButtons and GamepadHid.BTN_L1) != 0, surface, accent, stroke, text, onAccent, dp(12f))
         drawPill(canvas, l.r1Rect, "R1", (curButtons and GamepadHid.BTN_R1) != 0, surface, accent, stroke, text, onAccent, dp(12f))
 
@@ -1268,79 +1632,97 @@ class GamepadView(
         drawPill(canvas, l.startRect, "≡", (curButtons and GamepadHid.BTN_START) != 0, surface, accent, stroke, text, onAccent, dp(13f))
 
         // 4. D-Pad cross
-        drawDpad(canvas, l.dpad, curDpadMask, surface, accent, stroke, text, onAccent)
+        drawDpad(canvas, dpadGeom, curDpadMask, surface, accent, stroke, text, onAccent)
 
         // 5. ABXY Face Buttons + chord bridge line
         drawFaceCluster(canvas, l, curButtons, surface, accent, stroke, text, onAccent)
 
-        // 6. Analog Sticks
-        drawStick(canvas, l.leftStick, lsOriginX, lsOriginY, lsKnobX, lsKnobY, curLx, curLy, lsActive, lsClickLit, "L", "L3", surface, accent, stroke, text, onAccent, dim)
-        drawStick(canvas, l.rightStick, rsOriginX, rsOriginY, rsKnobX, rsKnobY, curRx, curRy, rsActive, rsClickLit, "R", "R3", surface, accent, stroke, text, onAccent, dim)
+        // 6. Analog Sticks (a stick replaced by an analog trackpad is skipped) + trackpad zones
+        if (l.leftTrackpadRect == null) {
+            drawStick(
+                canvas, l.leftStick, l.stickTravelLeft,
+                lsOriginX, lsOriginY, lsKnobX, lsKnobY, curLx, curLy,
+                lsActive, lsClickLit, "L", "L3",
+                surface, accent, stroke, text, onAccent, dim,
+            )
+        }
+        if (l.rightTrackpadRect == null) {
+            drawStick(
+                canvas, l.rightStick, l.stickTravelRight,
+                rsOriginX, rsOriginY, rsKnobX, rsKnobY, curRx, curRy,
+                rsActive, rsClickLit, "R", "R3",
+                surface, accent, stroke, text, onAccent, dim,
+            )
+        }
+        l.leftTrackpadRect?.let { rect ->
+            drawAnalogTrackpadOverlay(canvas, rect, ROLE_LEFT_PAD, accent, danger, hidReady)
+        }
+        l.rightTrackpadRect?.let { rect ->
+            drawAnalogTrackpadOverlay(canvas, rect, ROLE_RIGHT_PAD, accent, danger, hidReady)
+        }
 
-        // 7. Lower-center bay telemetry or Mini-Trackpad
+        // 7. Lower-center bay: clean dot-grid trackpad surface (no button/pill, NO text anywhere)
         l.centerBay?.let { bay ->
+            if (Prefs.gamepadMiniPad && isRoleHeld(ROLE_MINI_PAD)) {
+                rectF.set(bay.l, bay.t, bay.r, bay.b)
+                strokePaint.color = accent
+                strokePaint.strokeWidth = dp(2f)
+                canvas.drawRect(rectF, strokePaint)
+                canvas.save()
+                canvas.clipRect(bay.l, bay.t, bay.r, bay.b)
+                fillPaint.color = withAlpha(accent, 220)
+                for (s in slots) {
+                    if (s.id != -1 && s.role == ROLE_MINI_PAD) {
+                        canvas.drawCircle(s.lastX, s.lastY, dp(5f), fillPaint)
+                    }
+                }
+                canvas.restore()
+            }
             if (!hidReady) {
                 rectF.set(bay.l, bay.t, bay.r, bay.b)
                 strokePaint.color = danger
                 strokePaint.strokeWidth = dp(2f)
                 canvas.drawRect(rectF, strokePaint)
             }
-            canvas.save()
-            canvas.clipRect(bay.l + dp(2f), bay.t + dp(2f), bay.r - dp(2f), bay.b - dp(2f))
-            l.bayToggleRect?.let { tog ->
-                drawPill(canvas, tog, if (Prefs.gamepadMiniPad) "PAD" else "SYS", Prefs.gamepadMiniPad, surface, accent, stroke, text, onAccent, dp(9.5f))
-            }
-            if (Prefs.gamepadMiniPad) {
-                if (isRoleHeld(ROLE_MINI_PAD)) {
-                    rectF.set(bay.l, bay.t, bay.r, bay.b)
-                    strokePaint.color = accent
-                    strokePaint.strokeWidth = dp(2f)
-                    canvas.drawRect(rectF, strokePaint)
-                }
-                subTextPaint.color = dim
-                subTextPaint.textSize = dp(9.5f)
-                subTextPaint.getFontMetrics(fm)
-                val cy = bay.cy + dp(6f) - (fm.ascent + fm.descent) * 0.5f
-                canvas.drawText("MINI TRACKPAD", bay.cx, cy, subTextPaint)
-            } else {
-                val tx = bay.l + dp(7f)
-                subTextPaint.textAlign = Paint.Align.LEFT
-                subTextPaint.color = if (hidReady) dim else danger
-                subTextPaint.textSize = dp(8.5f)
-                canvas.drawText(if (hidReady) "X360" else "OFFLINE", tx, bay.t + dp(35f), subTextPaint)
-
-                subTextPaint.color = text
-                subTextPaint.textSize = dp(9f)
-                telemetrySb.setLength(0)
-                telemetrySb.append("L ")
-                appendAxis(telemetrySb, curLx)
-                telemetrySb.append(' ')
-                appendAxis(telemetrySb, curLy)
-                canvas.drawText(telemetrySb, 0, telemetrySb.length, tx, bay.t + dp(50f), subTextPaint)
-
-                telemetrySb.setLength(0)
-                telemetrySb.append("R ")
-                appendAxis(telemetrySb, curRx)
-                telemetrySb.append(' ')
-                appendAxis(telemetrySb, curRy)
-                canvas.drawText(telemetrySb, 0, telemetrySb.length, tx, bay.t + dp(64f), subTextPaint)
-
-                subTextPaint.color = dim
-                telemetrySb.setLength(0)
-                telemetrySb.append("T ").append((curLt * 100).toInt()).append("/").append((curRt * 100).toInt())
-                canvas.drawText(telemetrySb, 0, telemetrySb.length, tx, bay.t + dp(78f), subTextPaint)
-                subTextPaint.textAlign = Paint.Align.CENTER
-            }
-            canvas.restore()
         }
     }
 
-    private fun appendAxis(sb: StringBuilder, v: Float) {
-        val pct = (v * 99f).toInt().coerceIn(-99, 99)
-        when {
-            pct > 0 -> sb.append('+').append(pct)
-            pct < 0 -> sb.append(pct)
-            else -> sb.append('0')
+    /**
+     * Live analog-as-trackpad overlay: accent rounded border while touched plus touch dots,
+     * clipped to the rounded trackpad surface; red border when the virtual pointer helper is
+     * not ready. The static chassis already bakes the well fill, border and dot-grid.
+     */
+    private fun drawAnalogTrackpadOverlay(
+        c: Canvas,
+        rect: Rect2,
+        role: Int,
+        accent: Int,
+        danger: Int,
+        ready: Boolean,
+    ) {
+        val rad = minOf(rect.w, rect.h) * 0.10f
+        if (isRoleHeld(role)) {
+            rectF.set(rect.l, rect.t, rect.r, rect.b)
+            strokePaint.color = accent
+            strokePaint.strokeWidth = dp(2f)
+            c.drawRoundRect(rectF, rad, rad, strokePaint)
+            path.reset()
+            path.addRoundRect(rectF, rad, rad, Path.Direction.CW)
+            c.save()
+            c.clipPath(path)
+            fillPaint.color = withAlpha(accent, 220)
+            for (s in slots) {
+                if (s.id != -1 && s.role == role) {
+                    c.drawCircle(s.lastX, s.lastY, dp(5f), fillPaint)
+                }
+            }
+            c.restore()
+        }
+        if (!ready) {
+            rectF.set(rect.l, rect.t, rect.r, rect.b)
+            strokePaint.color = danger
+            strokePaint.strokeWidth = dp(2f)
+            c.drawRoundRect(rectF, rad, rad, strokePaint)
         }
     }
 
@@ -1416,36 +1798,60 @@ class GamepadView(
         fillPaint.color = if (value >= 0.98f) accent else idleFill
         c.drawPath(path, fillPaint)
 
-        // Analog fill meter rising from bottom
+        // Analog fill meter pouring top -> bottom (matches sliding downward)
         if (active && value < 0.98f) {
-            val fillTop = r.b - r.h * value
+            val fillBottom = triggerFillBottom(r, value)
             c.save()
             c.clipPath(path)
-            fillPaint.color = withAlpha(accent, 190)
-            c.drawRect(r.l, fillTop, r.r, r.b, fillPaint)
+            fillPaint.color = accent
+            c.drawRect(r.l, r.t, r.r, fillBottom, fillPaint)
             c.restore()
         }
 
-        // Edge gauge ticks (lit only where the fill actually reaches)
+        // Edge gauge ticks (lit only where the top-down fill actually reaches)
         val gx = if (chamferRight) r.r - dp(6f) else r.l + dp(4f)
-        fillPaint.color = if (value >= 0.25f) onAccent else dim
+        fillPaint.color = if (triggerTick25Lit(value)) onAccent else dim
         c.drawRect(gx, r.t + r.h * 0.25f, gx + dp(2f), r.t + r.h * 0.25f + dp(1.5f), fillPaint)
-        fillPaint.color = if (value >= 0.75f) onAccent else dim
+        fillPaint.color = if (triggerTick75Lit(value)) onAccent else dim
         c.drawRect(gx, r.t + r.h * 0.75f, gx + dp(2f), r.t + r.h * 0.75f + dp(1.5f), fillPaint)
 
         strokePaint.color = if (active) accent else stroke
         strokePaint.strokeWidth = dp(if (active) 2f else 1f)
         c.drawPath(path, strokePaint)
 
-        textPaint.color = if (value >= 0.55f) onAccent else idleText
         textPaint.textSize = dp(12.5f)
         textPaint.getFontMetrics(fm)
-        c.drawText(label, r.cx, r.cy - (fm.ascent + fm.descent) * 0.5f, textPaint)
+        val labelY = r.cy - (fm.ascent + fm.descent) * 0.5f
+        if (value.isNaN() || value <= 0.01f) {
+            // Idle: whole label on the unfilled surface.
+            textPaint.color = idleText
+            c.drawText(label, r.cx, labelY, textPaint)
+        } else if (value >= 0.98f) {
+            // Full: whole label on accent.
+            textPaint.color = onAccent
+            c.drawText(label, r.cx, labelY, textPaint)
+        } else {
+            // Partial fill: draw the label in two clipped passes so it stays legible across the fill edge.
+            val fillBottom = triggerFillBottom(r, value)
+            c.save()
+            c.clipPath(path)
+            c.save()
+            c.clipRect(r.l, r.t, r.r, fillBottom)
+            textPaint.color = onAccent
+            c.drawText(label, r.cx, labelY, textPaint)
+            c.restore()
+            c.save()
+            c.clipRect(r.l, fillBottom, r.r, r.b)
+            textPaint.color = idleText
+            c.drawText(label, r.cx, labelY, textPaint)
+            c.restore()
+            c.restore()
+        }
     }
 
     private fun drawDpad(
         c: Canvas,
-        dpad: Circle2,
+        g: DpadGeometry,
         mask: Int,
         surface: Int,
         accent: Int,
@@ -1453,49 +1859,74 @@ class GamepadView(
         text: Int,
         onAccent: Int,
     ) {
-        val armLen = dpad.r * 0.84f
-        val armHalf = dpad.r * 0.27f
-        val inner = armHalf
-
-        fun drawArm(l: Float, t: Float, r: Float, b: Float, glyph: String, active: Boolean) {
-            rectF.set(l, t, r, b)
-            fillPaint.color = if (active) accent else surface
-            c.drawRect(rectF, fillPaint)
-            strokePaint.color = if (active) accent else stroke
-            strokePaint.strokeWidth = dp(if (active) 2f else 1f)
-            c.drawRect(rectF, strokePaint)
-            textPaint.color = if (active) onAccent else text
-            textPaint.textSize = dp(12f)
-            textPaint.getFontMetrics(fm)
-            c.drawText(glyph, rectF.centerX(), rectF.centerY() - (fm.ascent + fm.descent) * 0.5f, textPaint)
-        }
-
         val up = (mask and GamepadHid.DPAD_UP) != 0
         val dn = (mask and GamepadHid.DPAD_DOWN) != 0
         val lf = (mask and GamepadHid.DPAD_LEFT) != 0
         val rt = (mask and GamepadHid.DPAD_RIGHT) != 0
+        val any = up || dn || lf || rt
 
-        drawArm(dpad.cx - armHalf, dpad.cy - armLen, dpad.cx + armHalf, dpad.cy - inner, "▲", up)
-        drawArm(dpad.cx - armHalf, dpad.cy + inner, dpad.cx + armHalf, dpad.cy + armLen, "▼", dn)
-        drawArm(dpad.cx - armLen, dpad.cy - armHalf, dpad.cx - inner, dpad.cy + armHalf, "◀", lf)
-        drawArm(dpad.cx + inner, dpad.cy - armHalf, dpad.cx + armLen, dpad.cy + armHalf, "▶", rt)
-
-        // Center hub
-        rectF.set(dpad.cx - inner, dpad.cy - inner, dpad.cx + inner, dpad.cy + inner)
+        // ONE closed symmetric 12-point plus contour
+        val pts = g.plusPoints
+        path.rewind()
+        path.moveTo(pts[0], pts[1])
+        var i = 2
+        while (i + 1 < pts.size) {
+            path.lineTo(pts[i], pts[i + 1])
+            i += 2
+        }
+        path.close()
         fillPaint.color = surface
-        c.drawRect(rectF, fillPaint)
-        strokePaint.color = stroke
-        strokePaint.strokeWidth = dp(1f)
-        c.drawRect(rectF, strokePaint)
+        c.drawPath(path, fillPaint)
 
-        // Diagonal corner pips when two adjacent arms are active
-        val pip = dp(4.5f)
-        val diagOff = inner + dp(6f)
-        fillPaint.color = accent
-        if (up && rt) c.drawRect(dpad.cx + diagOff, dpad.cy - diagOff - pip, dpad.cx + diagOff + pip, dpad.cy - diagOff, fillPaint)
-        if (dn && rt) c.drawRect(dpad.cx + diagOff, dpad.cy + diagOff, dpad.cx + diagOff + pip, dpad.cy + diagOff + pip, fillPaint)
-        if (dn && lf) c.drawRect(dpad.cx - diagOff - pip, dpad.cy + diagOff, dpad.cx - diagOff, dpad.cy + diagOff + pip, fillPaint)
-        if (up && lf) c.drawRect(dpad.cx - diagOff - pip, dpad.cy - diagOff - pip, dpad.cx - diagOff, dpad.cy - diagOff, fillPaint)
+        fun fillArm(arm: Rect2) {
+            rectF.set(arm.l, arm.t, arm.r, arm.b)
+            fillPaint.color = accent
+            c.drawRect(rectF, fillPaint)
+        }
+        if (up) fillArm(g.up)
+        if (dn) fillArm(g.down)
+        if (lf) fillArm(g.left)
+        if (rt) fillArm(g.right)
+
+        // ONE outline stroke around the whole plus
+        strokePaint.color = if (any) accent else stroke
+        strokePaint.strokeWidth = dp(if (any) 2f else 1f)
+        c.drawPath(path, strokePaint)
+
+        // Center hub ring
+        strokePaint.color = if (any) withAlpha(accent, 110) else withAlpha(stroke, 170)
+        strokePaint.strokeWidth = dp(1f)
+        c.drawCircle(g.cx, g.cy, g.hubR, strokePaint)
+
+        // Vector triangle arrows (no text glyphs)
+        fun drawArrow(a: DpadArrow, active: Boolean) {
+            path.rewind()
+            path.moveTo(a.tipX, a.tipY)
+            path.lineTo(a.baseAX, a.baseAY)
+            path.lineTo(a.baseBX, a.baseBY)
+            path.close()
+            fillPaint.color = if (active) onAccent else text
+            c.drawPath(path, fillPaint)
+        }
+        drawArrow(g.upArrow, up)
+        drawArrow(g.downArrow, dn)
+        drawArrow(g.leftArrow, lf)
+        drawArrow(g.rightArrow, rt)
+
+        // Diagonal pips when two adjacent arms are active
+        val half = g.r * 0.045f
+        if (half > 0f) {
+            fillPaint.color = accent
+            val pips = g.diagPipCenters
+            fun pip(idx: Int) {
+                val p = pips[idx]
+                c.drawRect(p.first - half, p.second - half, p.first + half, p.second + half, fillPaint)
+            }
+            if (up && rt) pip(0)
+            if (dn && rt) pip(1)
+            if (dn && lf) pip(2)
+            if (up && lf) pip(3)
+        }
     }
 
     private fun drawFaceCluster(
@@ -1541,6 +1972,7 @@ class GamepadView(
     private fun drawStick(
         c: Canvas,
         well: Circle2,
+        travelRadius: Float,
         ox: Float,
         oy: Float,
         kx: Float,
@@ -1558,57 +1990,69 @@ class GamepadView(
         onAccent: Int,
         dim: Int,
     ) {
-        val mag = hypot(vx, vy).coerceIn(0f, 1f)
-        val capR = well.r * 0.39f
-        val maxCapOffset = (well.r - capR).coerceAtLeast(0f)
-        var dkx = kx - well.cx
-        var dky = ky - well.cy
-        val dk = hypot(dkx, dky)
-        if (dk > maxCapOffset && dk > 0f) {
-            val s = maxCapOffset / dk
-            dkx *= s; dky *= s
-        }
-        val drawKx = well.cx + dkx
-        val drawKy = well.cy + dky
-        // Floating origin indicator if shifted from center
-        if (active && hypot(ox - well.cx, oy - well.cy) > dp(2f)) {
-            strokePaint.color = withAlpha(dim, 100)
+        val travel = if (travelRadius.isFinite()) travelRadius.coerceAtLeast(0f) else 0f
+        val capR = (well.r - travel).coerceIn(well.r * 0.25f, well.r * 0.45f)
+        stickCapCenter(well, ox, oy, kx, ky, capR, stickCapOut)
+        val capX = stickCapOut[0]
+        val capY = stickCapOut[1]
+        val drawOx = if (ox.isFinite()) ox else well.cx
+        val drawOy = if (oy.isFinite()) oy else well.cy
+        val capDist = hypot(capX - drawOx, capY - drawOy)
+        val defl = if (travel > 0.001f) (capDist / travel).coerceIn(0f, 1f) else 0f
+        val mag = if (vx.isFinite() && vy.isFinite()) hypot(vx, vy).coerceIn(0f, 1f) else 0f
+
+        // Origin crosshair for a floating origin
+        val originOffset = hypot(drawOx - well.cx, drawOy - well.cy)
+        if (active && originOffset > dp(2f)) {
+            strokePaint.color = withAlpha(dim, 120)
             strokePaint.strokeWidth = dp(1f)
-            c.drawLine(ox - dp(4f), oy, ox + dp(4f), oy, strokePaint)
-            c.drawLine(ox, oy - dp(4f), ox, oy + dp(4f), strokePaint)
+            c.drawLine(drawOx - dp(4f), drawOy, drawOx + dp(4f), drawOy, strokePaint)
+            c.drawLine(drawOx, drawOy - dp(4f), drawOx, drawOy + dp(4f), strokePaint)
         }
 
-        // Vector tether + directional rim arc on deflection
-        if (active && mag > 0.02f) {
+        // Vector tether origin -> cap
+        if (active && capDist > 0.01f) {
             strokePaint.color = accent
             strokePaint.strokeWidth = dp(2f)
-            c.drawLine(ox, oy, drawKx, drawKy, strokePaint)
-
-            val deg = (atan2(drawKy - oy, drawKx - ox) * 180.0 / PI).toFloat()
-            rectF.set(well.cx - well.r, well.cy - well.r, well.cx + well.r, well.cy + well.r)
-            strokePaint.color = withAlpha(accent, (120 + (mag * 135).toInt()).coerceIn(0, 255))
-            strokePaint.strokeWidth = dp(2.5f)
-            c.drawArc(rectF, deg - 24f, 48f, false, strokePaint)
+            c.drawLine(drawOx, drawOy, capX, capY, strokePaint)
         }
 
         // Machined thumb cap
-        val fillAccent = clicked || mag >= 0.98f
+        val fillAccent = clicked || defl >= 0.98f || mag >= 0.98f
         fillPaint.color = if (fillAccent) accent else surface
-        c.drawCircle(drawKx, drawKy, capR, fillPaint)
+        c.drawCircle(capX, capY, capR, fillPaint)
 
         strokePaint.color = if (active || clicked) accent else stroke
         strokePaint.strokeWidth = dp(if (active || clicked) 2f else 1f)
-        c.drawCircle(drawKx, drawKy, capR, strokePaint)
+        c.drawCircle(capX, capY, capR, strokePaint)
 
         // Concentric inner dish ring
         strokePaint.color = if (fillAccent) withAlpha(onAccent, 120) else withAlpha(stroke, 150)
         strokePaint.strokeWidth = dp(1f)
-        c.drawCircle(drawKx, drawKy, capR * 0.66f, strokePaint)
+        c.drawCircle(capX, capY, capR * 0.66f, strokePaint)
 
+        // Label at cap center
         textPaint.color = if (fillAccent) onAccent else text
         textPaint.textSize = dp(11f)
         textPaint.getFontMetrics(fm)
-        c.drawText(if (clicked) clickLabel else idleLabel, drawKx, drawKy - (fm.ascent + fm.descent) * 0.5f, textPaint)
+        c.drawText(if (clicked) clickLabel else idleLabel, capX, capY - (fm.ascent + fm.descent) * 0.5f, textPaint)
+
+        // Rim direction arc drawn AFTER cap using atan2(cap - wellCenter)
+        if (active && defl > 0.02f) {
+            val deg = (atan2(capY - well.cy, capX - well.cx) * 180.0 / PI).toFloat()
+            val rimR = (well.r - dp(1.5f)).coerceAtLeast(well.r * 0.7f)
+            rectF.set(well.cx - rimR, well.cy - rimR, well.cx + rimR, well.cy + rimR)
+            strokePaint.color = withAlpha(accent, (120 + (defl * 135).toInt()).coerceIn(0, 255))
+            strokePaint.strokeWidth = dp(2.5f)
+            c.drawArc(rectF, deg - 24f, 48f, false, strokePaint)
+        }
+
+        // Deadzone reference ring centered on active origin, drawn last so it stays visible
+        val dz = Prefs.gamepadDeadzone / 100f
+        val dzR = capR + travel * dz
+        strokePaint.color = withAlpha(dim, 110)
+        strokePaint.strokeWidth = dp(1.25f)
+        c.drawCircle(drawOx, drawOy, dzR, strokePaint)
     }
 
     private fun withAlpha(argb: Int, alpha: Int): Int =

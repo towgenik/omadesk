@@ -68,6 +68,16 @@ object ConfigStore {
         gamepadDpadBias = Prefs.gamepadDpadBias,
         gamepadL3Latch = Prefs.gamepadL3Latch,
         gamepadMiniPad = Prefs.gamepadMiniPad,
+        gamepadMiniPadMode = Prefs.gamepadMiniPadMode,
+        gamepadPadButton = Prefs.gamepadPadButton,
+        gamepadAnalogTrackpad = Prefs.gamepadAnalogTrackpad,
+        gamepadRumble = Prefs.gamepadRumble,
+        gamepadGyroAim = Prefs.gamepadGyroAim,
+        gamepadGyroSensitivity = Prefs.gamepadGyroSensitivity,
+        gamepadGyroInvertY = Prefs.gamepadGyroInvertY,
+        gamepadTiltSteer = Prefs.gamepadTiltSteer,
+        gamepadTiltSensitivity = Prefs.gamepadTiltSensitivity,
+        gamepadTiltDeadzone = Prefs.gamepadTiltDeadzone,
     )
 
     /** Decoded wallpaper payload from an imported snapshot; safe to build off the main thread. */
@@ -158,6 +168,16 @@ object ConfigStore {
         Prefs.gamepadDpadBias = c.gamepadDpadBias
         Prefs.gamepadL3Latch = c.gamepadL3Latch
         Prefs.gamepadMiniPad = c.gamepadMiniPad
+        Prefs.gamepadMiniPadMode = c.gamepadMiniPadMode
+        Prefs.gamepadPadButton = c.gamepadPadButton
+        Prefs.gamepadAnalogTrackpad = c.gamepadAnalogTrackpad
+        Prefs.gamepadRumble = c.gamepadRumble
+        Prefs.gamepadGyroAim = c.gamepadGyroAim
+        Prefs.gamepadGyroSensitivity = c.gamepadGyroSensitivity
+        Prefs.gamepadGyroInvertY = c.gamepadGyroInvertY
+        Prefs.gamepadTiltSteer = c.gamepadTiltSteer
+        Prefs.gamepadTiltSensitivity = c.gamepadTiltSensitivity
+        Prefs.gamepadTiltDeadzone = c.gamepadTiltDeadzone
         C.applyTo(c.theme, ctx)
         AppIcon.sync(ctx)
         DeskService.instance?.desk?.applyConfig()

@@ -58,6 +58,7 @@ import dev.omadesk.config.Rules
 import dev.omadesk.config.Sys
 import dev.omadesk.shell.ShellClient
 import dev.omadesk.touchpad.DeckMode
+import dev.omadesk.touchpad.MotionControls
 import dev.omadesk.touchpad.TouchpadMath
 import dev.omadesk.ui.C
 import dev.omadesk.ui.HoverBox
@@ -119,6 +120,17 @@ fun SettingsScreen(
     var touchpadTapClick by remember(configVersion) { mutableStateOf(Prefs.touchpadTapClick) }
     var touchpadThreeFingerDrag by remember(configVersion) { mutableStateOf(Prefs.touchpadThreeFingerDrag) }
     var touchpadHaptics by remember(configVersion) { mutableStateOf(Prefs.touchpadHaptics) }
+    var gamepadPreset by remember(configVersion) { mutableStateOf(Prefs.gamepadPreset) }
+    var gamepadMiniPad by remember(configVersion) { mutableStateOf(Prefs.gamepadMiniPad) }
+    var gamepadMiniPadMode by remember(configVersion) { mutableStateOf(Prefs.gamepadMiniPadMode) }
+    var gamepadAnalogTrackpad by remember(configVersion) { mutableStateOf(Prefs.gamepadAnalogTrackpad) }
+    var gamepadRumble by remember(configVersion) { mutableStateOf(Prefs.gamepadRumble) }
+    var gamepadGyroAim by remember(configVersion) { mutableStateOf(Prefs.gamepadGyroAim) }
+    var gamepadGyroSensitivity by remember(configVersion) { mutableStateOf(Prefs.gamepadGyroSensitivity) }
+    var gamepadGyroInvertY by remember(configVersion) { mutableStateOf(Prefs.gamepadGyroInvertY) }
+    var gamepadTiltSteer by remember(configVersion) { mutableStateOf(Prefs.gamepadTiltSteer) }
+    var gamepadTiltSensitivity by remember(configVersion) { mutableStateOf(Prefs.gamepadTiltSensitivity) }
+    var gamepadTiltDeadzone by remember(configVersion) { mutableStateOf(Prefs.gamepadTiltDeadzone) }
     var touchpadDefaultOled by remember(configVersion) { mutableStateOf(Prefs.touchpadDefaultOled) }
     var touchpadDimBrightness by remember(configVersion) { mutableStateOf(Prefs.touchpadDimBrightness) }
     var touchpadIdleBlackout by remember(configVersion) { mutableStateOf(Prefs.touchpadIdleBlackout) }
@@ -501,8 +513,87 @@ fun SettingsScreen(
                 Toggle("Edge swipes", "Swipe inward from the left bezel for Back, or right bezel for Quick Settings.", touchpadEdgeSwipes) {
                     touchpadEdgeSwipes = it; Prefs.touchpadEdgeSwipes = it
                 }
-                Toggle("Haptic feedback", "Subtle micro-pulses for clicks, workspace switches, and zoom.", touchpadHaptics) {
+                Toggle("Button haptics", "Subtle micro-pulses for touchpad, keyboard and gamepad buttons.", touchpadHaptics) {
                     touchpadHaptics = it; Prefs.touchpadHaptics = it
+                }
+                Toggle("Game rumble", "Game force-feedback vibration from the virtual gamepad; independent of button haptics.", gamepadRumble) {
+                    gamepadRumble = it; Prefs.gamepadRumble = it
+                }
+
+                SubSection("Gamepad")
+                Label("Layout preset", 13.sp, C.dim)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for ((value, name) in listOf(0 to "Xbox", 1 to "Retro", 2 to "Dual-stick")) {
+                        Pill(name, accent = gamepadPreset == value) {
+                            gamepadPreset = value
+                            Prefs.gamepadPreset = value
+                        }
+                    }
+                }
+                Label("Arranges the sticks, D-pad and face buttons on the Game deck.", 12.sp, C.dim, maxLines = 2)
+                Toggle("Center trackpad", "Steam Deck-style center trackpad; off removes the trackpad bay.", gamepadMiniPad) {
+                    gamepadMiniPad = it; Prefs.gamepadMiniPad = it
+                }
+                Label("Trackpad mode", 13.sp, C.dim)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for ((value, name) in listOf(0 to "Mouse", 1 to "Right stick")) {
+                        Pill(name, accent = gamepadMiniPadMode == value) {
+                            gamepadMiniPadMode = value
+                            Prefs.gamepadMiniPadMode = value
+                        }
+                    }
+                }
+                Label("Mouse moves the desktop pointer; Right stick drives the right analog stick.", 12.sp, C.dim, maxLines = 2)
+                Label("Analog as trackpad", 13.sp, C.dim)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for ((value, name) in listOf(0 to "Off", 1 to "Left", 2 to "Right", 3 to "Both")) {
+                        Pill(name, accent = gamepadAnalogTrackpad == value) {
+                            gamepadAnalogTrackpad = value
+                            Prefs.gamepadAnalogTrackpad = value
+                        }
+                    }
+                }
+                Label("Turns the selected analog stick area into a rectangular Steam Deck-style trackpad.", 12.sp, C.dim, maxLines = 3)
+
+                SubSection("Motion controls")
+                Label("Gyro aiming tilts the phone to add to the right stick; tilt steering rolls it left/right to add to the left stick X. Motion is additive to the touch sticks (and still drives a stick replaced by an analog trackpad). Both are off by default; sensors pause when Game is left, the screen blacks out, or the tuning sheet is open.", 12.sp, C.dim, maxLines = 5)
+                Toggle("Gyro aiming", "Tilt the phone to aim: gyroscope motion adds to the right stick X/Y. Hold it like a gamepad; holding still reads zero.", gamepadGyroAim) {
+                    gamepadGyroAim = it; Prefs.gamepadGyroAim = it
+                }
+                SliderRow(
+                    "Gyro sensitivity",
+                    gamepadGyroSensitivity,
+                    MotionControls.MIN_SENSITIVITY_PCT..MotionControls.MAX_SENSITIVITY_PCT,
+                    default = MotionControls.DEFAULT_SENSITIVITY_PCT,
+                ) {
+                    gamepadGyroSensitivity = it
+                    Prefs.gamepadGyroSensitivity = it
+                }
+                Toggle("Invert gyro Y", "Flip the vertical gyro aiming axis for games that expect opposite pitch.", gamepadGyroInvertY) {
+                    gamepadGyroInvertY = it; Prefs.gamepadGyroInvertY = it
+                }
+                Toggle("Tilt steering", "Roll the phone left or right like a wheel to add to the left stick X. Neutral is auto-calibrated when Game starts and whenever tilt is switched on; hold the phone comfortably at that moment.", gamepadTiltSteer) {
+                    gamepadTiltSteer = it; Prefs.gamepadTiltSteer = it
+                }
+                SliderRow(
+                    "Tilt sensitivity",
+                    gamepadTiltSensitivity,
+                    MotionControls.MIN_SENSITIVITY_PCT..MotionControls.MAX_SENSITIVITY_PCT,
+                    default = MotionControls.DEFAULT_SENSITIVITY_PCT,
+                ) {
+                    gamepadTiltSensitivity = it
+                    Prefs.gamepadTiltSensitivity = it
+                }
+                SliderRow(
+                    "Tilt deadzone",
+                    gamepadTiltDeadzone,
+                    MotionControls.MIN_TILT_DEADZONE_DEG..MotionControls.MAX_TILT_DEADZONE_DEG,
+                    default = MotionControls.DEFAULT_TILT_DEADZONE_DEG,
+                    unit = "°",
+                    step = 1,
+                ) {
+                    gamepadTiltDeadzone = it
+                    Prefs.gamepadTiltDeadzone = it
                 }
 
                 SubSection("OLED display & battery")

@@ -4,6 +4,8 @@ import dev.omadesk.wm.*
 
 import dev.omadesk.touchpad.DeckMode
 import dev.omadesk.touchpad.GamepadMath
+import dev.omadesk.touchpad.HapticsPolicy
+import dev.omadesk.touchpad.MotionControls
 import dev.omadesk.touchpad.TouchpadDefaults
 import dev.omadesk.touchpad.TouchpadMath
 import dev.omadesk.ui.C
@@ -68,7 +70,17 @@ object Prefs {
     @Volatile private var _gpSwapShoulders = false
     @Volatile private var _gpDpadBias = 0
     @Volatile private var _gpL3Latch = false
-    @Volatile private var _gpMiniPad = false
+    @Volatile private var _gpMiniPad = true
+    @Volatile private var _gpMiniPadMode = 0
+    @Volatile private var _gpPadButton = false
+    @Volatile private var _gpAnalogTrackpad = 0
+    @Volatile private var _gpRumble = true
+    @Volatile private var _gpGyroAim = false
+    @Volatile private var _gpGyroSensitivity = 100
+    @Volatile private var _gpGyroInvertY = false
+    @Volatile private var _gpTiltSteer = false
+    @Volatile private var _gpTiltSensitivity = 100
+    @Volatile private var _gpTiltDeadzone = 5
 
     fun init(ctx: Context) {
         if (ready) return
@@ -106,6 +118,14 @@ object Prefs {
         _tpTapClick = prefs.getBoolean("touchpadTapClick", true)
         _tpThreeFingerDrag = prefs.getBoolean("touchpadThreeFingerDrag", false)
         _tpHaptics = prefs.getBoolean("touchpadHaptics", true)
+        _gpRumble = if (prefs.contains("gamepadRumble")) {
+            prefs.getBoolean("gamepadRumble", true)
+        } else {
+            // One-time migration: the old shared haptics toggle becomes the initial rumble setting.
+            HapticsPolicy.migratedRumble(null, _tpHaptics).also { migrated ->
+                prefs.edit().putBoolean("gamepadRumble", migrated).apply()
+            }
+        }
         _tpDefaultOled = prefs.getInt("touchpadDefaultOled", 0).coerceIn(0, 2)
         _tpDimBrightness = prefs.getInt("touchpadDimBrightness", 3).coerceIn(1, 50)
         _tpIdleBlackout = prefs.getInt("touchpadIdleBlackout", 0).coerceIn(0, 300)
@@ -122,7 +142,19 @@ object Prefs {
         _gpSwapShoulders = prefs.getBoolean("gamepadSwapShoulders", false)
         _gpDpadBias = prefs.getInt("gamepadDpadBias", 0).coerceIn(0, 1)
         _gpL3Latch = prefs.getBoolean("gamepadL3Latch", false)
-        _gpMiniPad = prefs.getBoolean("gamepadMiniPad", false)
+        _gpMiniPad = prefs.getBoolean("gamepadMiniPad", true)
+        _gpMiniPadMode = prefs.getInt("gamepadMiniPadMode", 0).coerceIn(0, 1)
+        _gpPadButton = prefs.getBoolean("gamepadPadButton", false)
+        _gpAnalogTrackpad = prefs.getInt("gamepadAnalogTrackpad", 0).coerceIn(0, 3)
+        _gpGyroAim = prefs.getBoolean("gamepadGyroAim", false)
+        _gpGyroSensitivity = prefs.getInt("gamepadGyroSensitivity", 100)
+            .coerceIn(MotionControls.MIN_SENSITIVITY_PCT, MotionControls.MAX_SENSITIVITY_PCT)
+        _gpGyroInvertY = prefs.getBoolean("gamepadGyroInvertY", false)
+        _gpTiltSteer = prefs.getBoolean("gamepadTiltSteer", false)
+        _gpTiltSensitivity = prefs.getInt("gamepadTiltSensitivity", 100)
+            .coerceIn(MotionControls.MIN_SENSITIVITY_PCT, MotionControls.MAX_SENSITIVITY_PCT)
+        _gpTiltDeadzone = prefs.getInt("gamepadTiltDeadzone", 5)
+            .coerceIn(MotionControls.MIN_TILT_DEADZONE_DEG, MotionControls.MAX_TILT_DEADZONE_DEG)
     }
 
     var pinned: List<String>
@@ -334,6 +366,68 @@ object Prefs {
     var gamepadMiniPad: Boolean
         get() = _gpMiniPad
         set(v) { _gpMiniPad = v; persist { putBoolean("gamepadMiniPad", v) } }
+
+    /** Game-originated force-feedback rumble; independent of local button/deck haptics. */
+    var gamepadRumble: Boolean
+        get() = _gpRumble
+        set(v) { _gpRumble = v; persist { putBoolean("gamepadRumble", v) } }
+
+    /** Legacy ignored key kept only for config/prefs compatibility; the center-bay PAD pill was removed. */
+    var gamepadPadButton: Boolean
+        get() = _gpPadButton
+        set(v) { _gpPadButton = v; persist { putBoolean("gamepadPadButton", v) } }
+
+    /** Analog stick area that becomes a rectangular trackpad: 0 = Off, 1 = Left, 2 = Right, 3 = Both. */
+    var gamepadAnalogTrackpad: Int
+        get() = _gpAnalogTrackpad
+        set(v) { val c = v.coerceIn(0, 3); _gpAnalogTrackpad = c; persist { putInt("gamepadAnalogTrackpad", c) } }
+
+    /** Center bay mode: 0 = Mouse/trackpad, 1 = Right stick. */
+    var gamepadMiniPadMode: Int
+        get() = _gpMiniPadMode
+        set(v) { val c = v.coerceIn(0, 1); _gpMiniPadMode = c; persist { putInt("gamepadMiniPadMode", c) } }
+
+    /** Gyroscope aiming: tilt the phone to add to the right stick's X/Y. Off by default. */
+    var gamepadGyroAim: Boolean
+        get() = _gpGyroAim
+        set(v) { _gpGyroAim = v; persist { putBoolean("gamepadGyroAim", v) } }
+
+    /** Gyro aiming sensitivity in percent (20..300, default 100). */
+    var gamepadGyroSensitivity: Int
+        get() = _gpGyroSensitivity
+        set(v) {
+            val c = v.coerceIn(MotionControls.MIN_SENSITIVITY_PCT, MotionControls.MAX_SENSITIVITY_PCT)
+            _gpGyroSensitivity = c
+            persist { putInt("gamepadGyroSensitivity", c) }
+        }
+
+    /** Flip the vertical gyro aiming axis (pitch). */
+    var gamepadGyroInvertY: Boolean
+        get() = _gpGyroInvertY
+        set(v) { _gpGyroInvertY = v; persist { putBoolean("gamepadGyroInvertY", v) } }
+
+    /** Accelerometer tilt steering: roll the phone to add to the left stick's X. Off by default. */
+    var gamepadTiltSteer: Boolean
+        get() = _gpTiltSteer
+        set(v) { _gpTiltSteer = v; persist { putBoolean("gamepadTiltSteer", v) } }
+
+    /** Tilt steering sensitivity in percent (20..300, default 100). */
+    var gamepadTiltSensitivity: Int
+        get() = _gpTiltSensitivity
+        set(v) {
+            val c = v.coerceIn(MotionControls.MIN_SENSITIVITY_PCT, MotionControls.MAX_SENSITIVITY_PCT)
+            _gpTiltSensitivity = c
+            persist { putInt("gamepadTiltSensitivity", c) }
+        }
+
+    /** Tilt steering deadzone in degrees from the calibrated neutral (1..20, default 5). */
+    var gamepadTiltDeadzone: Int
+        get() = _gpTiltDeadzone
+        set(v) {
+            val c = v.coerceIn(MotionControls.MIN_TILT_DEADZONE_DEG, MotionControls.MAX_TILT_DEADZONE_DEG)
+            _gpTiltDeadzone = c
+            persist { putInt("gamepadTiltDeadzone", c) }
+        }
 
     /** Bring up the phone's keyboard when a text field is picked on the monitor and no keyboard is attached. */
     var autoKeyboard: Boolean

@@ -4,6 +4,7 @@ import dev.omadesk.wm.*
 
 import dev.omadesk.touchpad.DeckMode
 import dev.omadesk.touchpad.GamepadMath
+import dev.omadesk.touchpad.MotionControls
 import dev.omadesk.touchpad.TouchpadDefaults
 import dev.omadesk.touchpad.TouchpadMath
 import dev.omadesk.ui.Theme
@@ -83,7 +84,17 @@ data class ConfigSnapshot(
     val gamepadSwapShoulders: Boolean = false,
     val gamepadDpadBias: Int = 0,
     val gamepadL3Latch: Boolean = false,
-    val gamepadMiniPad: Boolean = false,
+    val gamepadMiniPad: Boolean = true,
+    val gamepadMiniPadMode: Int = 0,
+    val gamepadPadButton: Boolean = false,
+    val gamepadAnalogTrackpad: Int = 0,
+    val gamepadRumble: Boolean = true,
+    val gamepadGyroAim: Boolean = false,
+    val gamepadGyroSensitivity: Int = 100,
+    val gamepadGyroInvertY: Boolean = false,
+    val gamepadTiltSteer: Boolean = false,
+    val gamepadTiltSensitivity: Int = 100,
+    val gamepadTiltDeadzone: Int = 5,
 )
 
 /**
@@ -165,6 +176,16 @@ object Config {
         fields["gamepadDpadBias"] = c.gamepadDpadBias
         fields["gamepadL3Latch"] = c.gamepadL3Latch
         fields["gamepadMiniPad"] = c.gamepadMiniPad
+        fields["gamepadMiniPadMode"] = c.gamepadMiniPadMode
+        fields["gamepadPadButton"] = c.gamepadPadButton
+        fields["gamepadAnalogTrackpad"] = c.gamepadAnalogTrackpad
+        fields["gamepadRumble"] = c.gamepadRumble
+        fields["gamepadGyroAim"] = c.gamepadGyroAim
+        fields["gamepadGyroSensitivity"] = c.gamepadGyroSensitivity
+        fields["gamepadGyroInvertY"] = c.gamepadGyroInvertY
+        fields["gamepadTiltSteer"] = c.gamepadTiltSteer
+        fields["gamepadTiltSensitivity"] = c.gamepadTiltSensitivity
+        fields["gamepadTiltDeadzone"] = c.gamepadTiltDeadzone
         return fields.entries.joinToString(",\n", "{\n", "\n}\n") { "  ${quote(it.key)}: ${json(it.value)}" }
     }
 
@@ -200,6 +221,14 @@ object Config {
         }
         val ratios = f["wsRatios"]?.floatMap("wsRatios") ?: base.wsRatios
         ratios.forEach { (ws, _) -> if (ws !in 1..9) throw IllegalArgumentException("wsRatios: workspace $ws is not 1..9") }
+
+        val haptics = bool("touchpadHaptics", base.touchpadHaptics)
+        // Old exports only had the shared touchpadHaptics switch; seed rumble from it once.
+        val rumble = when {
+            "gamepadRumble" in f -> bool("gamepadRumble", base.gamepadRumble)
+            "touchpadHaptics" in f -> haptics
+            else -> base.gamepadRumble
+        }
 
         return ConfigSnapshot(
             theme = string("theme", base.theme).ifBlank { throw IllegalArgumentException("theme must not be empty") },
@@ -243,7 +272,7 @@ object Config {
             touchpadInertia = bool("touchpadInertia", base.touchpadInertia),
             touchpadTapClick = bool("touchpadTapClick", base.touchpadTapClick),
             touchpadThreeFingerDrag = bool("touchpadThreeFingerDrag", base.touchpadThreeFingerDrag),
-            touchpadHaptics = bool("touchpadHaptics", base.touchpadHaptics),
+            touchpadHaptics = haptics,
             touchpadDefaultOled = int("touchpadDefaultOled", base.touchpadDefaultOled).coerceIn(0, 2),
             touchpadDimBrightness = int("touchpadDimBrightness", base.touchpadDimBrightness).coerceIn(1, 50),
             touchpadIdleBlackout = int("touchpadIdleBlackout", base.touchpadIdleBlackout).coerceIn(0, 300),
@@ -269,6 +298,19 @@ object Config {
             gamepadDpadBias = int("gamepadDpadBias", base.gamepadDpadBias).coerceIn(0, 1),
             gamepadL3Latch = bool("gamepadL3Latch", base.gamepadL3Latch),
             gamepadMiniPad = bool("gamepadMiniPad", base.gamepadMiniPad),
+            gamepadMiniPadMode = int("gamepadMiniPadMode", base.gamepadMiniPadMode).coerceIn(0, 1),
+            gamepadPadButton = bool("gamepadPadButton", base.gamepadPadButton),
+            gamepadAnalogTrackpad = int("gamepadAnalogTrackpad", base.gamepadAnalogTrackpad).coerceIn(0, 3),
+            gamepadRumble = rumble,
+            gamepadGyroAim = bool("gamepadGyroAim", base.gamepadGyroAim),
+            gamepadGyroSensitivity = int("gamepadGyroSensitivity", base.gamepadGyroSensitivity)
+                .coerceIn(MotionControls.MIN_SENSITIVITY_PCT, MotionControls.MAX_SENSITIVITY_PCT),
+            gamepadGyroInvertY = bool("gamepadGyroInvertY", base.gamepadGyroInvertY),
+            gamepadTiltSteer = bool("gamepadTiltSteer", base.gamepadTiltSteer),
+            gamepadTiltSensitivity = int("gamepadTiltSensitivity", base.gamepadTiltSensitivity)
+                .coerceIn(MotionControls.MIN_SENSITIVITY_PCT, MotionControls.MAX_SENSITIVITY_PCT),
+            gamepadTiltDeadzone = int("gamepadTiltDeadzone", base.gamepadTiltDeadzone)
+                .coerceIn(MotionControls.MIN_TILT_DEADZONE_DEG, MotionControls.MAX_TILT_DEADZONE_DEG),
         )
     }
 }

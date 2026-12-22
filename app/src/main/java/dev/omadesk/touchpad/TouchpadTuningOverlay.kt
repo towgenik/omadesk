@@ -30,6 +30,7 @@ internal class TouchpadTuningOverlay(
     private val haptic: (HapticKind) -> Unit,
     private val refreshGamepadConfig: () -> Unit = {},
     private val ensureHelperBindings: () -> Unit = {},
+    private val recenterMotion: () -> Unit = {},
 ) {
     private val monoRegular = Typeface.MONOSPACE
     private val monoBold = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
@@ -42,6 +43,12 @@ internal class TouchpadTuningOverlay(
     private var dimVal: TextView? = null
     private var dzSeek: SeekBar? = null
     private var dzVal: TextView? = null
+    private var gyroSeek: SeekBar? = null
+    private var gyroVal: TextView? = null
+    private var tiltSeek: SeekBar? = null
+    private var tiltVal: TextView? = null
+    private var tiltDzSeek: SeekBar? = null
+    private var tiltDzVal: TextView? = null
     private val tuningSyncs = ArrayList<() -> Unit>()
 
     val view: FrameLayout = build()
@@ -106,6 +113,7 @@ internal class TouchpadTuningOverlay(
             min: Int,
             max: Int,
             step: Int = 5,
+            unit: String = "%",
             get: () -> Int,
             set: (Int) -> Unit,
             preview: ((Int) -> Unit)? = null,
@@ -123,7 +131,7 @@ internal class TouchpadTuningOverlay(
                 typeface = monoRegular
             }
             val valTv = TextView(ctx).apply {
-                text = "${get()}%"
+                text = "${get()}$unit"
                 setTextColor(C.accent.toArgb())
                 textSize = 14f
                 typeface = monoBold
@@ -164,7 +172,7 @@ internal class TouchpadTuningOverlay(
                         if (fromUser) {
                             if (tracking && preview != null) preview(v) else set(v)
                         }
-                        valTv.text = "$v%"
+                        valTv.text = "$v$unit"
                     }
                     override fun onStartTrackingTouch(s: SeekBar?) { tracking = true }
                     override fun onStopTrackingTouch(s: SeekBar?) {
@@ -178,14 +186,14 @@ internal class TouchpadTuningOverlay(
                 val next = (get() - step).coerceIn(min, max)
                 set(next)
                 sb.progress = next - min
-                valTv.text = "$next%"
+                valTv.text = "$next$unit"
                 haptic(HapticKind.TICK)
             }
             plus.setOnClickListener {
                 val next = (get() + step).coerceIn(min, max)
                 set(next)
                 sb.progress = next - min
-                valTv.text = "$next%"
+                valTv.text = "$next$unit"
                 haptic(HapticKind.TICK)
             }
             onRefs(sb, valTv)
@@ -310,7 +318,7 @@ internal class TouchpadTuningOverlay(
             Triple("3-Finger Drag", { Prefs.touchpadThreeFingerDrag }, { v: Boolean -> Prefs.touchpadThreeFingerDrag = v }),
             Triple("Pinch Zoom", { Prefs.touchpadPinchZoom }, { v: Boolean -> Prefs.touchpadPinchZoom = v }),
             Triple("Edge Swipes", { Prefs.touchpadEdgeSwipes }, { v: Boolean -> Prefs.touchpadEdgeSwipes = v }),
-            Triple("Haptics", { Prefs.touchpadHaptics }, { v: Boolean -> Prefs.touchpadHaptics = v }),
+            Triple("Button Haptics", { Prefs.touchpadHaptics }, { v: Boolean -> Prefs.touchpadHaptics = v }),
         ))
 
         addSection("Launch & orientation")
@@ -335,6 +343,15 @@ internal class TouchpadTuningOverlay(
         ) {
             Prefs.gamepadPreset = it
             refreshGamepadConfig()
+        }
+        addChoiceRow("Trackpad mode", listOf(0 to "Mouse", 1 to "Right stick"), { Prefs.gamepadMiniPadMode }) {
+            Prefs.gamepadMiniPadMode = it
+            refreshGamepadConfig()
+        }
+        addChoiceRow("Analog as trackpad", listOf(0 to "Off", 1 to "Left", 2 to "Right", 3 to "Both"), { Prefs.gamepadAnalogTrackpad }) {
+            Prefs.gamepadAnalogTrackpad = it
+            refreshGamepadConfig()
+            if (it != 0) ensureHelperBindings()
         }
         addLiveSlider(
             "Stick deadzone",
@@ -376,12 +393,69 @@ internal class TouchpadTuningOverlay(
                 Prefs.gamepadL3Latch = v
                 refreshGamepadConfig()
             }),
-            Triple("Mini Trackpad", { Prefs.gamepadMiniPad }, { v: Boolean ->
+            Triple("Center Trackpad", { Prefs.gamepadMiniPad }, { v: Boolean ->
                 Prefs.gamepadMiniPad = v
                 refreshGamepadConfig()
                 if (v) ensureHelperBindings()
             }),
+            Triple("Game Rumble", { Prefs.gamepadRumble }, { v: Boolean ->
+                Prefs.gamepadRumble = v
+                refreshGamepadConfig()
+            }),
         ))
+
+        addSection("Motion controls")
+        addChipGrid(listOf(
+            Triple("Gyro Aim", { Prefs.gamepadGyroAim }, { v: Boolean ->
+                Prefs.gamepadGyroAim = v
+                refreshGamepadConfig()
+            }),
+            Triple("Invert Gyro Y", { Prefs.gamepadGyroInvertY }, { v: Boolean ->
+                Prefs.gamepadGyroInvertY = v
+                refreshGamepadConfig()
+            }),
+            Triple("Tilt Steer", { Prefs.gamepadTiltSteer }, { v: Boolean ->
+                Prefs.gamepadTiltSteer = v
+                refreshGamepadConfig()
+            }),
+            Triple("Recenter Tilt", { false }, { v: Boolean ->
+                if (v) recenterMotion()
+            }),
+        ))
+        addLiveSlider(
+            "Gyro Sensitivity",
+            MotionControls.MIN_SENSITIVITY_PCT,
+            MotionControls.MAX_SENSITIVITY_PCT,
+            step = 5,
+            get = { Prefs.gamepadGyroSensitivity },
+            set = {
+                Prefs.gamepadGyroSensitivity = it
+                refreshGamepadConfig()
+            },
+        ) { s, t -> gyroSeek = s; gyroVal = t }
+        addLiveSlider(
+            "Tilt Sensitivity",
+            MotionControls.MIN_SENSITIVITY_PCT,
+            MotionControls.MAX_SENSITIVITY_PCT,
+            step = 5,
+            get = { Prefs.gamepadTiltSensitivity },
+            set = {
+                Prefs.gamepadTiltSensitivity = it
+                refreshGamepadConfig()
+            },
+        ) { s, t -> tiltSeek = s; tiltVal = t }
+        addLiveSlider(
+            "Tilt Deadzone",
+            MotionControls.MIN_TILT_DEADZONE_DEG,
+            MotionControls.MAX_TILT_DEADZONE_DEG,
+            step = 1,
+            unit = "°",
+            get = { Prefs.gamepadTiltDeadzone },
+            set = {
+                Prefs.gamepadTiltDeadzone = it
+                refreshGamepadConfig()
+            },
+        ) { s, t -> tiltDzSeek = s; tiltDzVal = t }
 
         addSection("OLED display & battery")
         addChoiceRow("Default mode on open", listOf(0 to "Normal", 1 to "Dim", 2 to "Blackout"), { Prefs.touchpadDefaultOled }) {
@@ -454,11 +528,21 @@ internal class TouchpadTuningOverlay(
                 Prefs.gamepadSwapShoulders = false
                 Prefs.gamepadDpadBias = 0
                 Prefs.gamepadL3Latch = false
-                Prefs.gamepadMiniPad = false
+                Prefs.gamepadMiniPad = true
+                Prefs.gamepadMiniPadMode = 0
+                Prefs.gamepadAnalogTrackpad = 0
+                Prefs.gamepadRumble = true
+                Prefs.gamepadGyroAim = false
+                Prefs.gamepadGyroSensitivity = 100
+                Prefs.gamepadGyroInvertY = false
+                Prefs.gamepadTiltSteer = false
+                Prefs.gamepadTiltSensitivity = 100
+                Prefs.gamepadTiltDeadzone = 5
                 Prefs.touchpadStartOrientation = Prefs.ORIENT_AUTO
                 Prefs.touchpadLandscapeDeck = DeckMode.KB.ordinal
                 Prefs.touchpadPortraitDeck = DeckMode.PAD.ordinal
                 refreshGamepadConfig()
+                ensureHelperBindings()
                 applyKeepAwake()
                 resetIdleTimer()
                 if (oledStage() == 1) setOledStage(1)
@@ -502,6 +586,12 @@ internal class TouchpadTuningOverlay(
         dimVal?.text = "${Prefs.touchpadDimBrightness}%"
         dzSeek?.progress = (Prefs.gamepadDeadzone - GamepadMath.MIN_DEADZONE_PCT).coerceAtLeast(0)
         dzVal?.text = "${Prefs.gamepadDeadzone}%"
+        gyroSeek?.progress = (Prefs.gamepadGyroSensitivity - MotionControls.MIN_SENSITIVITY_PCT).coerceAtLeast(0)
+        gyroVal?.text = "${Prefs.gamepadGyroSensitivity}%"
+        tiltSeek?.progress = (Prefs.gamepadTiltSensitivity - MotionControls.MIN_SENSITIVITY_PCT).coerceAtLeast(0)
+        tiltVal?.text = "${Prefs.gamepadTiltSensitivity}%"
+        tiltDzSeek?.progress = (Prefs.gamepadTiltDeadzone - MotionControls.MIN_TILT_DEADZONE_DEG).coerceAtLeast(0)
+        tiltDzVal?.text = "${Prefs.gamepadTiltDeadzone}°"
         tuningSyncs.forEach { it() }
     }
 

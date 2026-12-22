@@ -61,45 +61,170 @@ class LandscapeKeyboardTest {
     }
 
     @Test
-    fun popupGridReservesTopBandAndShrinksPopupsForAllRows() {
-        val density = 2.625f
-        for (heightDp in listOf(240, 300, 360, 420)) {
-            val h = heightDp * density
-            val grid = KeyboardGeometry.grid(h, density, Ansi65Layout.rows.size)
-            val margin = KeyboardGeometry.POPUP_MARGIN_DP * density
-            val gap = KeyboardGeometry.POPUP_GAP_DP * density
-            // Top row starts exactly one popup + gap + margin below the top edge.
-            assertEquals(margin + gap + grid.popupHeight, grid.topInset, 0.01f)
-            // All five rows plus the popup band fill the view without overflow.
-            assertEquals(h, grid.topInset + grid.rowHeight * Ansi65Layout.rows.size, 0.05f)
-            // Popup is smaller than the old 1.25 * keyH geometry (and smaller than a key row).
-            assertTrue(grid.popupHeight < grid.rowHeight)
-            assertTrue(grid.popupHeight < 1.25f * (h / Ansi65Layout.rows.size))
-
-            val rowH = grid.rowHeight
-            for (rowIdx in 0 until Ansi65Layout.rows.size) {
-                val top = grid.topInset + rowIdx * rowH
-                val keyW = 0.04f * 600f * density
-                val popup = KeyboardGeometry.popupRect(
-                    keyLeft = 10f * density, keyTop = top, keyWidth = keyW,
-                    viewWidth = 600f * density, viewHeight = h, density = density,
-                    popupHeight = grid.popupHeight,
+    fun gridFillsFullHeightWithNoReservedTopBand() {
+        val rowCount = Ansi65Layout.rows.size
+        for (density in listOf(1.5f, 2f, 2.625f, 3f)) {
+            for (heightDp in listOf(160, 240, 300, 360, 420)) {
+                val h = heightDp * density
+                val grid = KeyboardGeometry.grid(h, density, rowCount)
+                // No reserved top band; rows fill the entire keyboard height.
+                assertEquals(0f, grid.topInset, 0.001f)
+                assertEquals(h, grid.rowHeight * rowCount, 0.01f)
+                assertEquals(h, grid.topInset + grid.rowHeight * rowCount, 0.01f)
+                assertTrue(grid.rowHeight > 0f)
+                assertTrue(grid.popupHeight > 0f)
+                assertTrue(grid.popupHeight < grid.rowHeight)
+                assertEquals(
+                    grid.rowHeight * KeyboardGeometry.POPUP_HEIGHT_RATIO,
+                    grid.popupHeight,
+                    0.01f,
                 )
-                // Always above the pressed key and fully inside the view.
-                assertTrue("$heightDp row $rowIdx popup below key", popup.bottom <= top - gap + 0.01f)
-                assertTrue(popup.top >= margin - 0.01f)
-                assertTrue(popup.bottom <= h - margin + 0.01f)
-                assertTrue(popup.left >= margin - 0.01f)
-                assertTrue(popup.right <= 600f * density - margin + 0.01f)
-                assertTrue(popup.width > 0f && popup.height > 0f)
             }
-            val topPopup = KeyboardGeometry.popupRect(
-                keyLeft = 10f * density, keyTop = grid.topInset, keyWidth = 0.04f * 600f * density,
-                viewWidth = 600f * density, viewHeight = h, density = density,
+        }
+    }
+
+    @Test
+    fun lowerRowPopupsStayInsideViewWithDefaultMinTop() {
+        val rowCount = Ansi65Layout.rows.size
+        for (density in listOf(1.5f, 2f, 2.625f, 3f)) {
+            for (heightDp in listOf(240, 300, 360, 420)) {
+                val h = heightDp * density
+                val viewW = 600f * density
+                val margin = KeyboardGeometry.POPUP_MARGIN_DP * density
+                val gap = KeyboardGeometry.POPUP_GAP_DP * density
+                val grid = KeyboardGeometry.grid(h, density, rowCount)
+                val rowH = grid.rowHeight
+                val keyW = 0.04f * viewW
+
+                for (rowIdx in 1 until rowCount) {
+                    val keyTop = grid.topInset + rowIdx * rowH
+                    val popup = KeyboardGeometry.popupRect(
+                        keyLeft = 10f * density, keyTop = keyTop, keyWidth = keyW,
+                        viewWidth = viewW, viewHeight = h, density = density,
+                        popupHeight = grid.popupHeight,
+                    )
+                    assertTrue("$density/$heightDp row $rowIdx width", popup.width > 0f)
+                    assertTrue("$density/$heightDp row $rowIdx height", popup.height > 0f)
+                    assertTrue(
+                        "$density/$heightDp row $rowIdx popup bottom above key",
+                        popup.bottom <= keyTop - gap + 0.01f,
+                    )
+                    assertTrue(
+                        "$density/$heightDp row $rowIdx popup top inside view",
+                        popup.top >= margin - 0.01f,
+                    )
+                    assertTrue(popup.bottom <= h - margin + 0.01f)
+                    assertTrue(popup.left >= margin - 0.01f)
+                    assertTrue(popup.right <= viewW - margin + 0.01f)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun topRowPopupWithNegativeMinTopSitsAboveViewAndClampsToStageTop() {
+        val rowCount = Ansi65Layout.rows.size
+        val density = 2.625f
+        val h = 300f * density
+        val viewW = 600f * density
+        val margin = KeyboardGeometry.POPUP_MARGIN_DP * density
+        val gap = KeyboardGeometry.POPUP_GAP_DP * density
+        val grid = KeyboardGeometry.grid(h, density, rowCount)
+        val keyTop = grid.topInset
+        val keyW = 0.04f * viewW
+        val ph = grid.popupHeight
+
+        // Negative minTop small enough to clamp the popup top (stage top below desired top).
+        val clampedMinTop = -(gap + ph * 0.5f)
+        val clamped = KeyboardGeometry.popupRect(
+            keyLeft = 10f * density, keyTop = keyTop, keyWidth = keyW,
+            viewWidth = viewW, viewHeight = h, density = density,
+            popupHeight = ph, minTop = clampedMinTop,
+        )
+        assertEquals(clampedMinTop, clamped.top, 0.01f)
+        assertTrue(clamped.top < 0f)
+        assertTrue(clamped.bottom <= keyTop - gap + 0.01f)
+        assertEquals(keyTop - gap, clamped.bottom, 0.01f)
+        assertTrue(clamped.top + clamped.height <= keyTop - gap + 0.01f)
+        assertTrue(clamped.height > 0f)
+        assertTrue(clamped.height < ph)
+        assertTrue(clamped.left >= margin - 0.01f)
+        assertTrue(clamped.right <= viewW - margin + 0.01f)
+
+        // Negative minTop high enough above the stage top lets the full popup sit above the view.
+        val freeMinTop = -(gap + ph + margin)
+        val free = KeyboardGeometry.popupRect(
+            keyLeft = 10f * density, keyTop = keyTop, keyWidth = keyW,
+            viewWidth = viewW, viewHeight = h, density = density,
+            popupHeight = ph, minTop = freeMinTop,
+        )
+        assertTrue(free.top >= freeMinTop - 0.01f)
+        assertTrue(free.top < 0f)
+        assertEquals(keyTop - gap, free.bottom, 0.01f)
+        assertEquals(ph, free.height, 0.01f)
+        assertTrue(free.left >= margin - 0.01f)
+        assertTrue(free.right <= viewW - margin + 0.01f)
+    }
+
+    @Test
+    fun popupShrinksRatherThanCoveringKeyWhenSpaceIsTight() {
+        val density = 2f
+        val margin = KeyboardGeometry.POPUP_MARGIN_DP * density
+        val gap = KeyboardGeometry.POPUP_GAP_DP * density
+        val keyTop = 10f
+        val popup = KeyboardGeometry.popupRect(
+            keyLeft = 80f, keyTop = keyTop, keyWidth = 80f,
+            viewWidth = 400f, viewHeight = 300f, density = density,
+            popupHeight = 50f, minTop = 0f,
+        )
+        assertEquals(0f, popup.top, 0.01f)
+        assertTrue(popup.height > 0f)
+        assertTrue(popup.height < 50f)
+        assertTrue(popup.bottom <= keyTop - gap + 0.01f)
+        assertEquals(keyTop - gap, popup.bottom, 0.01f)
+        assertTrue(popup.left >= margin - 0.01f)
+        assertTrue(popup.right <= 400f - margin + 0.01f)
+
+        // No room at all between minTop and keyTop - gap: height is non-positive so caller skips it.
+        val none = KeyboardGeometry.popupRect(
+            keyLeft = 80f, keyTop = 2f, keyWidth = 80f,
+            viewWidth = 400f, viewHeight = 300f, density = density,
+            popupHeight = 50f, minTop = 0f,
+        )
+        assertTrue(none.height <= 0f)
+    }
+
+    @Test
+    fun reserveTopBandFallbackKeepsPopupsInsideKeyboardView() {
+        val rowCount = Ansi65Layout.rows.size
+        val density = 2.625f
+        val heightDp = 300
+        val h = heightDp * density
+        val viewW = 600f * density
+        val margin = KeyboardGeometry.POPUP_MARGIN_DP * density
+        val gap = KeyboardGeometry.POPUP_GAP_DP * density
+        val grid = KeyboardGeometry.grid(h, density, rowCount, reserveTopBand = true)
+        assertEquals(margin + gap + grid.popupHeight, grid.topInset, 0.01f)
+        assertEquals(h, grid.topInset + grid.rowHeight * rowCount, 0.05f)
+        val keyW = 0.04f * viewW
+        for (rowIdx in 0 until rowCount) {
+            val keyTop = grid.topInset + rowIdx * grid.rowHeight
+            val popup = KeyboardGeometry.popupRect(
+                keyLeft = 10f * density, keyTop = keyTop, keyWidth = keyW,
+                viewWidth = viewW, viewHeight = h, density = density,
                 popupHeight = grid.popupHeight,
             )
-            assertEquals(margin, topPopup.top, 0.01f)
-            assertEquals(grid.topInset - gap, topPopup.bottom, 0.01f)
+            assertTrue("row $rowIdx width", popup.width > 0f)
+            assertTrue("row $rowIdx height", popup.height > 0f)
+            assertTrue("row $rowIdx above key", popup.bottom <= keyTop - gap + 0.01f)
+            assertTrue("row $rowIdx top inside view", popup.top >= margin - 0.01f)
+            assertTrue("row $rowIdx bottom inside view", popup.bottom <= h - margin + 0.01f)
+            assertTrue(popup.left >= margin - 0.01f)
+            assertTrue(popup.right <= viewW - margin + 0.01f)
+            if (rowIdx == 0) {
+                assertEquals(margin, popup.top, 0.01f)
+                assertEquals(grid.topInset - gap, popup.bottom, 0.01f)
+            }
         }
     }
 

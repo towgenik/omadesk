@@ -72,6 +72,309 @@ data class Circle2(val cx: Float, val cy: Float, val r: Float) {
     }
 }
 
+const val DPAD_DEADZONE_ENTER_FRAC = 0.22f
+const val DPAD_DEADZONE_EXIT_FRAC = 0.16f
+const val DPAD_ARM_HALF_FRAC = 0.30f
+const val DPAD_ARM_LEN_FRAC = 0.92f
+const val DPAD_HUB_R_FRAC = 0.22f
+const val DPAD_ARROW_HALF_FRAC = 0.16f
+const val DPAD_ARROW_BASE_FRAC = 0.48f
+const val DPAD_ARROW_TIP_FRAC = 0.80f
+
+data class DpadArrow(
+    val tipX: Float,
+    val tipY: Float,
+    val baseAX: Float,
+    val baseAY: Float,
+    val baseBX: Float,
+    val baseBY: Float,
+)
+
+data class DpadGeometry(
+    val cx: Float,
+    val cy: Float,
+    val r: Float,
+    val armHalf: Float,
+    val armLen: Float,
+    val hubR: Float,
+    val arrowHalf: Float,
+    val arrowBase: Float,
+    val arrowTip: Float,
+    val up: Rect2,
+    val down: Rect2,
+    val left: Rect2,
+    val right: Rect2,
+    val hub: Rect2,
+) {
+    val hubCircle: Circle2 get() = Circle2(cx, cy, hubR)
+    val armRects: List<Rect2> get() = listOf(up, right, down, left)
+
+    val upCenterX: Float get() = up.cx
+    val upCenterY: Float get() = up.cy
+    val downCenterX: Float get() = down.cx
+    val downCenterY: Float get() = down.cy
+    val leftCenterX: Float get() = left.cx
+    val leftCenterY: Float get() = left.cy
+    val rightCenterX: Float get() = right.cx
+    val rightCenterY: Float get() = right.cy
+
+    val upArrow: DpadArrow = DpadArrow(
+        tipX = cx, tipY = cy - arrowTip,
+        baseAX = cx - arrowHalf, baseAY = cy - arrowBase,
+        baseBX = cx + arrowHalf, baseBY = cy - arrowBase,
+    )
+    val downArrow: DpadArrow = DpadArrow(
+        tipX = cx, tipY = cy + arrowTip,
+        baseAX = cx - arrowHalf, baseAY = cy + arrowBase,
+        baseBX = cx + arrowHalf, baseBY = cy + arrowBase,
+    )
+    val leftArrow: DpadArrow = DpadArrow(
+        tipX = cx - arrowTip, tipY = cy,
+        baseAX = cx - arrowBase, baseAY = cy - arrowHalf,
+        baseBX = cx - arrowBase, baseBY = cy + arrowHalf,
+    )
+    val rightArrow: DpadArrow = DpadArrow(
+        tipX = cx + arrowTip, tipY = cy,
+        baseAX = cx + arrowBase, baseAY = cy - arrowHalf,
+        baseBX = cx + arrowBase, baseBY = cy + arrowHalf,
+    )
+
+    /** Diagonal pip offsets relative to (cx, cy) for NE/SE/SW/NW highlights. */
+    val diagPipOffset: Float get() = armHalf + 0.06f * r
+    val diagPipCenters: List<Pair<Float, Float>> = listOf(
+        (cx + diagPipOffset) to (cy - diagPipOffset),
+        (cx + diagPipOffset) to (cy + diagPipOffset),
+        (cx - diagPipOffset) to (cy + diagPipOffset),
+        (cx - diagPipOffset) to (cy - diagPipOffset),
+    )
+
+    /** 12-point symmetric plus contour as x,y pairs: 12 vertices = 24 floats. */
+    val plusPoints: FloatArray = floatArrayOf(
+        cx - armHalf, cy - armLen,
+        cx + armHalf, cy - armLen,
+        cx + armHalf, cy - armHalf,
+        cx + armLen, cy - armHalf,
+        cx + armLen, cy + armHalf,
+        cx + armHalf, cy + armHalf,
+        cx + armHalf, cy + armLen,
+        cx - armHalf, cy + armLen,
+        cx - armHalf, cy + armHalf,
+        cx - armLen, cy + armHalf,
+        cx - armLen, cy - armHalf,
+        cx - armHalf, cy - armHalf,
+    )
+
+    fun hitTest(x: Float, y: Float, pad: Float = 0f): Boolean =
+        crossContains(cx, cy, r, x, y, pad)
+}
+
+fun dpadGeometry(dpad: Circle2): DpadGeometry {
+    val r = if (dpad.r.isFinite() && dpad.r > 0f) dpad.r else 0f
+    val cx = if (dpad.cx.isFinite()) dpad.cx else 0f
+    val cy = if (dpad.cy.isFinite()) dpad.cy else 0f
+    val a = r * DPAD_ARM_HALF_FRAC
+    val e = r * DPAD_ARM_LEN_FRAC
+    val up = Rect2(cx - a, cy - e, cx + a, cy - a)
+    val right = Rect2(cx + a, cy - a, cx + e, cy + a)
+    val down = Rect2(cx - a, cy + a, cx + a, cy + e)
+    val left = Rect2(cx - e, cy - a, cx - a, cy + a)
+    val hub = Rect2(cx - a, cy - a, cx + a, cy + a)
+    return DpadGeometry(
+        cx = cx,
+        cy = cy,
+        r = r,
+        armHalf = a,
+        armLen = e,
+        hubR = r * DPAD_HUB_R_FRAC,
+        arrowHalf = r * DPAD_ARROW_HALF_FRAC,
+        arrowBase = r * DPAD_ARROW_BASE_FRAC,
+        arrowTip = r * DPAD_ARROW_TIP_FRAC,
+        up = up,
+        down = down,
+        left = left,
+        right = right,
+        hub = hub,
+    )
+}
+
+/** Union of the horizontal and vertical D-pad strips, grown by [pad]. */
+fun crossContains(
+    cx: Float,
+    cy: Float,
+    r: Float,
+    x: Float,
+    y: Float,
+    pad: Float = 0f,
+): Boolean {
+    if (!cx.isFinite() || !cy.isFinite() || !r.isFinite() || r <= 0f) return false
+    if (!x.isFinite() || !y.isFinite()) return false
+    val p = if (pad.isFinite()) pad.coerceAtLeast(0f) else 0f
+    val a = r * DPAD_ARM_HALF_FRAC
+    val e = r * DPAD_ARM_LEN_FRAC
+    val horizontal = Rect2(cx - e, cy - a, cx + e, cy + a)
+    if (horizontal.contains(x, y, p)) return true
+    val vertical = Rect2(cx - a, cy - e, cx + a, cy + e)
+    return vertical.contains(x, y, p)
+}
+
+const val STICK_CAP_RADIUS_FRAC = 0.39f
+
+data class StickKnob(
+    val originX: Float,
+    val originY: Float,
+    val knobX: Float,
+    val knobY: Float,
+    val capRadius: Float,
+    val travelRadius: Float,
+)
+
+/**
+ * Ray-circle clamp for the analog cap center. The origin is leashed inside the allowed
+ * cap-center circle (well.r - capRadius), then the knob is placed along origin -> finger
+ * up to the first intersection with that circle. The tether direction is preserved exactly
+ * and the rendered cap never leaves the well, even for floating origins.
+ */
+fun stickCapCenter(
+    well: Circle2,
+    ox: Float,
+    oy: Float,
+    kx: Float,
+    ky: Float,
+    capR: Float,
+    out: FloatArray,
+) {
+    require(out.size >= 2) { "out must hold at least 2 floats" }
+    val cx = if (well.cx.isFinite()) well.cx else 0f
+    val cy = if (well.cy.isFinite()) well.cy else 0f
+    val r = if (well.r.isFinite() && well.r > 0f) well.r else 0f
+    val capRadius = (if (capR.isFinite()) capR else r * STICK_CAP_RADIUS_FRAC).coerceIn(0f, r)
+    val travel = (r - capRadius).coerceAtLeast(0f)
+
+    var oxv = if (ox.isFinite()) ox else cx
+    var oyv = if (oy.isFinite()) oy else cy
+    val odx = oxv - cx
+    val ody = oyv - cy
+    val od = hypot(odx, ody)
+    if (od > travel && od > 0f) {
+        val scale = travel / od
+        oxv = cx + odx * scale
+        oyv = cy + ody * scale
+    }
+
+    val kxv = if (kx.isFinite()) kx else oxv
+    val kyv = if (ky.isFinite()) ky else oyv
+    val dx = kxv - oxv
+    val dy = kyv - oyv
+    val len = hypot(dx, dy)
+    if (!len.isFinite() || len <= 0.00001f || travel <= 0f) {
+        out[0] = oxv
+        out[1] = oyv
+        return
+    }
+
+    val ux = dx / len
+    val uy = dy / len
+    val ex = oxv - cx
+    val ey = oyv - cy
+    val b = ex * ux + ey * uy
+    val c = ex * ex + ey * ey - travel * travel
+    val disc = (b * b - c).coerceAtLeast(0f)
+    val tMax = (-b + kotlin.math.sqrt(disc)).coerceAtLeast(0f)
+    val t = minOf(len, tMax).coerceAtLeast(0f)
+    var rx = oxv + ux * t
+    var ry = oyv + uy * t
+
+    // Final numeric guard: keep the cap center inside travel circle.
+    val rdx = rx - cx
+    val rdy = ry - cy
+    val rd = hypot(rdx, rdy)
+    if (rd > travel && rd > 0f) {
+        val scale = travel / rd
+        rx = cx + rdx * scale
+        ry = cy + rdy * scale
+    }
+    out[0] = if (rx.isFinite()) rx else cx
+    out[1] = if (ry.isFinite()) ry else cy
+}
+
+fun stickCapCenter(
+    well: Circle2,
+    ox: Float,
+    oy: Float,
+    kx: Float,
+    ky: Float,
+    capR: Float = well.r * STICK_CAP_RADIUS_FRAC,
+): Pair<Float, Float> {
+    val out = FloatArray(2)
+    stickCapCenter(well, ox, oy, kx, ky, capR, out)
+    return out[0] to out[1]
+}
+
+fun stickKnob(
+    well: Circle2,
+    originX: Float,
+    originY: Float,
+    vx: Float,
+    vy: Float,
+): StickKnob {
+    val r = if (well.r.isFinite() && well.r > 0f) well.r else 0f
+    val capR = r * STICK_CAP_RADIUS_FRAC
+    val travel = (r - capR).coerceAtLeast(0f)
+    val leash = FloatArray(2)
+    // Clamp a floating origin onto the allowed cap-center circle defensively.
+    stickCapCenter(well, originX, originY, originX, originY, capR, leash)
+    val ox = leash[0]
+    val oy = leash[1]
+
+    var svx = if (vx.isFinite()) vx else 0f
+    var svy = if (vy.isFinite()) vy else 0f
+    val mag = hypot(svx, svy)
+    if (!mag.isFinite() || mag <= 0.00001f || travel <= 0f) {
+        return StickKnob(ox, oy, ox, oy, capR, travel)
+    }
+    if (mag > 1f) {
+        svx /= mag
+        svy /= mag
+    }
+    val fx = ox + svx * travel
+    val fy = oy + svy * travel
+    val cap = FloatArray(2)
+    stickCapCenter(well, ox, oy, fx, fy, capR, cap)
+    return StickKnob(
+        originX = ox,
+        originY = oy,
+        knobX = cap[0],
+        knobY = cap[1],
+        capRadius = capR,
+        travelRadius = travel,
+    )
+}
+
+const val TRIGGER_ACTIVE_EPS = 0.01f
+const val TRIGGER_TICK_25 = 0.25f
+const val TRIGGER_TICK_75 = 0.75f
+const val TRIGGER_LABEL_ON_ACCENT = 0.5f
+
+private fun triggerClamped(value: Float): Float =
+    if (value.isNaN()) 0f else value.coerceIn(0f, 1f)
+
+/** Top-down fill rect for an analog trigger gauge; null below the active threshold. */
+fun triggerFillRect(rect: Rect2, value: Float): Rect2? {
+    val v = triggerClamped(value)
+    if (v <= TRIGGER_ACTIVE_EPS) return null
+    return Rect2(rect.l, rect.t, rect.r, rect.t + rect.h * v)
+}
+
+/** Y coordinate of the top edge of a top-down trigger fill. */
+fun triggerFillBottom(rect: Rect2, value: Float): Float =
+    rect.t + rect.h * triggerClamped(value)
+
+fun triggerTick25Lit(value: Float): Boolean = !value.isNaN() && value >= TRIGGER_TICK_25
+
+fun triggerTick75Lit(value: Float): Boolean = !value.isNaN() && value >= TRIGGER_TICK_75
+
+fun triggerLabelOnAccent(value: Float): Boolean = !value.isNaN() && value >= TRIGGER_LABEL_ON_ACCENT
+
 data class FaceButtonSpec(
     val label: String,
     val bit: Int,
@@ -79,12 +382,27 @@ data class FaceButtonSpec(
     val cy: Float,
 )
 
+/** Rectangular Steam Deck-style trackpad size, as a multiple of the replaced stick radius. */
+const val ANALOG_TRACKPAD_W_FRAC = 1.65f
+const val ANALOG_TRACKPAD_H_FRAC = 1.32f
+
+/** True when [analogTrackpad] (0 Off, 1 Left, 2 Right, 3 Both) replaces the left stick. */
+fun analogTrackpadReplacesLeft(analogTrackpad: Int): Boolean =
+    analogTrackpad == 1 || analogTrackpad == 3
+
+/** True when [analogTrackpad] (0 Off, 1 Left, 2 Right, 3 Both) replaces the right stick. */
+fun analogTrackpadReplacesRight(analogTrackpad: Int): Boolean =
+    analogTrackpad == 2 || analogTrackpad == 3
+
 data class GamepadLayout(
     val x0: Float,
     val y0: Float,
     val w: Float,
     val h: Float,
     val s: Float,
+    val analogTrackpad: Int,
+    val leftTrackpadRect: Rect2?,
+    val rightTrackpadRect: Rect2?,
     val l2Rect: Rect2,
     val l1Rect: Rect2,
     val r1Rect: Rect2,
@@ -95,8 +413,6 @@ data class GamepadLayout(
     val guideRect: Rect2,
     val startRect: Rect2,
     val backBtn: Rect2,
-    val presetBtn: Rect2,
-    val dimBtn: Rect2,
     val settingsBtn: Rect2,
     val centerBay: Rect2?,
     val bayToggleRect: Rect2?,
@@ -123,11 +439,18 @@ data class GamepadLayout(
             insetB: Float = 0f,
             preset: GamepadPreset = GamepadPreset.XBOX,
             swapShoulders: Boolean = false,
+            trackpadEnabled: Boolean = true,
+            padButton: Boolean = true,
+            analogTrackpad: Int = 0,
         ): GamepadLayout {
-            val x0 = insetL
-            val y0 = insetT
-            val w = (width - insetL - insetR).coerceAtLeast(1f)
-            val h = (height - insetT - insetB).coerceAtLeast(1f)
+            val safeWidth = if (width.isFinite()) width else 0f
+            val safeHeight = if (height.isFinite()) height else 0f
+            val x0 = if (insetL.isFinite()) insetL else 0f
+            val y0 = if (insetT.isFinite()) insetT else 0f
+            val inR = if (insetR.isFinite()) insetR else 0f
+            val inB = if (insetB.isFinite()) insetB else 0f
+            val w = (safeWidth - x0 - inR).coerceAtLeast(1f)
+            val h = (safeHeight - y0 - inB).coerceAtLeast(1f)
             val s = minOf(h, w / 1.95f)
 
             val playTop = y0 + 0.22f * s
@@ -210,14 +533,15 @@ data class GamepadLayout(
             val selectRect = Rect2(guideRect.l - metaGap - metaW, guideRect.t, guideRect.l - metaGap, guideRect.b)
             val startRect = Rect2(guideRect.r + metaGap, guideRect.t, guideRect.r + metaGap + metaW, guideRect.b)
 
-            // Top utility strip cleanly partitioned between L1 and R1
-            val stripL = x0 + 0.57f * s
-            val stripR = x0 + w - 0.57f * s
+            // Top utility strip cleanly partitioned between L1/R1, with enough clearance
+            // for top/shoulder hit padding at the smallest supported viewport.
+            val stripL = x0 + 0.585f * s
+            val stripR = x0 + w - 0.585f * s
             val stripT = y0 + 0.03f * s
             val stripB = y0 + 0.14f * s
-            val stripGap = 0.014f * s
+            val stripGap = 0.024f * s
             val stripW = (stripR - stripL).coerceAtLeast(0.4f * s)
-            val weights = floatArrayOf(1.25f, 1.0f, 0.9f, 0.8f)
+            val weights = floatArrayOf(1.25f, 0.8f)
             val totalWeight = weights.sum()
             val availW = stripW - stripGap * (weights.size - 1)
             var curX = stripL
@@ -232,14 +556,26 @@ data class GamepadLayout(
             val bayR = x0 + w - 0.85f * s
             val bayT = y0 + 0.52f * s
             val bayB = y0 + h - 0.06f * s
-            val centerBay = if (bayR - bayL >= 0.24f * s && bayB - bayT >= 0.22f * s) {
+            val centerBay = if ((trackpadEnabled || padButton) && bayR - bayL >= 0.24f * s && bayB - bayT >= 0.22f * s) {
                 Rect2(bayL, bayT, bayR, bayB)
             } else null
-            val bayToggleRect = centerBay?.let { b ->
+            val bayToggleRect = if (padButton) centerBay?.let { b ->
                 val tw = minOf(0.16f * s, b.w * 0.45f)
                 val th = 0.068f * s
                 Rect2(b.r - tw - 0.015f * s, b.t + 0.015f * s, b.r - 0.015f * s, b.t + 0.015f * s + th)
+            } else null
+
+            // Analog-as-trackpad: a real rounded trackpad rectangle centered on the replaced
+            // stick's resting center. The base circle fields remain for layout provenance, but
+            // hit-testing/drawing ignore a replaced stick's circle.
+            val analog = analogTrackpad.coerceIn(0, 3)
+            fun trackpadRect(c: Circle2): Rect2 {
+                val hw = c.r * ANALOG_TRACKPAD_W_FRAC * 0.5f
+                val hh = c.r * ANALOG_TRACKPAD_H_FRAC * 0.5f
+                return Rect2(c.cx - hw, c.cy - hh, c.cx + hw, c.cy + hh)
             }
+            val leftTrackpadRect = if (analogTrackpadReplacesLeft(analog)) trackpadRect(leftStick) else null
+            val rightTrackpadRect = if (analogTrackpadReplacesRight(analog)) trackpadRect(rightStick) else null
 
             return GamepadLayout(
                 x0 = x0,
@@ -247,6 +583,9 @@ data class GamepadLayout(
                 w = w,
                 h = h,
                 s = s,
+                analogTrackpad = analog,
+                leftTrackpadRect = leftTrackpadRect,
+                rightTrackpadRect = rightTrackpadRect,
                 l2Rect = l2Rect,
                 l1Rect = l1Rect,
                 r1Rect = r1Rect,
@@ -257,9 +596,7 @@ data class GamepadLayout(
                 guideRect = guideRect,
                 startRect = startRect,
                 backBtn = topRects[0],
-                presetBtn = topRects[1],
-                dimBtn = topRects[2],
-                settingsBtn = topRects[3],
+                settingsBtn = topRects[1],
                 centerBay = centerBay,
                 bayToggleRect = bayToggleRect,
                 leftStick = leftStick,
@@ -329,14 +666,17 @@ object GamepadMath {
         deadzone: Float,
         gamma: Float,
     ): StickSample {
-        if (travelR <= 0.001f) return StickSample(0f, 0f, 0f, false)
+        if (!dx.isFinite() || !dy.isFinite() || !travelR.isFinite() || travelR <= 0.001f) {
+            return StickSample(0f, 0f, 0f, false)
+        }
         val dist = hypot(dx, dy)
-        if (dist <= 0.0001f) return StickSample(0f, 0f, 0f, false)
+        if (!dist.isFinite() || dist <= 0.0001f) return StickSample(0f, 0f, 0f, false)
         val rawMag = (dist / travelR).coerceIn(0f, 1f)
-        val dz = deadzone.coerceIn(0.02f, 0.45f)
+        val dz = if (deadzone.isFinite()) deadzone.coerceIn(0.02f, 0.45f) else 0.02f
         if (rawMag <= dz) return StickSample(0f, 0f, rawMag, false)
         val norm = ((rawMag - dz) / (1f - dz)).coerceIn(0f, 1f)
-        val curved = norm.pow(gamma.coerceIn(0.5f, 3.0f))
+        val g = if (gamma.isFinite()) gamma.coerceIn(0.5f, 3.0f) else 1f
+        val curved = norm.pow(g)
         val ux = dx / dist
         val uy = dy / dist
         return StickSample(
@@ -360,8 +700,8 @@ object GamepadMath {
     ): Int {
         if (radius <= 0.001f) return 0
         val dist = hypot(dx, dy)
-        val enterR = radius * 0.22f
-        val exitR = radius * 0.16f
+        val enterR = radius * DPAD_DEADZONE_ENTER_FRAC
+        val exitR = radius * DPAD_DEADZONE_EXIT_FRAC
         if (prevMask == 0 && dist < enterR) return 0
         if (prevMask != 0 && dist < exitR) return 0
 

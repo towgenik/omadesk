@@ -107,6 +107,7 @@ fun SliderRow(
     range: IntRange,
     default: Int,
     unit: String = "%",
+    step: Int = 5,
     onChange: (Int) -> Unit,
 ) {
     val latestOnChange by rememberUpdatedState(onChange)
@@ -115,8 +116,8 @@ fun SliderRow(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Label(title, 14.sp, C.text, mono = true, modifier = Modifier.weight(1f))
             Label("$value$unit", 13.sp, C.accent, FontWeight.Bold, mono = true)
-            Pill("−") { onChange((value - 5).coerceIn(range)) }
-            Pill("+") { onChange((value + 5).coerceIn(range)) }
+            Pill("−") { onChange((value - step).coerceIn(range)) }
+            Pill("+") { onChange((value + step).coerceIn(range)) }
             if (value != default) Pill("Reset") { onChange(default) }
         }
         BoxWithConstraints(

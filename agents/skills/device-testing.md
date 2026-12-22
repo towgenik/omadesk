@@ -1,6 +1,6 @@
 # Device & Emulator Testing
 
-Unit tests cover pure Kotlin logic (`LayoutEngine`, `BarLayout`, `Rules`, `Config`, `Keymap`, `AdbSupport`, `TouchpadMath`, `TouchpadDefaults`, `Ansi65Layout`/`KeyboardGeometry`, `GamepadMath`, `GamepadHid`, `Themes`). Desktop rendering, key routing, and `ShellServer` behavior are verified on a device or emulator with a `scrcpy` virtual display.
+Unit tests cover pure Kotlin logic (`LayoutEngine`, `BarLayout`, `Rules`, `Config`, `Keymap`, `AdbSupport`, `TouchpadMath`, `TouchpadDefaults`, `Ansi65Layout`/`KeyboardGeometry`, `GamepadMath`, `GamepadTrackpad`, `HapticsPolicy`, `MotionControls`, `GamepadHid`, `Themes`). Desktop rendering, key routing, and `ShellServer` behavior are verified on a device or emulator with a `scrcpy` virtual display. Touchpad/keyboard/gamepad overhaul QA in this workspace was emulator verification on the x86_64 AVD; label it as emulator evidence, not real-device verification.
 
 ## Build for Emulator (`x86_64`)
 
@@ -43,10 +43,37 @@ scripts/start-helper.sh
 Manual checks:
 - `scripts/od tasks 10` bounds/modes must be identical before/after rotation and Game entry/exit.
 - `dumpsys display` display 0 stays `ROTATION_0`; logcat must show no new `MiuiFreeformModeController: onDisplayChange fromRotation` or `adjustBoundsForDisplayChange` lines.
-- The touchpad UI rotates logically inside the portrait window; visual `↻` centers are ~`(885,213)` portrait and `(1125,2323)` landscape on the 1200×2608 phone (use a ~120ms press: `input -d 0 swipe x y x y 120` for in-app menu items like Game).
+- The touchpad UI rotates logically inside the portrait window. The old rotation-button visual coordinates (`(885,213)` portrait, `(1125,2323)` landscape on the 1200×2608 phone) are stale after the chrome overhaul (dropdown, icon nav buttons, larger mouse buttons): re-measure centers with raw `screencap` + Pillow before scripting taps, and use a ~120ms press (`input -d 0 swipe x y x y 120`) for in-app controls like the deck dropdown/Game.
 - `scripts/od gamepad_status` returns `ok stopped` when inactive and `ok ok:<device>` while active. Back from Game must leave landscape KB and `stopped`.
 - Freeform migration: a bare `am start --display 10 -n <pkg>/<activity>` is adopted by Desk; logcat/helper log shows `sanitize` mode1→mode6 and `dumpsys activity service SystemUIService WMShell` reports `freeform task num : 0`. This mode-1 step can make `LaunchParamsPersister` remember `windowingMode=1` for that component (later bare launches start fullscreen/untracked; Desk explicit mode-6 launches are unaffected).
 - Guard recovery: forcing a task to phone-aspect bounds (e.g. `scripts/od resize <id> 31 144 1231 2064`) should be restored to its intended bounds within ~0.5–2s (`desk guard: watchdog restored <id>:RESIZE`).
+
+## Touchpad/Keyboard/Gamepad Overhaul (emulator checks)
+
+Use emulator visual/input evidence for these (not real-device claims). Enable camera-cutout emulation on the AVD when checking full-bleed PAD and cutout-safe chrome:
+
+```bash
+adb shell cmd overlay enable-exclusive --category com.android.internal.display.cutout.emulation.hole
+```
+
+Checks:
+- **Full-bleed PAD:** PAD surface draws edge-to-edge under the cutout and behind overlay chrome; status/HUD/mouse dock and other chrome remain cutout/IME-safe; no PAD help text on success (errors only).
+- **Chrome:** portrait and landscape each use one deck dropdown (landscape includes KB; portrait excludes KB); landscape Left/Mid/Right mouse buttons are larger, Back/Home/Overview are icon buttons (triangle/circle/rounded square) in both orientations, portrait Kb stays text.
+- **Keyboard popups:** no reserved top band/gap; popups overlap the top-bar area if needed, clamp inside the stage/top-bar area, never cover the pressed key, and top-bar buttons still receive taps.
+- **Gamepad controls:** top strip only `← KB` and `SET`; no canvas Dim/preset pills, no SYS telemetry/PAD text. Center trackpad: 1-finger move (accel), tap=left click, double-tap-drag with lift grace, 2-finger scroll 14dp steps (natural/inertia), 2-finger tap=right click, no click after scroll; Right stick mode; Center trackpad off hides bay completely/no pointer motion; bay is just a clean dot-grid trackpad with no on-pad PAD button/pill/text (`gamepadPadButton` remains only as ignored legacy config key; not in Settings/tuning UI); Analog as trackpad (Off/Left/Right/Both, `gamepadAnalogTrackpad` default 0) turns the selected analog stick area into an actual rectangular Steam Deck-style trackpad surface with gestures, not a shoulder remap and not analog-to-mouse; no analog HID for that stick region.
+- **Haptics split:** toggling Button haptics off keeps Game rumble working; toggling Game rumble off stops an active rumble; both off works. Settings changes refresh on Game resume; touching a blacked-out gamepad wakes without emitting input.
+- **Geometry:** D-pad centered/symmetric with vector arrows and hit matching visual; analog stick cap stays in well, reaches rim at full deflection, deadzone/rim draw order correct; L2/R2 fill top→bottom, 25/75% ticks, 50% label contrast. Unit evidence: `GamepadMathTest`, `GamepadTrackpadTest`, `HapticsPolicyTest`, `LandscapeKeyboardTest`, `MotionControlsTest`, `ConfigTest`.
+- **Motion controls (gyro aim + tilt steer):** default off (`gamepadGyroAim=false`, `gamepadTiltSteer=false`); Settings → Phone as touchpad → Gamepad → **Motion controls** and tuning overlay **Motion controls** expose Gyro Aim/Invert Gyro Y/Tilt Steer/Recenter Tilt chips and Gyro sensitivity (20–300%), Tilt sensitivity (20–300%), Tilt deadzone (1–20°). Config export/import round-trips the six additive keys with clamping. Emulator AVD has Goldfish gyroscope + accelerometer (100 Hz max, one-shot `adb emu sensor set`; a host loop is only a smoke check, JVM tests are primary coverage):
+  ```bash
+  adb emu sensor status
+  adb emu sensor get gyroscope; adb emu sensor get acceleration
+  adb emu sensor set gyroscope -1:0:0   # right turn for contentTurns=1 (use +1:0:0 for turns=3)
+  adb emu sensor set acceleration 9.81:0:0   # upright neutral tilt for contentTurns=1 (-9.81:0:0 for turns=3)
+  adb emu sensor set acceleration 9.22:3.36:0 # +20° right tilt for turns=1 (-9.22:-3.36:0 for turns=3)
+  adb shell dumpsys sensorservice | grep -i -A2 -E "gyroscope|accelerometer"  # active-count 0 outside Game, 1 while Game live with HID ready
+  adb shell getevent -l   # observe Omadesk virtual pad ABS_X/Y/RX/RY move from motion only
+  ```
+  Inject right-turn gyro `-1:0:0` at contentTurns=1 and `+1:0:0` at contentTurns=3: both must increase ABS_RX (gyro right aim); pitch gyro `0:1:0` shifts ABS_RY (invertible via Invert Gyro Y); pure twist `0:0:1` gives no aim. Tilt neutral `9.81:0:0` (t=1) then `9.22:3.36:0` (t=1) must increase ABS_X (steer right); flat `0:0:9.81` decays tilt to zero and does not recalibrate; Recenter Tilt / leaving+re-entering Game re-captures neutral from the current hold. With auto-rotate ON, injected acceleration also feeds `OrientationEventListener` and may flip `contentTurns` mid-test; turn auto-rotate off for tilt injection or expect a recenter on flip. Verify sensors unregister (active-count 0) after pause/home, leaving Game, opening SET tuning overlay, OLED blackout, hardware-pad pause, helper disconnect, and destroy; zero motion must be emitted on those transitions (no stuck stick), and a 300 ms stalled stream resets motion via watchdog. Missing/failed sensors must not crash (toggles simply have no effect). Remember helper/HID must be running (`scripts/od gamepad_status` -> `ok ok:<device>`) for sensors to register.
 
 ## Driving Input & Helper Commands
 
@@ -59,7 +86,7 @@ Manual checks:
 - **Desk debug hooks (`scripts/dbg`):** invokes `content://dev.omadesk.helper` method `debug`:
   - `scripts/dbg ws 2`, `scripts/dbg dock 0|1|2`, `scripts/dbg tiling 1`, `scripts/dbg theme tokyo-night`, `scripts/dbg scale 115`, `scripts/dbg state` (dumps WM state to logcat tag `Omadesk`).
 - **Device probe & cleanup:**
-  - **Gamepad/rumble checks:** after `gamepad_start`, `dumpsys input` should list `"Omadesk Virtual Xbox 360 Pad"` with `Classes: KEYBOARD | GAMEPAD | JOYSTICK | VIBRATOR | EXTERNAL`, keylayout `Vendor_045e_Product_028e.kl`, location `uinput:9:1118:654`. A test app calling `InputDevice.getVibratorManager().getDefaultVibrator().vibrate(...)` makes `uinput -` emit `{"reason":"vibrating","status":1}` -> `ShellClient.onRumble` -> `GamepadView.setRumble`; verify `dumpsys vibrator_manager` shows a `MEDIA` vibration from `dev.omadesk` and cancellation on stop/pause. On Android 16 emulators, `scrcpy --new-display=...` needs a video sink (do not pass `-N`/`--no-window` together with new-display).
+  - **Gamepad/rumble checks:** after `gamepad_start`, `dumpsys input` should list `"Omadesk Virtual Xbox 360 Pad"` with `Classes: KEYBOARD | GAMEPAD | JOYSTICK | VIBRATOR | EXTERNAL`, keylayout `Vendor_045e_Product_028e.kl`, location `uinput:9:1118:654`. A test app calling `InputDevice.getVibratorManager().getDefaultVibrator().vibrate(...)` makes `uinput -` emit `{"reason":"vibrating","status":1}` -> `ShellClient.onRumble` -> `GamepadView.setRumble`; with `gamepadRumble` on, verify `dumpsys vibrator_manager` shows a `MEDIA` vibration from `dev.omadesk` and cancellation on stop/pause/rumble-off; with Button haptics off but Game rumble on, rumble must still fire. Check `scripts/od gamepad_status`, trackpad pointer HID events, and `dumpsys` while toggling shoulder-as-PAD (no shoulder HID events while mapped). On Android 16 emulators, `scrcpy --new-display=...` needs a video sink (do not pass `-N`/`--no-window` together with new-display).
 - `scripts/probe.sh` — read-only dump of HyperOS build props, desktop flags, displays, and WMShell state.
   - `scripts/desktop-mode.sh on|off|sim|sim-off|status` — toggle stock desktop flags or a simulated `overlay_display_devices` screen.
   - `scripts/stop.sh` — kills `omadesk_shell`, disables `dev.omadesk` accessibility service, and restores `disable_decoration_dot`.

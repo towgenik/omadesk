@@ -112,13 +112,32 @@ class TouchpadOrientationTest {
     }
 
     @Test
-    fun landscapePolicyFlipsSideButNeverBecomesPortrait() {
+    fun landscapePolicyFlipsSideOnlyWhenSystemAutoRotateIsEnabled() {
         val p = TouchpadOrientation.Policy.LANDSCAPE
-        assertEquals(1, TouchpadOrientation.resolveContentTurns(p, 0, 0, 1, false))
-        assertEquals(1, TouchpadOrientation.resolveContentTurns(p, 2, 0, 1, false))
-        assertEquals(3, TouchpadOrientation.resolveContentTurns(p, 1, 0, 1, false))
-        assertEquals(1, TouchpadOrientation.resolveContentTurns(p, 3, 0, 3, false))
+        // System rotation unlocked: either landscape sensor side flips the logical stage.
+        assertEquals(3, TouchpadOrientation.resolveContentTurns(p, 1, 0, 1, true))
+        assertEquals(1, TouchpadOrientation.resolveContentTurns(p, 3, 0, 3, true))
+        // System rotation locked: keep the current landscape side even when tilted to the other side.
+        assertEquals(1, TouchpadOrientation.resolveContentTurns(p, 3, 0, 1, false))
+        assertEquals(3, TouchpadOrientation.resolveContentTurns(p, 1, 0, 3, false))
+        // Locked portrait/unknown sensor starts on the standard landscape side, never portrait.
         assertEquals(1, TouchpadOrientation.resolveContentTurns(p, 0, 0, 0, false))
+        assertEquals(1, TouchpadOrientation.resolveContentTurns(p, 2, 0, 0, false))
+        assertEquals(1, TouchpadOrientation.resolveContentTurns(p, 3, 0, 0, false))
+        assertTrue(TouchpadOrientation.isLandscape(TouchpadOrientation.resolveContentTurns(p, 0, 0, 1, false)))
+    }
+
+    @Test
+    fun gamepadFollowsSystemRotationLock() {
+        // Game mode uses Policy.LANDSCAPE; with Android rotation lock engaged it must not flip.
+        val p = TouchpadOrientation.Policy.LANDSCAPE
+        for (sensor in 0..3) {
+            assertEquals(1, TouchpadOrientation.resolveContentTurns(p, sensor, 0, 1, autoRotateEnabled = false))
+            assertEquals(3, TouchpadOrientation.resolveContentTurns(p, sensor, 0, 3, autoRotateEnabled = false))
+        }
+        // Unlocked, sensor side 1 maps to content turns 3 and side 3 maps to 1.
+        assertEquals(3, TouchpadOrientation.resolveContentTurns(p, 1, 0, 1, autoRotateEnabled = true))
+        assertEquals(1, TouchpadOrientation.resolveContentTurns(p, 3, 0, 1, autoRotateEnabled = true))
     }
 
     @Test

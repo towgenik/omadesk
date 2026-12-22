@@ -1,6 +1,6 @@
 # Omadesk
 
-A rootless tiling desktop for an external monitor on Xiaomi HyperOS phones (HyperOS 3 / Android 16 and HyperOS 4 / Android 17). Plug into a USB-C dock or monitor to turn video output into a Hyprland/Omarchy-inspired workspace with real resizable windows, an arrangeable bar, an auto-hiding dock, and your phone as a precision trackpad and split keyboard.
+A rootless tiling desktop for an external monitor on Xiaomi HyperOS phones (HyperOS 3 / Android 16 and HyperOS 4 / Android 17). Plug into a USB-C dock or monitor to turn video output into a Hyprland/Omarchy-inspired workspace with real resizable windows, an arrangeable bar, an auto-hiding dock, and your phone as a precision trackpad, split keyboard, and virtual Xbox 360 gamepad.
 
 ## Install
 
@@ -17,7 +17,7 @@ A rootless tiling desktop for an external monitor on Xiaomi HyperOS phones (Hype
 - **[Getting Started](manual/01-getting-started.md)** — phone requirements, Shizuku 1-tap & heads-up Wireless ADB setup, HyperOS battery lock, Quick Settings tile
 - **[Desktop & Tiling](manual/02-desktop-and-tiling.md)** — Dwindle/Master-Stack/Grid/Monocle layouts, workspaces 1–9, window groups, scratchpad, bar, dock, multi-display, capture
 - **[Hotkeys](manual/03-hotkeys.md)** — full `Super` keymap, mouse actions, and per-binding rebinding
-- **[Touchpad & Keyboard](manual/04-touchpad-and-keyboard.md)** — precision trackpad gestures, ANSI-65 landscape split keyboard, tuning overlay, OLED blackout
+- **[Touchpad, Keyboard & Gamepad](manual/04-touchpad-and-keyboard.md)** — precision trackpad gestures, ANSI-65 landscape split keyboard, virtual Xbox 360 gamepad with center trackpad, tuning overlay, OLED blackout
 - **[Themes & Customization](manual/05-themes-and-customization.md)** — Dynamic Material You default, 24 Omarchy themes, window rules, JSON config export/import
 - **[Privacy & Troubleshooting](manual/06-privacy-and-troubleshooting.md)** — exact system settings toggled, zero telemetry, common fixes
 

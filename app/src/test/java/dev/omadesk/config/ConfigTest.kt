@@ -4,6 +4,7 @@ import dev.omadesk.wm.BarEdge
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ConfigTest {
@@ -48,6 +49,17 @@ class ConfigTest {
         panelOff = true,
         dockDnd = true,
         fullScale = false,
+        gamepadMiniPad = false,
+        gamepadMiniPadMode = 1,
+        gamepadPadButton = false,
+        gamepadAnalogTrackpad = 2,
+        gamepadRumble = false,
+        gamepadGyroAim = true,
+        gamepadGyroSensitivity = 180,
+        gamepadGyroInvertY = true,
+        gamepadTiltSteer = true,
+        gamepadTiltSensitivity = 140,
+        gamepadTiltDeadzone = 12,
     )
 
     @Test fun roundTripKeepsEveryField() {
@@ -64,6 +76,122 @@ class ConfigTest {
         assertEquals(base, Config.decode("""{"version":1}""", base))
     }
 
+    @Test fun absentNewKeysKeepTheBase() {
+        val base = ConfigSnapshot(
+            gamepadMiniPad = false,
+            gamepadMiniPadMode = 1,
+            gamepadPadButton = false,
+            gamepadAnalogTrackpad = 3,
+            gamepadRumble = false,
+            gamepadGyroAim = true,
+            gamepadGyroSensitivity = 220,
+            gamepadGyroInvertY = true,
+            gamepadTiltSteer = true,
+            gamepadTiltSensitivity = 60,
+            gamepadTiltDeadzone = 14,
+        )
+        assertEquals(base, Config.decode("""{"version":1}""", base))
+        // A build that predates motion controls decodes with both features off and defaults.
+        val defaults = Config.decode("""{"version":1}""")
+        assertEquals(false, defaults.gamepadGyroAim)
+        assertEquals(100, defaults.gamepadGyroSensitivity)
+        assertEquals(false, defaults.gamepadGyroInvertY)
+        assertEquals(false, defaults.gamepadTiltSteer)
+        assertEquals(100, defaults.gamepadTiltSensitivity)
+        assertEquals(5, defaults.gamepadTiltDeadzone)
+    }
+
+    @Test fun motionFieldsRoundTripAndCoerceRanges() {
+        val back = Config.decode(
+            """{"version":1,"gamepadGyroAim":true,"gamepadGyroSensitivity":5000,"gamepadGyroInvertY":true,"gamepadTiltSteer":true,"gamepadTiltSensitivity":-3,"gamepadTiltDeadzone":99}""",
+        )
+        assertEquals(true, back.gamepadGyroAim)
+        assertEquals(300, back.gamepadGyroSensitivity)
+        assertEquals(true, back.gamepadGyroInvertY)
+        assertEquals(true, back.gamepadTiltSteer)
+        assertEquals(20, back.gamepadTiltSensitivity)
+        assertEquals(20, back.gamepadTiltDeadzone)
+
+        val low = Config.decode(
+            """{"version":1,"gamepadGyroSensitivity":1,"gamepadTiltSensitivity":1,"gamepadTiltDeadzone":0,"gamepadGyroAim":false,"gamepadTiltSteer":false}""",
+        )
+        assertEquals(20, low.gamepadGyroSensitivity)
+        assertEquals(20, low.gamepadTiltSensitivity)
+        assertEquals(1, low.gamepadTiltDeadzone)
+        assertEquals(false, low.gamepadGyroAim)
+        assertEquals(false, low.gamepadTiltSteer)
+
+        // Valid boundary values are preserved exactly.
+        val bounds = Config.decode(
+            """{"version":1,"gamepadGyroSensitivity":300,"gamepadTiltSensitivity":20,"gamepadTiltDeadzone":1}""",
+        )
+        assertEquals(300, bounds.gamepadGyroSensitivity)
+        assertEquals(20, bounds.gamepadTiltSensitivity)
+        assertEquals(1, bounds.gamepadTiltDeadzone)
+
+        // Encoded JSON contains every new key so newer readers get explicit values.
+        val encoded = Config.encode(snapshot)
+        for (key in listOf(
+            "gamepadGyroAim",
+            "gamepadGyroSensitivity",
+            "gamepadGyroInvertY",
+            "gamepadTiltSteer",
+            "gamepadTiltSensitivity",
+            "gamepadTiltDeadzone",
+        )) assertTrue(key in encoded)
+    }
+
+    @Test fun legacyGamepadRumbleFallsBackToImportedTouchpadHaptics() {
+        assertEquals(
+            false,
+            Config.decode("""{"version":1,"touchpadHaptics":false}""", ConfigSnapshot(gamepadRumble = true)).gamepadRumble,
+        )
+        assertEquals(
+            true,
+            Config.decode("""{"version":1,"touchpadHaptics":true}""", ConfigSnapshot(gamepadRumble = false)).gamepadRumble,
+        )
+    }
+
+    @Test fun explicitGamepadRumbleWinsOverLegacyHaptics() {
+        val explicitOn = Config.decode("""{"version":1,"touchpadHaptics":false,"gamepadRumble":true}""")
+        assertEquals(false, explicitOn.touchpadHaptics)
+        assertEquals(true, explicitOn.gamepadRumble)
+        val explicitOff = Config.decode("""{"version":1,"touchpadHaptics":true,"gamepadRumble":false}""")
+        assertEquals(true, explicitOff.touchpadHaptics)
+        assertEquals(false, explicitOff.gamepadRumble)
+    }
+
+    @Test fun gamepadAnalogTrackpadClampsToRange() {
+        for (raw in listOf(-99, -1)) {
+            val back = Config.decode("""{"version":1,"gamepadAnalogTrackpad":$raw}""")
+            assertEquals(0, back.gamepadAnalogTrackpad)
+        }
+        for (raw in listOf(4, 99)) {
+            val back = Config.decode("""{"version":1,"gamepadAnalogTrackpad":$raw}""")
+            assertEquals(3, back.gamepadAnalogTrackpad)
+        }
+        for (valid in 0..3) {
+            val back = Config.decode("""{"version":1,"gamepadAnalogTrackpad":$valid}""")
+            assertEquals(valid, back.gamepadAnalogTrackpad)
+        }
+    }
+
+    @Test fun newGamepadDefaultsAndStoredMiniPadFalse() {
+        val defaults = ConfigSnapshot()
+        assertEquals(true, defaults.gamepadMiniPad)
+        assertEquals(0, defaults.gamepadMiniPadMode)
+        assertEquals(false, defaults.gamepadPadButton)
+        assertEquals(0, defaults.gamepadAnalogTrackpad)
+        assertEquals(true, defaults.gamepadRumble)
+        assertEquals(true, Config.decode("""{"version":1}""").gamepadMiniPad)
+        assertEquals(false, Config.decode("""{"version":1,"gamepadMiniPad":false}""").gamepadMiniPad)
+        assertEquals(0, Config.decode("""{"version":1}""").gamepadAnalogTrackpad)
+        assertEquals(false, Config.decode("""{"version":1}""").gamepadPadButton)
+        // Legacy key: accepted for config compatibility, but ignored by the gamepad UI/view.
+        assertEquals(true, Config.decode("""{"version":1,"gamepadPadButton":true}""").gamepadPadButton)
+        assertEquals(false, Config.decode("""{"version":1,"gamepadPadButton":false}""").gamepadPadButton)
+    }
+
     @Test fun unknownKeysAreIgnored() {
         val back = Config.decode("""{"version":1,"future":{"a":[1,2]},"theme":"nord","scale":120}""")
         assertEquals(ConfigSnapshot(theme = "nord", scale = 120), back)
@@ -71,9 +199,10 @@ class ConfigTest {
 
     @Test fun valuesAreClampedToTheirRange() {
         val back = Config.decode(
-            """{"version":1,"scale":9999,"touchpadSensitivity":999,"touchpadScrollSpeed":999,"touchpadDefaultOled":9,"touchpadDimBrightness":99,"touchpadIdleBlackout":9999,"wsRatios":{"1":5.0},"touchpadStartOrientation":9,"touchpadLandscapeDeck":99,"touchpadPortraitDeck":5}""",
+            """{"version":1,"scale":9999,"touchpadSensitivity":999,"touchpadScrollSpeed":999,"touchpadDefaultOled":9,"touchpadDimBrightness":99,"touchpadIdleBlackout":9999,"wsRatios":{"1":5.0},"touchpadStartOrientation":9,"touchpadLandscapeDeck":99,"touchpadPortraitDeck":5,"gamepadMiniPadMode":9}""",
         )
         assertEquals(200, back.scale)
+        assertEquals(1, back.gamepadMiniPadMode)
         assertEquals(300, back.touchpadSensitivity)
         assertEquals(250, back.touchpadScrollSpeed)
         assertEquals(2, back.touchpadDefaultOled)
@@ -116,6 +245,17 @@ class ConfigTest {
             """{"version":1,"barEdge":"SIDE"}""",      // unknown bar edge
             """{"version":1,"touchpadStartOrientation":"landscape"}""", // wrong type
             """{"version":1,"touchpadLandscapeDeck":"KB"}""",           // wrong type
+            """{"version":1,"gamepadRumble":"yes"}""",                  // wrong type
+            """{"version":1,"gamepadPadButton":1}""",                  // wrong type
+            """{"version":1,"gamepadAnalogTrackpad":"Left"}""",        // wrong type
+            """{"version":1,"gamepadMiniPadMode":"right"}""",          // wrong type
+            """{"version":1,"gamepadMiniPad":0}""",                    // wrong type
+            """{"version":1,"gamepadGyroAim":1}""",                    // wrong type
+            """{"version":1,"gamepadGyroSensitivity":"high"}""",       // wrong type
+            """{"version":1,"gamepadGyroInvertY":"yes"}""",            // wrong type
+            """{"version":1,"gamepadTiltSteer":0}""",                  // wrong type
+            """{"version":1,"gamepadTiltSensitivity":"fast"}""",       // wrong type
+            """{"version":1,"gamepadTiltDeadzone":"wide"}""",          // wrong type
             """{"version":1,}""",                      // trailing comma
         )) {
             assertThrows(bad, IllegalArgumentException::class.java) { Config.decode(bad) }

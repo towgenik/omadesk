@@ -70,8 +70,9 @@ internal object TouchpadOrientation {
 
     /**
      * Resolve the logical content turns from the current orientation policy and sensor state.
-     * Sensor data only changes AUTO portrait/landscape when system auto-rotate is enabled, and only
-     * flips the landscape side when a LANDSCAPE policy is held while the phone is in landscape.
+     * Sensor data changes AUTO orientation only when system auto-rotate is enabled, and in LANDSCAPE
+     * policy (including Game mode) it also flips the landscape side only when that system setting
+     * is enabled. With Android's rotation lock on, the current side is kept.
      */
     fun resolveContentTurns(
         policy: Policy,
@@ -83,8 +84,10 @@ internal object TouchpadOrientation {
         val current = normalize(currentContentTurns)
         return when (policy) {
             Policy.PORTRAIT -> 0
-            Policy.LANDSCAPE -> when (sensorSide) {
-                1, 3 -> uprightContentTurns(sensorSide)
+            Policy.LANDSCAPE -> when {
+                // Respect Android rotation lock: do not flip to the other landscape side.
+                !autoRotateEnabled -> if (current % 2 == 1) current else defaultContentTurns(policy, displayRotationTurns)
+                sensorSide == 1 || sensorSide == 3 -> uprightContentTurns(sensorSide)
                 else -> if (current % 2 == 1) current else defaultContentTurns(policy, displayRotationTurns)
             }
             Policy.AUTO -> when {

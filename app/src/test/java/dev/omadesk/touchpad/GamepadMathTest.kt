@@ -3,21 +3,28 @@ package dev.omadesk.touchpad
 import dev.omadesk.shell.GamepadHid
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 class GamepadMathTest {
+    private val viewports = listOf(
+        560f to 340f,
+        640f to 360f,
+        800f to 360f,
+        840f to 390f,
+        869f to 400f, // exact physical device af3c5db2 landscape dp
+        960f to 460f,
+    )
+
     @Test
     fun allViewportsPresetsAndCutoutsHaveZeroOverlapAndStayInBounds() {
-        val viewports = listOf(
-            560f to 340f,
-            640f to 360f,
-            800f to 360f,
-            840f to 390f,
-            869f to 400f, // exact physical device af3c5db2 landscape dp
-            960f to 460f,
-        )
         val insets = listOf(
             floatArrayOf(0f, 0f, 0f, 0f),
             floatArrayOf(38f, 0f, 0f, 0f), // left punch-hole cutout
@@ -51,8 +58,6 @@ class GamepadMathTest {
                             "guide" to l.guideRect,
                             "start" to l.startRect,
                             "back" to l.backBtn,
-                            "preset" to l.presetBtn,
-                            "dim" to l.dimBtn,
                             "settings" to l.settingsBtn,
                         ) + listOfNotNull(l.centerBay?.let { "bay" to it })
 
@@ -94,10 +99,453 @@ class GamepadMathTest {
                                 assertFalse("$label circle-rect overlap $cn vs $rn", c.overlaps(r))
                             }
                         }
+                        // Bay toggle sits inside the bay in its top-right corner.
+                        val bay = l.centerBay
+                        val toggle = l.bayToggleRect
+                        assertNotNull("$label expected center bay", bay)
+                        assertNotNull("$label expected bay toggle", toggle)
+                        bay!!
+                        toggle!!
+                        assertTrue("$label toggle out of bay: $toggle in $bay",
+                            toggle.l >= bay.l && toggle.t >= bay.t && toggle.r <= bay.r && toggle.b <= bay.b)
                     }
                 }
             }
         }
+    }
+
+    @Test
+    fun gamepadPresetOrderAndOrdinalsArePinned() {
+        assertEquals(
+            listOf(GamepadPreset.XBOX, GamepadPreset.RETRO, GamepadPreset.DUAL_STICK),
+            GamepadPreset.entries,
+        )
+        assertEquals(listOf(0, 1, 2), GamepadPreset.entries.map { it.ordinal })
+        assertEquals(listOf("XBX", "PS", "FPS"), GamepadPreset.entries.map { it.shortLabel })
+        assertEquals(
+            listOf("Modern (Xbox)", "Retro (D-Pad Top)", "Dual-Stick"),
+            GamepadPreset.entries.map { it.displayName },
+        )
+    }
+
+    @Test
+    fun topStripHasExactlyBackAndSettingsPills() {
+        for ((w, h) in viewports) {
+            for (preset in GamepadPreset.entries) {
+                for (swap in listOf(false, true)) {
+                    val l = GamepadLayout.compute(w, h, preset = preset, swapShoulders = swap)
+                    val label = "${w}x$h $preset swap=$swap"
+                    val back = l.backBtn
+                    val settings = l.settingsBtn
+                    val s = l.s
+                    val stripL = l.x0 + 0.585f * s
+                    val stripR = l.x0 + l.w - 0.585f * s
+                    val gap = 0.024f * s
+                    val avail = (stripR - stripL) - gap
+
+                    assertEquals("$label strip start", stripL, back.l, 1e-2f)
+                    assertEquals("$label strip end", stripR, settings.r, 1e-2f)
+                    assertEquals("$label same top", back.t, settings.t, 1e-4f)
+                    assertEquals("$label same bottom", back.b, settings.b, 1e-4f)
+                    assertEquals("$label gap", gap, settings.l - back.r, 1e-3f)
+                    assertTrue("$label pills overlap", back.r < settings.l)
+                    assertFalse("$label pills overlap predicate", back.overlaps(settings))
+                    assertEquals("$label back weight", avail * 1.25f / 2.05f, back.w, 1e-2f)
+                    assertEquals("$label settings weight", avail * 0.8f / 2.05f, settings.w, 1e-2f)
+                    assertEquals("$label weight ratio", 1.25f / 0.8f, back.w / settings.w, 1e-3f)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun topStripHitAreasStayClearOfShouldersMetaAndEachOther() {
+        val topPad = 3f
+        val shoulderPad = 6f
+        val metaPad = 5f
+        val insets = listOf(
+            floatArrayOf(0f, 0f, 0f, 0f),
+            floatArrayOf(38f, 0f, 0f, 0f),
+            floatArrayOf(0f, 0f, 38f, 0f),
+        )
+        fun Rect2.expanded(p: Float) = Rect2(l - p, t - p, r + p, b + p)
+
+        for ((w, h) in viewports) {
+            for (ins in insets) {
+                for (preset in GamepadPreset.entries) {
+                    for (swap in listOf(false, true)) {
+                        val l = GamepadLayout.compute(
+                            width = w, height = h,
+                            insetL = ins[0], insetR = ins[2],
+                            preset = preset, swapShoulders = swap,
+                        )
+                        val label = "${w}x$h ins=${ins.toList()} $preset swap=$swap"
+                        val backHit = l.backBtn.expanded(topPad)
+                        val settingsHit = l.settingsBtn.expanded(topPad)
+                        assertFalse("$label top hit rects overlap", backHit.overlaps(settingsHit))
+                        assertTrue("$label top hit gap", settingsHit.l > backHit.r)
+
+                        for ((name, shoulder) in listOf(
+                            "l1" to l.l1Rect,
+                            "l2" to l.l2Rect,
+                            "r1" to l.r1Rect,
+                            "r2" to l.r2Rect,
+                        )) {
+                            val sh = shoulder.expanded(shoulderPad)
+                            assertFalse("$label back hit overlaps $name hit", backHit.overlaps(sh))
+                            assertFalse("$label settings hit overlaps $name hit", settingsHit.overlaps(sh))
+                        }
+                        for ((name, meta) in listOf(
+                            "select" to l.selectRect,
+                            "guide" to l.guideRect,
+                            "start" to l.startRect,
+                        )) {
+                            val mh = meta.expanded(metaPad)
+                            assertFalse("$label back hit overlaps $name hit", backHit.overlaps(mh))
+                            assertFalse("$label settings hit overlaps $name hit", settingsHit.overlaps(mh))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun analogTrackpadSelectionHelpersMapModes() {
+        assertFalse(analogTrackpadReplacesLeft(0))
+        assertTrue(analogTrackpadReplacesLeft(1))
+        assertFalse(analogTrackpadReplacesLeft(2))
+        assertTrue(analogTrackpadReplacesLeft(3))
+
+        assertFalse(analogTrackpadReplacesRight(0))
+        assertFalse(analogTrackpadReplacesRight(1))
+        assertTrue(analogTrackpadReplacesRight(2))
+        assertTrue(analogTrackpadReplacesRight(3))
+
+        for ((mode, left, right) in listOf(
+            Triple(0, false, false),
+            Triple(1, true, false),
+            Triple(2, false, true),
+            Triple(3, true, true),
+        )) {
+            val l = GamepadLayout.compute(869f, 400f, analogTrackpad = mode)
+            assertEquals("mode=$mode layout mode", mode, l.analogTrackpad)
+            assertEquals("mode=$mode left presence", left, l.leftTrackpadRect != null)
+            assertEquals("mode=$mode right presence", right, l.rightTrackpadRect != null)
+        }
+    }
+
+    @Test
+    fun analogTrackpadMatrixIsCenteredSizedAndInBounds() {
+        val insets = listOf(
+            floatArrayOf(0f, 0f, 0f, 0f),
+            floatArrayOf(38f, 0f, 0f, 0f),
+            floatArrayOf(0f, 0f, 38f, 0f),
+        )
+        for ((w, h) in viewports) {
+            for (ins in insets) {
+                for (preset in GamepadPreset.entries) {
+                    for (swap in listOf(false, true)) {
+                        for (mode in 0..3) {
+                            val l = GamepadLayout.compute(
+                                width = w, height = h,
+                                insetL = ins[0], insetT = ins[1], insetR = ins[2], insetB = ins[3],
+                                preset = preset, swapShoulders = swap, analogTrackpad = mode,
+                            )
+                            val label = "${w}x$h ins=${ins.toList()} $preset swap=$swap mode=$mode"
+                            val left = l.leftTrackpadRect
+                            val right = l.rightTrackpadRect
+                            assertEquals("$label left null iff off", analogTrackpadReplacesLeft(mode), left != null)
+                            assertEquals("$label right null iff off", analogTrackpadReplacesRight(mode), right != null)
+
+                            fun checkTrackpad(name: String, rect: Rect2, stick: Circle2) {
+                                assertEquals("$label $name center x", stick.cx, rect.cx, 1e-4f)
+                                assertEquals("$label $name center y", stick.cy, rect.cy, 1e-4f)
+                                assertEquals("$label $name width", stick.r * ANALOG_TRACKPAD_W_FRAC, rect.w, 1e-4f)
+                                assertEquals("$label $name height", stick.r * ANALOG_TRACKPAD_H_FRAC, rect.h, 1e-4f)
+                                assertEquals("$label $name aspect", ANALOG_TRACKPAD_W_FRAC / ANALOG_TRACKPAD_H_FRAC, rect.w / rect.h, 1e-4f)
+                                assertTrue("$label $name positive size", rect.w > 0f && rect.h > 0f)
+                                assertTrue(
+                                    "$label $name out of bounds: $rect in ${l.x0},${l.y0},${l.x0 + l.w},${l.y0 + l.h}",
+                                    rect.l >= l.x0 - 1e-3f && rect.t >= l.y0 - 1e-3f &&
+                                        rect.r <= l.x0 + l.w + 1e-3f && rect.b <= l.y0 + l.h + 1e-3f,
+                                )
+                            }
+                            if (left != null) checkTrackpad("left", left, l.leftStick)
+                            if (right != null) checkTrackpad("right", right, l.rightStick)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun analogTrackpadsNeverOverlapOtherControlsOrEachOther() {
+        val insets = listOf(
+            floatArrayOf(0f, 0f, 0f, 0f),
+            floatArrayOf(38f, 0f, 0f, 0f),
+            floatArrayOf(0f, 0f, 38f, 0f),
+        )
+        for ((w, h) in viewports) {
+            for (ins in insets) {
+                for (preset in GamepadPreset.entries) {
+                    for (swap in listOf(false, true)) {
+                        for (mode in 0..3) {
+                            val l = GamepadLayout.compute(
+                                width = w, height = h,
+                                insetL = ins[0], insetT = ins[1], insetR = ins[2], insetB = ins[3],
+                                preset = preset, swapShoulders = swap, analogTrackpad = mode,
+                            )
+                            val label = "${w}x$h ins=${ins.toList()} $preset swap=$swap mode=$mode"
+                            val rects = listOf(
+                                "l2" to l.l2Rect,
+                                "l1" to l.l1Rect,
+                                "r1" to l.r1Rect,
+                                "r2" to l.r2Rect,
+                                "l3" to l.l3Rect,
+                                "r3" to l.r3Rect,
+                                "select" to l.selectRect,
+                                "guide" to l.guideRect,
+                                "start" to l.startRect,
+                                "back" to l.backBtn,
+                                "settings" to l.settingsBtn,
+                            ) + listOfNotNull(l.centerBay?.let { "bay" to it })
+                            val circles = listOf(
+                                "ls" to l.leftStick,
+                                "rs" to l.rightStick,
+                                "dpad" to l.dpad,
+                                "face" to l.faceCluster,
+                            )
+                            l.leftTrackpadRect?.let { tp ->
+                                for ((name, r) in rects) {
+                                    assertFalse("$label left trackpad overlaps $name", tp.overlaps(r))
+                                }
+                                for ((name, c) in circles) {
+                                    if (name == "ls") continue // replaced stick circle is not drawn
+                                    assertFalse("$label left trackpad overlaps $name", c.overlaps(tp))
+                                }
+                            }
+                            l.rightTrackpadRect?.let { tp ->
+                                for ((name, r) in rects) {
+                                    assertFalse("$label right trackpad overlaps $name", tp.overlaps(r))
+                                }
+                                for ((name, c) in circles) {
+                                    if (name == "rs") continue // replaced stick circle is not drawn
+                                    assertFalse("$label right trackpad overlaps $name", c.overlaps(tp))
+                                }
+                            }
+                            if (l.leftTrackpadRect != null && l.rightTrackpadRect != null) {
+                                assertFalse("$label left/right trackpads overlap", l.leftTrackpadRect!!.overlaps(l.rightTrackpadRect!!))
+                            }
+                            // Other controls keep their existing pairwise separation.
+                            for (i in circles.indices) {
+                                for (j in i + 1 until circles.size) {
+                                    if (circles[i].first == "ls" && l.leftTrackpadRect != null) continue
+                                    if (circles[i].first == "rs" && l.rightTrackpadRect != null) continue
+                                    if (circles[j].first == "ls" && l.leftTrackpadRect != null) continue
+                                    if (circles[j].first == "rs" && l.rightTrackpadRect != null) continue
+                                    assertFalse("$label circle overlap ${circles[i].first}/${circles[j].first}",
+                                        circles[i].second.overlaps(circles[j].second))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun bayAndToggleVisibilityMatrix() {
+        val sampleViewports = listOf(560f to 340f, 869f to 400f, 960f to 460f)
+        for ((w, h) in sampleViewports) {
+            for (trackpad in listOf(false, true)) {
+                for (padButton in listOf(false, true)) {
+                    val l = GamepadLayout.compute(
+                        w, h,
+                        trackpadEnabled = trackpad,
+                        padButton = padButton,
+                    )
+                    val label = "${w}x$h trackpad=$trackpad padButton=$padButton"
+                    if (!trackpad && !padButton) {
+                        assertNull("$label bay must be absent", l.centerBay)
+                        assertNull("$label toggle must be absent", l.bayToggleRect)
+                    } else {
+                        val bay = l.centerBay
+                        assertNotNull("$label bay expected", bay)
+                        bay!!
+                        if (padButton) {
+                            val tog = l.bayToggleRect
+                            assertNotNull("$label toggle expected", tog)
+                            tog!!
+                            assertTrue("$label toggle inside bay",
+                                tog.l >= bay.l && tog.t >= bay.t && tog.r <= bay.r && tog.b <= bay.b)
+                            assertEquals("$label toggle top-right x", bay.r - 0.015f * l.s, tog.r, 1e-3f)
+                            assertEquals("$label toggle top-right y", bay.t + 0.015f * l.s, tog.t, 1e-3f)
+                            assertTrue("$label toggle positive size", tog.w > 0f && tog.h > 0f)
+                        } else {
+                            assertNull("$label toggle off", l.bayToggleRect)
+                        }
+                    }
+                    if (trackpad && padButton) {
+                        val def = GamepadLayout.compute(w, h)
+                        assertEquals("$label default bay", l.centerBay, def.centerBay)
+                        assertEquals("$label default toggle", l.bayToggleRect, def.bayToggleRect)
+                    }
+                }
+            }
+        }
+        // Bay is never present when both controls are disabled, even in the smallest viewport.
+        val none = GamepadLayout.compute(560f, 340f, trackpadEnabled = false, padButton = false)
+        assertNull(none.centerBay)
+        assertNull(none.bayToggleRect)
+    }
+
+    @Test
+    fun dpadGeometrySymmetricCenteredScaledAndInsideRecess() {
+        assertTrue(DPAD_DEADZONE_EXIT_FRAC < DPAD_HUB_R_FRAC)
+        assertEquals(DPAD_HUB_R_FRAC, DPAD_DEADZONE_ENTER_FRAC, 0f)
+        assertTrue(DPAD_HUB_R_FRAC < DPAD_ARROW_BASE_FRAC)
+        assertTrue(DPAD_ARROW_BASE_FRAC < DPAD_ARROW_TIP_FRAC)
+        assertTrue(DPAD_ARROW_TIP_FRAC < DPAD_ARM_LEN_FRAC)
+        assertTrue(DPAD_ARM_LEN_FRAC < 1f)
+
+        fun mirrorY(r: Rect2, cy: Float) = Rect2(r.l, 2f * cy - r.b, r.r, 2f * cy - r.t)
+        fun mirrorX(r: Rect2, cx: Float) = Rect2(2f * cx - r.r, r.t, 2f * cx - r.l, r.b)
+        fun assertRectClose(msg: String, a: Rect2, b: Rect2, eps: Float = 1e-3f) {
+            assertEquals("$msg l", b.l, a.l, eps)
+            assertEquals("$msg t", b.t, a.t, eps)
+            assertEquals("$msg r", b.r, a.r, eps)
+            assertEquals("$msg b", b.b, a.b, eps)
+        }
+        fun assertInsideCircle(msg: String, x: Float, y: Float, c: Circle2) {
+            assertTrue("$msg outside recess ($x,$y) vs $c", hypot(x - c.cx, y - c.cy) <= c.r + 1e-3f)
+        }
+
+        for ((w, h) in viewports) {
+            for (preset in GamepadPreset.entries) {
+                val l = GamepadLayout.compute(w, h, preset = preset)
+                val dpad = l.dpad
+                val g = dpadGeometry(dpad)
+                val label = "${w}x$h $preset"
+
+                assertEquals("$label cx", dpad.cx, g.cx, 1e-4f)
+                assertEquals("$label cy", dpad.cy, g.cy, 1e-4f)
+                assertEquals("$label r", dpad.r, g.r, 1e-4f)
+                assertEquals("$label armHalf", 0.30f * dpad.r, g.armHalf, 1e-3f)
+                assertEquals("$label armLen", 0.92f * dpad.r, g.armLen, 1e-3f)
+                assertEquals("$label hubR", 0.22f * dpad.r, g.hubR, 1e-3f)
+                assertEquals("$label arrowHalf", 0.16f * dpad.r, g.arrowHalf, 1e-3f)
+                assertEquals("$label arrowBase", 0.48f * dpad.r, g.arrowBase, 1e-3f)
+                assertEquals("$label arrowTip", 0.80f * dpad.r, g.arrowTip, 1e-3f)
+
+                // Hub centered and meeting arm inner edges.
+                assertEquals("$label hub cx", dpad.cx, g.hub.cx, 1e-4f)
+                assertEquals("$label hub cy", dpad.cy, g.hub.cy, 1e-4f)
+                assertEquals("$label hub half width", g.armHalf, g.hub.w * 0.5f, 1e-4f)
+                assertEquals("$label hub half height", g.armHalf, g.hub.h * 0.5f, 1e-4f)
+
+                // Equal arm dimensions: transverse width 2*armHalf, radial length e-a.
+                assertEquals("$label up/down w", g.up.w, g.down.w, 1e-4f)
+                assertEquals("$label up/left transverse", g.up.w, g.left.h, 1e-4f)
+                assertEquals("$label up.h equals left.w", g.up.h, g.left.w, 1e-4f)
+                assertEquals("$label left.h equals up.w", g.left.h, g.up.w, 1e-4f)
+                assertEquals("$label right transverse", g.right.h, g.up.w, 1e-4f)
+                assertEquals("$label down radial", g.down.h, g.left.w, 1e-4f)
+                assertEquals("$label up center x", dpad.cx, g.upCenterX, 1e-4f)
+                assertEquals("$label down center x", dpad.cx, g.downCenterX, 1e-4f)
+                assertEquals("$label left center y", dpad.cy, g.leftCenterY, 1e-4f)
+                assertEquals("$label right center y", dpad.cy, g.rightCenterY, 1e-4f)
+                assertTrue("$label up above center", g.upCenterY < dpad.cy)
+                assertTrue("$label down below center", g.downCenterY > dpad.cy)
+                assertTrue("$label left of center", g.leftCenterX < dpad.cx)
+                assertTrue("$label right of center", g.rightCenterX > dpad.cx)
+
+                // Mirror symmetry around center.
+                assertRectClose("$label up/down mirror", mirrorY(g.up, dpad.cy), g.down)
+                assertRectClose("$label left/right mirror", mirrorX(g.left, dpad.cx), g.right)
+                assertRectClose("$label down/up mirror", mirrorY(g.down, dpad.cy), g.up)
+                assertRectClose("$label right/left mirror", mirrorX(g.right, dpad.cx), g.left)
+                assertRectClose("$label hub self mirror", mirrorX(mirrorY(g.hub, dpad.cy), dpad.cx), g.hub)
+
+                // Arm rects are non-overlapping and touch hub edges exactly.
+                for (i in g.armRects.indices) {
+                    for (j in i + 1 until g.armRects.size) {
+                        assertFalse("$label arms overlap $i/$j", g.armRects[i].overlaps(g.armRects[j]))
+                    }
+                }
+                assertEquals("$label up meets hub top", g.hub.t, g.up.b, 1e-4f)
+                assertEquals("$label down meets hub bottom", g.hub.b, g.down.t, 1e-4f)
+                assertEquals("$label left meets hub left", g.hub.l, g.left.r, 1e-4f)
+                assertEquals("$label right meets hub right", g.hub.r, g.right.l, 1e-4f)
+
+                // Normalized extents prove geometry scales only with radius across presets.
+                assertEquals("$label norm up.l", -DPAD_ARM_HALF_FRAC, (g.up.l - dpad.cx) / dpad.r, 1e-3f)
+                assertEquals("$label norm up.t", -DPAD_ARM_LEN_FRAC, (g.up.t - dpad.cy) / dpad.r, 1e-3f)
+                assertEquals("$label norm down.b", DPAD_ARM_LEN_FRAC, (g.down.b - dpad.cy) / dpad.r, 1e-3f)
+                assertEquals("$label norm left.l", -DPAD_ARM_LEN_FRAC, (g.left.l - dpad.cx) / dpad.r, 1e-3f)
+                assertEquals("$label norm right.r", DPAD_ARM_LEN_FRAC, (g.right.r - dpad.cx) / dpad.r, 1e-3f)
+
+                // All rect corners and arrow points stay inside the recess circle.
+                for (r in listOf(g.up, g.down, g.left, g.right, g.hub)) {
+                    assertInsideCircle("$label rect", r.l, r.t, dpad)
+                    assertInsideCircle("$label rect", r.r, r.t, dpad)
+                    assertInsideCircle("$label rect", r.l, r.b, dpad)
+                    assertInsideCircle("$label rect", r.r, r.b, dpad)
+                }
+                for (arrow in listOf(g.upArrow, g.downArrow, g.leftArrow, g.rightArrow)) {
+                    assertInsideCircle("$label arrow tip", arrow.tipX, arrow.tipY, dpad)
+                    assertInsideCircle("$label arrow baseA", arrow.baseAX, arrow.baseAY, dpad)
+                    assertInsideCircle("$label arrow baseB", arrow.baseBX, arrow.baseBY, dpad)
+                }
+
+                // 12-point plus contour mirrors and stays inside.
+                assertEquals("$label plus points count", 24, g.plusPoints.size)
+                for (i in g.plusPoints.indices step 2) {
+                    val px = g.plusPoints[i]
+                    val py = g.plusPoints[i + 1]
+                    assertInsideCircle("$label plus vertex", px, py, dpad)
+                    assertTrue("$label plus extent x", kotlin.math.abs(px - dpad.cx) <= g.armLen + 1e-3f)
+                    assertTrue("$label plus extent y", kotlin.math.abs(py - dpad.cy) <= g.armLen + 1e-3f)
+                }
+                assertEquals("$label plus top-left", g.cx - g.armHalf, g.plusPoints[0], 1e-4f)
+                assertEquals("$label plus top-left y", g.cy - g.armLen, g.plusPoints[1], 1e-4f)
+            }
+        }
+    }
+
+    @Test
+    fun crossContainsCoversArmsHubAndRespectsPadAndDiagonal() {
+        val cx = 200f
+        val cy = 150f
+        val r = 100f
+        val g = dpadGeometry(Circle2(cx, cy, r))
+
+        assertTrue(crossContains(cx, cy, r, cx, cy))
+        for (p in listOf(
+            cx to (cy - 0.6f * r),
+            cx to (cy + 0.6f * r),
+            (cx - 0.6f * r) to cy,
+            (cx + 0.6f * r) to cy,
+        )) {
+            assertTrue("arm point $p", crossContains(cx, cy, r, p.first, p.second))
+            assertTrue("hitTest arm point $p", g.hitTest(p.first, p.second))
+        }
+        // Ends exactly at armLen; past the tip is outside.
+        assertTrue(crossContains(cx, cy, r, cx, cy - 0.92f * r))
+        assertFalse(crossContains(cx, cy, r, cx, cy - 0.95f * r))
+        // Diagonal pips are outside the cross strips.
+        assertFalse(crossContains(cx, cy, r, cx + 0.7f * r, cy + 0.7f * r))
+        assertFalse(crossContains(cx, cy, r, cx + 0.35f * r, cy + 0.35f * r))
+        assertTrue(crossContains(cx, cy, r, cx + 0.2f * r, cy + 0.2f * r))
+        // Pad grows the hit area into the diagonal notch.
+        assertTrue(crossContains(cx, cy, r, cx + 0.35f * r, cy + 0.35f * r, pad = 0.06f * r))
+        // Degenerate/non-finite geometry is never hit.
+        assertFalse(crossContains(cx, cy, 0f, cx, cy))
+        assertFalse(crossContains(cx, cy, -10f, cx, cy))
+        assertFalse(crossContains(cx, cy, r, Float.NaN, cy))
+        assertFalse(crossContains(Float.NaN, cy, r, cx, cy))
     }
 
     @Test
@@ -117,6 +565,115 @@ class GamepadMathTest {
     }
 
     @Test
+    fun evalStickRejectsNonFiniteInputsAndSanitizesTuning() {
+        val bad = listOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY)
+        for (v in bad) {
+            val sx = GamepadMath.evalStick(v, 0f, 100f, deadzone = 0.14f, gamma = 1.4f)
+            assertFalse(sx.active)
+            assertEquals(0f, sx.x, 0f)
+            assertEquals(0f, sx.y, 0f)
+            assertEquals(0f, sx.rawMag, 0f)
+
+            val sy = GamepadMath.evalStick(0f, v, 100f, deadzone = 0.14f, gamma = 1.4f)
+            assertFalse(sy.active)
+            assertEquals(0f, sy.x, 0f)
+            assertEquals(0f, sy.y, 0f)
+            assertEquals(0f, sy.rawMag, 0f)
+
+            val st = GamepadMath.evalStick(50f, 50f, v, deadzone = 0.14f, gamma = 1.4f)
+            assertFalse(st.active)
+            assertEquals(0f, st.x, 0f)
+            assertEquals(0f, st.y, 0f)
+            assertEquals(0f, st.rawMag, 0f)
+
+            val sd = GamepadMath.evalStick(50f, 0f, 100f, deadzone = v, gamma = 1.4f)
+            assertTrue(sd.x.isFinite() && sd.y.isFinite() && sd.rawMag.isFinite())
+            val sg = GamepadMath.evalStick(50f, 0f, 100f, deadzone = 0.14f, gamma = v)
+            assertTrue(sg.x.isFinite() && sg.y.isFinite() && sg.rawMag.isFinite())
+        }
+    }
+
+    @Test
+    fun dpadMasksNeverContainOppositeDirections() {
+        val r = 100f
+        val upDown = GamepadHid.DPAD_UP or GamepadHid.DPAD_DOWN
+        val leftRight = GamepadHid.DPAD_LEFT or GamepadHid.DPAD_RIGHT
+        val prevMasks = listOf(
+            0,
+            GamepadHid.DPAD_UP,
+            GamepadHid.DPAD_DOWN,
+            GamepadHid.DPAD_LEFT,
+            GamepadHid.DPAD_RIGHT,
+            GamepadHid.DPAD_UP or GamepadHid.DPAD_RIGHT,
+            GamepadHid.DPAD_DOWN or GamepadHid.DPAD_LEFT,
+        )
+        for (bias in DpadBias.entries) {
+            for (deg in 0 until 360 step 5) {
+                val rad = deg * PI / 180.0
+                for (radDist in listOf(0f, 17f, 23f, 60f, 90f)) {
+                    val dx = (cos(rad) * radDist).toFloat()
+                    val dy = (sin(rad) * radDist).toFloat()
+                    for (prev in prevMasks) {
+                        val m = GamepadMath.evalDpad(dx, dy, r, prev, bias)
+                        assertFalse("$bias $deg deg prev=$prev produced UP+DOWN mask=$m",
+                            (m and upDown) == upDown)
+                        assertFalse("$bias $deg deg prev=$prev produced LEFT+RIGHT mask=$m",
+                            (m and leftRight) == leftRight)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun degenerateLayoutComputeNeverCrashesOrProducesNonFinite() {
+        val cases = listOf(
+            floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f),
+            floatArrayOf(1f, 1f, 0f, 0f, 0f, 0f),
+            floatArrayOf(100f, 80f, 500f, 500f, 500f, 500f),
+            floatArrayOf(0f, 0f, 600f, 0f, 0f, 0f),
+            floatArrayOf(-50f, -40f, 0f, 0f, 0f, 0f),
+            floatArrayOf(Float.NaN, Float.NaN, Float.NaN, Float.NaN, Float.NaN, Float.NaN),
+        )
+        for (c in cases) {
+            for (preset in GamepadPreset.entries) {
+                for (mode in 0..3) {
+                    val l = GamepadLayout.compute(
+                        width = c[0], height = c[1],
+                        insetL = c[2], insetT = c[3], insetR = c[4], insetB = c[5],
+                        preset = preset,
+                        analogTrackpad = mode,
+                    )
+                    val label = "case=${c.toList()} $preset mode=$mode"
+                    val scalars = listOf(
+                        l.x0, l.y0, l.w, l.h, l.s,
+                        l.faceBtnRadius, l.stickTravelLeft, l.stickTravelRight, l.stickLeash,
+                        l.capturePad, l.palmCornerW, l.palmCornerH,
+                    )
+                    assertTrue("$label scalar NaN/inf: $scalars", scalars.all { it.isFinite() })
+                    val rects = listOf(
+                        l.l2Rect, l.l1Rect, l.r1Rect, l.r2Rect, l.l3Rect, l.r3Rect,
+                        l.selectRect, l.guideRect, l.startRect, l.backBtn, l.settingsBtn,
+                    ) + listOfNotNull(l.centerBay, l.bayToggleRect, l.leftTrackpadRect, l.rightTrackpadRect)
+                    for (r in rects) {
+                        assertTrue("$label rect non-finite $r",
+                            r.l.isFinite() && r.t.isFinite() && r.r.isFinite() && r.b.isFinite())
+                    }
+                    val circles = listOf(l.leftStick, l.rightStick, l.dpad, l.faceCluster)
+                    for (circle in circles) {
+                        assertTrue("$label circle non-finite $circle",
+                            circle.cx.isFinite() && circle.cy.isFinite() && circle.r.isFinite())
+                    }
+                    for (btn in l.faceButtons) {
+                        assertTrue("$label face button non-finite $btn",
+                            btn.cx.isFinite() && btn.cy.isFinite())
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun dpadCoversEightDirectionsWithHysteresis() {
         val r = 100f
         assertEquals(0, GamepadMath.evalDpad(5f, 5f, r, 0))
@@ -128,6 +685,384 @@ class GamepadMathTest {
         // Clear diagonal (45 deg) transitions cleanly to UP+RIGHT
         val ne = GamepadMath.evalDpad(70f, -70f, r, up)
         assertEquals(GamepadHid.DPAD_UP or GamepadHid.DPAD_RIGHT, ne)
+    }
+
+    private fun mirrorDpadX(mask: Int): Int {
+        var m = 0
+        if ((mask and GamepadHid.DPAD_UP) != 0) m = m or GamepadHid.DPAD_UP
+        if ((mask and GamepadHid.DPAD_DOWN) != 0) m = m or GamepadHid.DPAD_DOWN
+        if ((mask and GamepadHid.DPAD_LEFT) != 0) m = m or GamepadHid.DPAD_RIGHT
+        if ((mask and GamepadHid.DPAD_RIGHT) != 0) m = m or GamepadHid.DPAD_LEFT
+        return m
+    }
+
+    private fun mirrorDpadY(mask: Int): Int {
+        var m = 0
+        if ((mask and GamepadHid.DPAD_UP) != 0) m = m or GamepadHid.DPAD_DOWN
+        if ((mask and GamepadHid.DPAD_DOWN) != 0) m = m or GamepadHid.DPAD_UP
+        if ((mask and GamepadHid.DPAD_LEFT) != 0) m = m or GamepadHid.DPAD_LEFT
+        if ((mask and GamepadHid.DPAD_RIGHT) != 0) m = m or GamepadHid.DPAD_RIGHT
+        return m
+    }
+
+    @Test
+    fun dpadDirectionsMirrorAroundAxesAndCenterDeadzone() {
+        val r = 100f
+        assertEquals(0, GamepadMath.evalDpad(0f, 0f, r, 0))
+        assertEquals(0, GamepadMath.evalDpad(10f, 10f, r, 0))
+        assertEquals(0, GamepadMath.evalDpad(-15f, 0f, r, 0))
+        assertEquals(0, GamepadMath.evalDpad(0f, 15f, r, 0))
+
+        val samples = listOf(
+            Triple(80f, 0f, GamepadHid.DPAD_RIGHT),
+            Triple(55f, 55f, GamepadHid.DPAD_RIGHT or GamepadHid.DPAD_DOWN),
+            Triple(0f, 80f, GamepadHid.DPAD_DOWN),
+            Triple(-55f, 55f, GamepadHid.DPAD_DOWN or GamepadHid.DPAD_LEFT),
+            Triple(-80f, 0f, GamepadHid.DPAD_LEFT),
+            Triple(-55f, -55f, GamepadHid.DPAD_LEFT or GamepadHid.DPAD_UP),
+            Triple(0f, -80f, GamepadHid.DPAD_UP),
+            Triple(55f, -55f, GamepadHid.DPAD_UP or GamepadHid.DPAD_RIGHT),
+        )
+        for ((dx, dy, expected) in samples) {
+            val m = GamepadMath.evalDpad(dx, dy, r, 0)
+            assertEquals("direction ($dx,$dy)", expected, m)
+            assertEquals("mirror X ($dx,$dy)", mirrorDpadX(m), GamepadMath.evalDpad(-dx, dy, r, 0))
+            assertEquals("mirror Y ($dx,$dy)", mirrorDpadY(m), GamepadMath.evalDpad(dx, -dy, r, 0))
+            assertEquals(
+                "mirror XY ($dx,$dy)",
+                mirrorDpadX(mirrorDpadY(m)),
+                GamepadMath.evalDpad(-dx, -dy, r, 0),
+            )
+        }
+
+        // Bias modes change the cardinal/diagonal split but stay symmetric.
+        for (bias in DpadBias.entries) {
+            val m = GamepadMath.evalDpad(0f, -80f, r, 0, bias)
+            assertEquals(GamepadHid.DPAD_UP, m)
+            assertEquals(mirrorDpadX(m), GamepadMath.evalDpad(0f, -80f, r, 0, bias))
+        }
+    }
+
+    @Test
+    fun dpadHubHysteresisUsesSharedFractions() {
+        val r = 100f
+        val enterR = DPAD_DEADZONE_ENTER_FRAC * r
+        val exitR = DPAD_DEADZONE_EXIT_FRAC * r
+
+        // Fresh touch outside enter deadzone engages; just inside does not.
+        assertEquals(0, GamepadMath.evalDpad(0f, -(enterR - 0.5f), r, 0))
+        assertEquals(GamepadHid.DPAD_UP, GamepadMath.evalDpad(0f, -(enterR + 0.5f), r, 0))
+        // Held direction stays engaged between exit and enter radii (hysteresis band).
+        assertEquals(GamepadHid.DPAD_UP, GamepadMath.evalDpad(0f, -(exitR + 0.5f), r, GamepadHid.DPAD_UP))
+        assertEquals(GamepadHid.DPAD_UP, GamepadMath.evalDpad(0f, -(enterR - 0.5f), r, GamepadHid.DPAD_UP))
+        // Dropping inside the exit radius releases to center.
+        assertEquals(0, GamepadMath.evalDpad(0f, -(exitR - 0.5f), r, GamepadHid.DPAD_UP))
+        assertEquals(0, GamepadMath.evalDpad(0f, 0f, r, GamepadHid.DPAD_UP))
+    }
+
+    @Test
+    fun triggerFillRectIsTopDownMonotonicClampedAndHasTickHelpers() {
+        val rect = Rect2(100f, 20f, 140f, 120f) // h = 100
+        assertNull(triggerFillRect(rect, 0f))
+        assertNull(triggerFillRect(rect, 0.005f))
+        assertNull(triggerFillRect(rect, 0.01f))
+        assertNull(triggerFillRect(rect, -0.5f))
+        assertNull(triggerFillRect(rect, Float.NaN))
+
+        val expected = listOf(
+            0.02f to 22f,
+            0.25f to 45f,
+            0.5f to 70f,
+            0.75f to 95f,
+            1f to 120f,
+            1.5f to 120f,
+        )
+        for ((v, bottom) in expected) {
+            val fill = triggerFillRect(rect, v)
+            assertNotNull("fill expected at $v", fill)
+            fill!!
+            assertEquals("l at $v", rect.l, fill.l, 1e-4f)
+            assertEquals("t at $v", rect.t, fill.t, 1e-4f)
+            assertEquals("r at $v", rect.r, fill.r, 1e-4f)
+            assertEquals("b at $v", bottom, fill.b, 1e-4f)
+            assertEquals("fillBottom at $v", bottom, triggerFillBottom(rect, v), 1e-4f)
+            assertTrue("fill bounded at $v", fill.h >= 0f && fill.h <= rect.h + 1e-4f)
+            // Top-down fill, not bottom-up: for 0.25 the rect occupies the top quarter.
+            assertEquals("top quarter starts at rect.t", rect.t, fill.t, 1e-4f)
+        }
+        val infFill = triggerFillRect(rect, Float.POSITIVE_INFINITY)
+        assertNotNull(infFill)
+        assertEquals(rect.b, infFill!!.b, 1e-4f)
+        assertEquals(rect.b, triggerFillBottom(rect, Float.POSITIVE_INFINITY), 1e-4f)
+        assertEquals(rect.t, triggerFillBottom(rect, Float.NaN), 1e-4f)
+
+        val samples = listOf(0f, 0.01f, 0.02f, 0.1f, 0.25f, 0.49f, 0.5f, 0.75f, 0.99f, 1f, 2f)
+        var prevBottom = rect.t - 1f
+        for (v in samples) {
+            val bottom = triggerFillBottom(rect, v)
+            assertTrue("monotonic at $v", bottom >= prevBottom - 1e-4f)
+            assertTrue("bounded at $v", bottom in rect.t..rect.b)
+            prevBottom = bottom
+        }
+
+        assertFalse(triggerTick25Lit(0.249f))
+        assertTrue(triggerTick25Lit(0.25f))
+        assertFalse(triggerTick75Lit(0.749f))
+        assertTrue(triggerTick75Lit(0.75f))
+        assertFalse(triggerLabelOnAccent(0.499f))
+        assertTrue(triggerLabelOnAccent(0.5f))
+    }
+
+    @Test
+    fun evalTriggerSlideIsMonotonicDownwardClampedAndQuickIsFull() {
+        val rect = Rect2(100f, 20f, 140f, 120f)
+        val s = 400f
+        assertEquals(1f, GamepadMath.evalTrigger(rect.t - 50f, rect, TriggerMode.QUICK_FULL, s), 0f)
+        assertEquals(1f, GamepadMath.evalTrigger(rect.b + 50f, rect, TriggerMode.QUICK_FULL, s), 0f)
+        assertEquals(1f, GamepadMath.evalTrigger(rect.cy, rect, TriggerMode.QUICK_FULL, s), 0f)
+
+        val ys = listOf(
+            rect.t - 100f,
+            rect.t,
+            rect.t + 1f,
+            rect.t + 25f,
+            rect.t + 50f,
+            rect.t + 75f,
+            rect.t + 100f,
+            rect.b,
+            rect.b + 100f,
+        )
+        var prev = -1f
+        for (y in ys) {
+            val v = GamepadMath.evalTrigger(y, rect, TriggerMode.SLIDE_ANALOG, s)
+            assertTrue("finite $y", v.isFinite())
+            assertTrue("clamped $y: $v", v in 0.08f..1f)
+            assertTrue("monotonic at $y: $v < $prev", v >= prev - 1e-5f)
+            prev = v
+        }
+        assertEquals(0.08f, GamepadMath.evalTrigger(rect.t - 100f, rect, TriggerMode.SLIDE_ANALOG, s), 1e-4f)
+        assertEquals(1f, GamepadMath.evalTrigger(rect.b + 100f, rect, TriggerMode.SLIDE_ANALOG, s), 1e-4f)
+        val pullSpan = rect.h + 0.08f * s
+        val half = GamepadMath.evalTrigger(rect.t + pullSpan * 0.5f, rect, TriggerMode.SLIDE_ANALOG, s)
+        assertEquals(0.5f, half, 1e-3f)
+    }
+
+    @Test
+    fun stickKnobRestAndFullDeflectionStayInsideWell() {
+        val well = Circle2(100f, 200f, 60f)
+        val capR = well.r * STICK_CAP_RADIUS_FRAC
+        val travel = well.r - capR
+        assertEquals(0.39f * 60f, capR, 1e-4f)
+
+        val rest = stickKnob(well, well.cx, well.cy, 0f, 0f)
+        assertEquals(well.cx, rest.originX, 1e-4f)
+        assertEquals(well.cy, rest.originY, 1e-4f)
+        assertEquals(well.cx, rest.knobX, 1e-4f)
+        assertEquals(well.cy, rest.knobY, 1e-4f)
+        assertEquals(capR, rest.capRadius, 1e-4f)
+        assertEquals(travel, rest.travelRadius, 1e-4f)
+
+        for (i in 0 until 24) {
+            val ang = i * 2.0 * PI / 24.0
+            val vx = cos(ang).toFloat()
+            val vy = sin(ang).toFloat()
+            val k = stickKnob(well, well.cx, well.cy, vx, vy)
+            assertTrue(
+                "finite fields",
+                k.originX.isFinite() && k.originY.isFinite() && k.knobX.isFinite() &&
+                    k.knobY.isFinite() && k.capRadius.isFinite() && k.travelRadius.isFinite(),
+            )
+            val dx = k.knobX - well.cx
+            val dy = k.knobY - well.cy
+            val dist = hypot(dx, dy)
+            assertTrue("knob within travelRadius", dist <= k.travelRadius + 1e-3f)
+            assertTrue("cap inside well", dist + k.capRadius <= well.r + 1e-3f)
+            assertEquals("full deflection", k.travelRadius, dist, 5e-3f)
+            val tdx = k.knobX - k.originX
+            val tdy = k.knobY - k.originY
+            assertTrue("dot direction", vx * tdx + vy * tdy > 0f)
+            assertEquals("cross direction", 0f, vx * tdy - vy * tdx, 1e-3f)
+        }
+
+        val half = stickKnob(well, well.cx, well.cy, 0.5f, 0f)
+        assertEquals(travel * 0.5f, half.knobX - well.cx, 5e-3f)
+        assertEquals(well.cy, half.knobY, 1e-3f)
+
+        // Over-unit vectors clamp to unit magnitude.
+        val unit = stickKnob(well, well.cx, well.cy, 1f, 0f)
+        val over = stickKnob(well, well.cx, well.cy, 2f, -1.5f)
+        assertEquals(unit.travelRadius, hypot(over.knobX - well.cx, over.knobY - well.cy), 5e-3f)
+    }
+
+    @Test
+    fun stickKnobFloatingOriginStaysLeashedPreservesRayAndInsideWell() {
+        val well = Circle2(140f, 220f, 55f)
+        val capR = well.r * STICK_CAP_RADIUS_FRAC
+        val travel = well.r - capR
+
+        val origins = mutableListOf<Pair<Float, Float>>()
+        origins += well.cx to well.cy
+        for (ring in listOf(0.5f, 0.9f, 1.0f)) {
+            for (i in 0 until 8) {
+                val a = i * 2.0 * PI / 8.0
+                origins += (well.cx + cos(a).toFloat() * travel * ring) to
+                    (well.cy + sin(a).toFloat() * travel * ring)
+            }
+        }
+        // Deliberately far-outside origin must be leashed defensively.
+        origins += (well.cx + 5f * well.r) to (well.cy - 3f * well.r)
+
+        for ((reqOx, reqOy) in origins) {
+            for (i in 0 until 24) {
+                val ang = i * 2.0 * PI / 24.0
+                val ux = cos(ang).toFloat()
+                val uy = sin(ang).toFloat()
+                val k = stickKnob(well, reqOx, reqOy, ux, uy)
+                assertTrue(
+                    "finite floating stick",
+                    k.originX.isFinite() && k.originY.isFinite() && k.knobX.isFinite() && k.knobY.isFinite(),
+                )
+                assertTrue("origin leashed", hypot(k.originX - well.cx, k.originY - well.cy) <= k.travelRadius + 1e-3f)
+                assertTrue(
+                    "cap inside well for floating origin",
+                    hypot(k.knobX - well.cx, k.knobY - well.cy) + k.capRadius <= well.r + 2e-3f,
+                )
+                assertTrue("knob within travel of origin", hypot(k.knobX - k.originX, k.knobY - k.originY) <= k.travelRadius + 1e-3f)
+
+                val tdx = k.knobX - k.originX
+                val tdy = k.knobY - k.originY
+                val tlen = hypot(tdx, tdy)
+                if (tlen > 1e-3f) {
+                    assertEquals("ray cross floating origin", 0f, ux * tdy - uy * tdx, 1e-3f * tlen + 1e-4f)
+                    assertTrue("ray dot floating origin", ux * tdx + uy * tdy >= -1e-4f)
+                }
+            }
+        }
+
+        // Rest on an off-center (but leashed) origin returns that origin.
+        val offsetX = well.cx + travel * 0.4f
+        val offsetY = well.cy - travel * 0.3f
+        val rest = stickKnob(well, offsetX, offsetY, 0f, 0f)
+        assertEquals(offsetX, rest.originX, 1e-3f)
+        assertEquals(offsetY, rest.originY, 1e-3f)
+        assertEquals(rest.originX, rest.knobX, 1e-4f)
+        assertEquals(rest.originY, rest.knobY, 1e-4f)
+
+        // Outside origin clamps onto the leash circle.
+        val far = stickKnob(well, well.cx + 10f * well.r, well.cy, 0f, 0f)
+        assertEquals(well.cx + travel, far.originX, 1e-2f)
+        assertEquals(well.cy, far.originY, 1e-2f)
+        assertEquals(far.originX, far.knobX, 1e-4f)
+        assertEquals(far.originY, far.knobY, 1e-4f)
+    }
+
+    @Test
+    fun stickCapCenterRayCircleClampPreservesTetherAngle() {
+        val well = Circle2(0f, 0f, 100f)
+        val capR = 39f
+        val travel = 61f
+        val originX = 58f
+        val originY = 0f
+        val out = FloatArray(2)
+
+        // Finger straight up from an off-center right origin. The old center clamp rotated the
+        // tether; ray-circle clamp must keep the knob directly above the origin.
+        stickCapCenter(well, originX, originY, originX, 500f, capR, out)
+        assertEquals(originX, out[0], 1e-2f)
+        val expectedY = sqrt(travel * travel - originX * originX)
+        assertEquals(expectedY, out[1], 1e-2f)
+        assertEquals(travel, hypot(out[0], out[1]), 1e-2f)
+        assertTrue(hypot(out[0], out[1]) + capR <= well.r + 1e-2f)
+
+        // Pair-returning overload agrees with the out-array variant.
+        val pair = stickCapCenter(well, originX, originY, originX, 500f, capR)
+        assertEquals(originX, pair.first, 1e-2f)
+        assertEquals(expectedY, pair.second, 1e-2f)
+
+        // At rest (finger == origin) the knob stays on the origin, no NaN.
+        stickCapCenter(well, originX, originY, originX, originY, capR, out)
+        assertEquals(originX, out[0], 1e-4f)
+        assertEquals(originY, out[1], 1e-4f)
+
+        // Cap radius reaches the well edge tangentially for full deflection from center.
+        val c = FloatArray(2)
+        stickCapCenter(well, 0f, 0f, 1000f, 0f, capR, c)
+        assertEquals(travel, c[0], 1e-3f)
+        assertEquals(0f, c[1], 1e-3f)
+        assertEquals(well.r, hypot(c[0], c[1]) + capR, 1e-3f)
+    }
+
+    @Test
+    fun stickGeometryHasNoNanOnDegenerateOrNonFiniteInputs() {
+        val values = listOf(
+            Float.NaN,
+            Float.POSITIVE_INFINITY,
+            Float.NEGATIVE_INFINITY,
+            0f,
+            -1f,
+            1e20f,
+        )
+        val well = Circle2(100f, 100f, 40f)
+        val capR = well.r * STICK_CAP_RADIUS_FRAC
+        val out = FloatArray(2)
+
+        for (ox in values) {
+            for (oy in values) {
+                for (fx in listOf(ox, 50f, Float.NaN, Float.POSITIVE_INFINITY)) {
+                    for (fy in listOf(oy, -80f, Float.NaN, Float.NEGATIVE_INFINITY)) {
+                        stickCapCenter(well, ox, oy, fx, fy, capR, out)
+                        assertTrue("finite cap center", out[0].isFinite() && out[1].isFinite())
+                        assertTrue(
+                            "cap inside well for degenerate input",
+                            hypot(out[0] - well.cx, out[1] - well.cy) + capR <= well.r + 1e-2f,
+                        )
+                    }
+                }
+                val k = stickKnob(well, ox, oy, ox, oy)
+                assertTrue(
+                    "finite stickKnob output",
+                    k.originX.isFinite() && k.originY.isFinite() && k.knobX.isFinite() &&
+                        k.knobY.isFinite() && k.capRadius.isFinite() && k.travelRadius.isFinite(),
+                )
+                assertTrue(
+                    "cap inside well for degenerate stickKnob",
+                    hypot(k.knobX - well.cx, k.knobY - well.cy) + k.capRadius <= well.r + 1e-2f,
+                )
+            }
+        }
+
+        // Zero-radius well collapses to its center with zero travel.
+        val zero = Circle2(10f, 20f, 0f)
+        val k = stickKnob(zero, 999f, -999f, 1f, 1f)
+        assertTrue(k.knobX.isFinite() && k.knobY.isFinite())
+        assertEquals(0f, k.capRadius, 0f)
+        assertEquals(0f, k.travelRadius, 0f)
+        assertEquals(zero.cx, k.knobX, 1e-4f)
+        assertEquals(zero.cy, k.knobY, 1e-4f)
+
+        // NaN center falls back to finite 0,0 geometry.
+        val nanWell = Circle2(Float.NaN, Float.NaN, 50f)
+        val nk = stickKnob(nanWell, Float.NaN, Float.NaN, 1f, 0f)
+        assertTrue(
+            "finite NaN-well output",
+            nk.originX.isFinite() && nk.originY.isFinite() && nk.knobX.isFinite() && nk.knobY.isFinite(),
+        )
+
+        // Bad out array is rejected explicitly.
+        try {
+            stickCapCenter(well, 0f, 0f, 0f, 0f, capR, FloatArray(1))
+            throw AssertionError("expected IllegalArgumentException")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
+
+        // Dpad geometry also degrades without NaN.
+        val dg = dpadGeometry(Circle2(Float.NaN, Float.NaN, Float.NaN))
+        assertTrue(
+            "finite dpad geometry",
+            dg.cx.isFinite() && dg.cy.isFinite() && dg.r.isFinite() &&
+                dg.up.l.isFinite() && dg.hub.cx.isFinite() && dg.plusPoints.all { it.isFinite() },
+        )
     }
 
     @Test

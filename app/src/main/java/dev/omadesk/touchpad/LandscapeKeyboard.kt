@@ -10,6 +10,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Build
@@ -18,6 +19,7 @@ import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import androidx.compose.ui.graphics.toArgb
 
 /**
@@ -164,9 +166,10 @@ object Ansi65Layout {
 }
 
 /**
- * Pure popup/grid geometry shared by [LandscapeKeyboard] and JVM tests. The grid reserves a compact
- * top band equal to one popup plus its gap/margin so every popup — including the top row — renders
- * above its key and stays inside the view bounds.
+ * Pure popup/grid geometry shared by [LandscapeKeyboard], [KeyPopupOverlay], and JVM tests. By
+ * default rows fill the full keyboard height with no reserved top band; the stage overlay lets
+ * top-row popups render above the keyboard view within the stage. The optional [grid]
+ * `reserveTopBand` mode is only a fallback for drawing popups inside the keyboard view itself.
  */
 object KeyboardGeometry {
     const val POPUP_WIDTH_SCALE = 1.2f
@@ -182,11 +185,22 @@ object KeyboardGeometry {
         val height: Float get() = bottom - top
     }
 
-    fun grid(height: Float, density: Float, rowCount: Int): Grid {
+    fun grid(
+        height: Float,
+        density: Float,
+        rowCount: Int,
+        reserveTopBand: Boolean = false,
+    ): Grid {
+        val rows = rowCount.coerceAtLeast(1)
+        if (!reserveTopBand) {
+            val rowH = (height / rows).coerceAtLeast(0f)
+            val ph = rowH * POPUP_HEIGHT_RATIO
+            return Grid(0f, rowH, ph)
+        }
         val margin = POPUP_MARGIN_DP * density
         val gap = POPUP_GAP_DP * density
         val usable = (height - margin - gap).coerceAtLeast(0f)
-        val rowH = usable / (rowCount + POPUP_HEIGHT_RATIO)
+        val rowH = usable / (rows + POPUP_HEIGHT_RATIO)
         val ph = rowH * POPUP_HEIGHT_RATIO
         return Grid(ph + gap + margin, rowH, ph)
     }
@@ -199,6 +213,7 @@ object KeyboardGeometry {
         viewHeight: Float,
         density: Float,
         popupHeight: Float,
+        minTop: Float = POPUP_MARGIN_DP * density,
     ): Popup {
         val margin = POPUP_MARGIN_DP * density
         val gap = POPUP_GAP_DP * density
@@ -209,8 +224,12 @@ object KeyboardGeometry {
         val left = (cx - pw / 2f).coerceIn(margin, maxLeft)
         val ph = popupHeight.coerceAtLeast(0f)
         val maxTop = (viewHeight - margin - ph).coerceAtLeast(margin)
-        val top = (keyTop - gap - ph).coerceIn(margin, maxTop)
-        return Popup(left, top, left + pw, (top + ph).coerceAtMost(viewHeight - margin))
+        val lo = minTop.coerceAtMost(maxTop)
+        val top = (keyTop - gap - ph).coerceIn(lo, maxTop)
+        // Never cover the pressed key; if clamped near the top the popup shrinks (height <= 0 is
+        // skipped by the caller). Negative minTop lets top-row popups sit above the keyboard view.
+        val bottom = minOf(top + ph, viewHeight - margin, keyTop - gap)
+        return Popup(left, top, left + pw, bottom)
     }
 
     fun popupTextSize(popupHeight: Float, density: Float): Float =
@@ -291,6 +310,21 @@ class LandscapeKeyboard(
     private val popupRect = RectF()
     private val fm = Paint.FontMetrics()
     private val drawnPressed = ArrayList<KeyBox>(4)
+    private val popupBoxes = ArrayList<KeyBox>(4)
+    internal var popupHostInvalidator: (() -> Unit)? = null
+        set(value) {
+            val previous = field
+            val hostPresenceChanged = (previous == null) != (value == null)
+            field = value
+            if (hostPresenceChanged && width > 0 && height > 0) {
+                rebuildBoxes(width.toFloat(), height.toFloat())
+            }
+            invalidate()
+            // Notify both the previous and new hosts so a removed overlay clears its last frame
+            // and a newly attached overlay redraws immediately.
+            previous?.invoke()
+            value?.invoke()
+        }
     private var keyTopInset = 0f
     private var keyRowHeight = 0f
     private var popupHeight = 0f
@@ -304,16 +338,32 @@ class LandscapeKeyboard(
     private var baseCacheSticky = 0
     private var baseCacheTheme: String? = null
 
+    private fun invalidateAll() {
+        invalidate()
+        popupHostInvalidator?.invoke()
+    }
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         rebuildBoxes(w.toFloat(), h.toFloat())
+        invalidateAll()
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (visibility != VISIBLE) cancelActivePointers() else invalidateAll()
     }
 
     private fun rebuildBoxes(w: Float, h: Float) {
         keyBoxes.clear()
         if (w <= 0f || h <= 0f) return
         val rowCount = Ansi65Layout.rows.size
-        val grid = KeyboardGeometry.grid(h, density, rowCount)
+        val grid = KeyboardGeometry.grid(
+            h,
+            density,
+            rowCount,
+            reserveTopBand = popupHostInvalidator == null,
+        )
         keyTopInset = grid.topInset
         keyRowHeight = grid.rowHeight.coerceAtLeast(0.001f)
         popupHeight = grid.popupHeight
@@ -336,7 +386,7 @@ class LandscapeKeyboard(
 
     private fun hitTest(x: Float, y: Float): KeyBox? {
         if (keyBoxes.isEmpty() || width <= 0 || height <= 0) return null
-        if (y < keyTopInset) return null
+        if (y < 0f || y < keyTopInset) return null
         val cx = x.coerceIn(0f, width - 0.1f)
         // Human thumbs systematically land ~2.5dp below the visual center of keys.
         val cy = (y - dp(2.5f)).coerceAtLeast(keyTopInset).coerceAtMost((height - 0.1f).coerceAtLeast(keyTopInset))
@@ -452,7 +502,7 @@ class LandscapeKeyboard(
                         }
                     }
                 }
-                invalidate()
+                invalidateAll()
                 return true
             }
 
@@ -468,7 +518,7 @@ class LandscapeKeyboard(
                         if (pt.key != null) {
                             cancelRepeat(pt)
                             pt.key = null
-                            invalidate()
+                            invalidateAll()
                         }
                         continue
                     }
@@ -483,7 +533,7 @@ class LandscapeKeyboard(
                             dispatchSpec(next.spec, pt.capturedMeta, pt.capturedFn)
                             startRepeat(pt, next)
                         }
-                        invalidate()
+                        invalidateAll()
                     }
                 }
                 return true
@@ -536,7 +586,7 @@ class LandscapeKeyboard(
                         }
                     }
                 }
-                invalidate()
+                invalidateAll()
                 return true
             }
 
@@ -553,7 +603,7 @@ class LandscapeKeyboard(
         pointers.clear()
         heldMods = 0
         fnHeld = false
-        invalidate()
+        invalidateAll()
     }
 
     /** Clear latched modifiers/Caps/Fn when the keyboard deck loses focus. */
@@ -562,7 +612,7 @@ class LandscapeKeyboard(
         capsLock = false
         fnActive = false
         lastShiftTapMs = 0L
-        invalidate()
+        invalidateAll()
     }
 
     override fun onDetachedFromWindow() {
@@ -576,6 +626,24 @@ class LandscapeKeyboard(
         baseCacheH = -1
         baseCacheTheme = null
         super.onDetachedFromWindow()
+        invalidateAll()
+    }
+
+    private fun pressedBoxes(out: ArrayList<KeyBox>) {
+        out.clear()
+        for (pt in pointers.values) {
+            val box = pt.key ?: continue
+            var alreadyDrawn = false
+            var di = 0
+            while (di < out.size) {
+                if (out[di] === box) {
+                    alreadyDrawn = true
+                    break
+                }
+                di++
+            }
+            if (!alreadyDrawn) out.add(box)
+        }
     }
 
     private fun drawKey(
@@ -655,7 +723,6 @@ class LandscapeKeyboard(
         val cStroke = C.stroke.toArgb()
         val cText = C.text.toArgb()
         val cDim = C.dim.toArgb()
-        val cBg = C.bg.toArgb()
 
         val shiftActive = shiftModsActive()
         val fnEffectiveNow = effectiveFn
@@ -691,57 +758,101 @@ class LandscapeKeyboard(
         c.drawBitmap(bmp, 0f, 0f, null)
 
         // Draw each actively pressed key once on top of the cached base layer (held modifiers included)
-        drawnPressed.clear()
-        for (pt in pointers.values) {
-            val box = pt.key ?: continue
-            var alreadyDrawn = false
-            var di = 0
-            while (di < drawnPressed.size) {
-                if (drawnPressed[di] === box) {
-                    alreadyDrawn = true
-                    break
-                }
-                di++
-            }
-            if (alreadyDrawn) continue
-            drawnPressed.add(box)
+        pressedBoxes(drawnPressed)
+        for (box in drawnPressed) {
             drawKey(c, box, gutter, true, cAccent, cOnAccent, cSurface, cCode, cStroke, cText, cDim)
         }
 
-        // Magnified key preview popups for pressed printable keys: always above the key, in the
-        // reserved top band for the first row, with a reduced popup size that fits every row.
-        if (popupHeight > 0f) {
-            var pi = 0
-            while (pi < drawnPressed.size) {
-                val box = drawnPressed[pi]
-                pi++
-                if (!box.spec.showPopup) continue
-                val label = displayLabel(box.spec)
-                val keyW = box.right - box.left
-                val popup = KeyboardGeometry.popupRect(
-                    keyLeft = box.left,
-                    keyTop = box.top,
-                    keyWidth = keyW,
-                    viewWidth = width.toFloat(),
-                    viewHeight = height.toFloat(),
-                    density = density,
-                    popupHeight = popupHeight,
-                )
-                if (popup.width <= 0f || popup.height <= 0f) continue
-                popupRect.set(popup.left, popup.top, popup.right, popup.bottom)
-
-                popupPaint.color = cBg
-                c.drawRect(popupRect, popupPaint)
-                strokePaint.color = cAccent
-                strokePaint.strokeWidth = dp(2f)
-                c.drawRect(popupRect, strokePaint)
-
-                popupTextPaint.color = cText
-                popupTextPaint.textSize = KeyboardGeometry.popupTextSize(popup.height, density)
-                popupTextPaint.getFontMetrics(fm)
-                val py = popupRect.centerY() - (fm.ascent + fm.descent) / 2f
-                c.drawText(label, popupRect.centerX(), py, popupTextPaint)
-            }
+        // With a stage-level popup host attached, popups are drawn by KeyPopupOverlay so they can
+        // safely render above this view; otherwise fall back to drawing them in-view.
+        if (popupHostInvalidator == null) {
+            drawPopups(c, KeyboardGeometry.POPUP_MARGIN_DP * density)
         }
+    }
+
+    /**
+     * Draws magnified preview popups for all currently pressed printable keys, clamped so their
+     * top never goes above [minTop] in this view's coordinates. Called by [onDraw] in fallback mode
+     * and by [KeyPopupOverlay] (with a canvas translated to this view's top-left) when hosted.
+     */
+    internal fun drawPopups(c: Canvas, minTop: Float) {
+        if (popupHeight <= 0f || keyBoxes.isEmpty() || width <= 0 || height <= 0) return
+        pressedBoxes(popupBoxes)
+        if (popupBoxes.isEmpty()) return
+        val cAccent = C.accent.toArgb()
+        val cBg = C.bg.toArgb()
+        val cText = C.text.toArgb()
+        for (box in popupBoxes) {
+            if (!box.spec.showPopup) continue
+            val label = displayLabel(box.spec)
+            val keyW = box.right - box.left
+            val popup = KeyboardGeometry.popupRect(
+                keyLeft = box.left,
+                keyTop = box.top,
+                keyWidth = keyW,
+                viewWidth = width.toFloat(),
+                viewHeight = height.toFloat(),
+                density = density,
+                popupHeight = popupHeight,
+                minTop = minTop,
+            )
+            if (popup.width <= 0f || popup.height <= 0f) continue
+            popupRect.set(popup.left, popup.top, popup.right, popup.bottom)
+
+            popupPaint.color = cBg
+            c.drawRect(popupRect, popupPaint)
+            strokePaint.color = cAccent
+            strokePaint.strokeWidth = dp(2f)
+            c.drawRect(popupRect, strokePaint)
+
+            popupTextPaint.color = cText
+            popupTextPaint.textSize = KeyboardGeometry.popupTextSize(popup.height, density)
+            popupTextPaint.getFontMetrics(fm)
+            val py = popupRect.centerY() - (fm.ascent + fm.descent) / 2f
+            c.drawText(label, popupRect.centerX(), py, popupTextPaint)
+        }
+    }
+}
+
+/**
+ * Non-interactive stage-level overlay that draws [LandscapeKeyboard] key preview popups in stage
+ * coordinates, letting top-row popups extend above the keyboard view without drawing outside this
+ * overlay's bounds. Add as a MATCH_PARENT child of the stage above the content layout and before
+ * any tuning overlay; wire [LandscapeKeyboard.popupHostInvalidator] to [invalidate].
+ */
+internal class KeyPopupOverlay(
+    ctx: Context,
+    private val keyboard: () -> LandscapeKeyboard?,
+    private val safeTop: () -> Int,
+) : View(ctx) {
+    private val density = resources.displayMetrics.density
+    private val kbRect = Rect()
+
+    init {
+        isClickable = false
+        isFocusable = false
+        isFocusableInTouchMode = false
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        setWillNotDraw(false)
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean = false
+
+    override fun onDraw(c: Canvas) {
+        val kb = keyboard() ?: return
+        if (!kb.isShown || kb.visibility != VISIBLE || kb.width <= 0 || kb.height <= 0) return
+        val hostParent = parent as? ViewGroup ?: return
+        kbRect.set(0, 0, kb.width, kb.height)
+        hostParent.offsetDescendantRectToMyCoords(kb, kbRect)
+        val minTop = safeTop() + POPUP_SAFE_GAP_DP * density - kbRect.top
+        val save = c.save()
+        c.clipRect(0f, 0f, width.toFloat(), height.toFloat())
+        c.translate(kbRect.left.toFloat(), kbRect.top.toFloat())
+        kb.drawPopups(c, minTop)
+        c.restoreToCount(save)
+    }
+
+    private companion object {
+        const val POPUP_SAFE_GAP_DP = 2f
     }
 }
