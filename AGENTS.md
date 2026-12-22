@@ -14,6 +14,10 @@ Omadesk (`dev.omadesk`) is a rootless tiling desktop for external monitors on Xi
 - **`Adb` & `ShizukuBridge`:** provisions `WRITE_SECURE_SETTINGS`, desktop flags, and `omadesk_shell`
   from the phone via Shizuku/Shizuku-Next Binder or loopback Wireless debugging (`PairingService`).
 
+## Swarm Chat Room
+
+For multi-agent work, use `scripts/swarm-room.py` (guide: [agents/swarm-chat-room.md](agents/swarm-chat-room.md)) so the orchestrator and subagents can post status, DM each other, and coordinate directly over a local Unix socket without relaying through the lead session. Default room: `omadesk-overhaul`; history lives in `/tmp/opencode/omadesk-swarm-room/messages.jsonl`.
+
 ## Task Guides
 
 Read the matching guide in `agents/skills/` **before** editing files in that area:
