@@ -129,46 +129,115 @@ class GamepadMathTest {
     }
 
     @Test
-    fun topStripHasExactlyBackAndSettingsPills() {
+    fun controlRowHasSevenOrderedButtonsExactWidthsGapsAndCentering() {
+        val spec = listOf(
+            "l3" to 0.09f,
+            "back" to 0.14f,
+            "settings" to 0.115f,
+            "select" to 0.09f,
+            "guide" to 0.09f,
+            "start" to 0.09f,
+            "r3" to 0.09f,
+        )
+        val insets = listOf(
+            floatArrayOf(0f, 0f, 0f, 0f),
+            floatArrayOf(38f, 0f, 0f, 0f),
+            floatArrayOf(0f, 0f, 38f, 0f),
+        )
         for ((w, h) in viewports) {
-            for (preset in GamepadPreset.entries) {
-                for (swap in listOf(false, true)) {
-                    val l = GamepadLayout.compute(w, h, preset = preset, swapShoulders = swap)
-                    val label = "${w}x$h $preset swap=$swap"
-                    val back = l.backBtn
-                    val settings = l.settingsBtn
-                    val s = l.s
-                    val stripL = l.x0 + 0.585f * s
-                    val stripR = l.x0 + l.w - 0.585f * s
-                    val gap = 0.024f * s
-                    val avail = (stripR - stripL) - gap
+            for (ins in insets) {
+                for (preset in GamepadPreset.entries) {
+                    for (swap in listOf(false, true)) {
+                        val l = GamepadLayout.compute(
+                            width = w, height = h,
+                            insetL = ins[0], insetR = ins[2],
+                            preset = preset, swapShoulders = swap,
+                        )
+                        val label = "${w}x$h ins=${ins.toList()} $preset swap=$swap"
+                        val s = l.s
+                        val rowTop = l.y0 + 0.40f * s
+                        val rowBottom = rowTop + 0.10f * s
+                        val gap = 0.028f * s
+                        val rowLeft = l.x0 + (l.w - 0.873f * s) * 0.5f
+                        val rowRight = rowLeft + 0.873f * s
 
-                    assertEquals("$label strip start", stripL, back.l, 1e-2f)
-                    assertEquals("$label strip end", stripR, settings.r, 1e-2f)
-                    assertEquals("$label same top", back.t, settings.t, 1e-4f)
-                    assertEquals("$label same bottom", back.b, settings.b, 1e-4f)
-                    assertEquals("$label gap", gap, settings.l - back.r, 1e-3f)
-                    assertTrue("$label pills overlap", back.r < settings.l)
-                    assertFalse("$label pills overlap predicate", back.overlaps(settings))
-                    assertEquals("$label back weight", avail * 1.25f / 2.05f, back.w, 1e-2f)
-                    assertEquals("$label settings weight", avail * 0.8f / 2.05f, settings.w, 1e-2f)
-                    assertEquals("$label weight ratio", 1.25f / 0.8f, back.w / settings.w, 1e-3f)
+                        val rects = listOf(
+                            l.l3Rect, l.backBtn, l.settingsBtn, l.selectRect,
+                            l.guideRect, l.startRect, l.r3Rect,
+                        )
+                        var x = rowLeft
+                        for (i in spec.indices) {
+                            val (name, frac) = spec[i]
+                            val r = rects[i]
+                            assertEquals("$label $name left", x, r.l, 1e-2f)
+                            assertEquals("$label $name width", frac * s, r.w, 1e-2f)
+                            assertEquals("$label $name top", rowTop, r.t, 1e-3f)
+                            assertEquals("$label $name bottom", rowBottom, r.b, 1e-3f)
+                            x += frac * s
+                            if (i < spec.size - 1) {
+                                assertEquals("$label gap after $name", gap, rects[i + 1].l - r.r, 1e-2f)
+                                x += gap
+                            }
+                        }
+                        assertEquals("$label row width", 0.873f * s, x - rowLeft, 1e-2f)
+                        assertEquals("$label centered left margin", rowLeft - l.x0, l.x0 + l.w - rowRight, 1e-2f)
+                        assertEquals("$label row center", l.x0 + l.w * 0.5f, (rects.first().l + rects.last().r) * 0.5f, 1e-2f)
+
+                        // Row sits directly under the top-center bay with the .025s gap.
+                        val bay = l.centerBay
+                        assertNotNull("$label expected bay", bay)
+                        bay!!
+                        assertEquals("$label bay->row gap", 0.025f * s, rowTop - bay.b, 1e-3f)
+                        assertTrue("$label row below bay", rowTop > bay.b)
+
+                        // Row clears the secondary wing circles vertically (>= .035s at h_s = 1).
+                        val secXs = listOf(l.x0 + 0.72f * s, l.x0 + l.w - 0.72f * s)
+                        val circles = listOf(l.leftStick, l.rightStick, l.dpad, l.faceCluster)
+                        for (cx in secXs) {
+                            val sec = circles.firstOrNull { kotlin.math.abs(it.cx - cx) <= 1e-3f }
+                            assertNotNull("$label missing secondary circle at x=$cx", sec)
+                            sec!!
+                            val gapY = (sec.cy - sec.r) - rowBottom
+                            assertTrue("$label row overlaps secondary circle vertically: gap=$gapY", gapY >= 0.035f * s - 1e-3f)
+                        }
+
+                        // Row clears both primary wing circles horizontally (>= .0735s at 1.95 aspect).
+                        val priXs = listOf(l.x0 + 0.25f * s, l.x0 + l.w - 0.25f * s)
+                        for (cx in priXs) {
+                            val pri = circles.firstOrNull { kotlin.math.abs(it.cx - cx) <= 1e-3f }
+                            assertNotNull("$label missing primary circle at x=$cx", pri)
+                            pri!!
+                            val r = pri.r
+                            if (cx < l.x0 + l.w * 0.5f) {
+                                assertTrue("$label row overlaps left primary", pri.cx + r <= l.l3Rect.l + 1e-3f)
+                                assertTrue("$label primary/row gap", l.l3Rect.l - (pri.cx + r) >= 0.0735f * s - 1e-2f)
+                            } else {
+                                assertTrue("$label row overlaps right primary", pri.cx - r >= l.r3Rect.r - 1e-3f)
+                                assertTrue("$label primary/row gap", (pri.cx - r) - l.r3Rect.r >= 0.0735f * s - 1e-2f)
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 
     @Test
-    fun topStripHitAreasStayClearOfShouldersMetaAndEachOther() {
+    fun controlRowHitPadsStayClearOfShouldersBayAndWings() {
         val topPad = 3f
+        val rowPad = 5f
         val shoulderPad = 6f
-        val metaPad = 5f
         val insets = listOf(
             floatArrayOf(0f, 0f, 0f, 0f),
             floatArrayOf(38f, 0f, 0f, 0f),
             floatArrayOf(0f, 0f, 38f, 0f),
         )
         fun Rect2.expanded(p: Float) = Rect2(l - p, t - p, r + p, b + p)
+        fun circleClearOfRect(c: Circle2, extraR: Float, r: Rect2): Boolean {
+            val nx = c.cx.coerceIn(r.l, r.r)
+            val ny = c.cy.coerceIn(r.t, r.b)
+            return hypot(c.cx - nx, c.cy - ny) >= c.r + extraR - 1e-2f
+        }
 
         for ((w, h) in viewports) {
             for (ins in insets) {
@@ -180,29 +249,56 @@ class GamepadMathTest {
                             preset = preset, swapShoulders = swap,
                         )
                         val label = "${w}x$h ins=${ins.toList()} $preset swap=$swap"
-                        val backHit = l.backBtn.expanded(topPad)
-                        val settingsHit = l.settingsBtn.expanded(topPad)
-                        assertFalse("$label top hit rects overlap", backHit.overlaps(settingsHit))
-                        assertTrue("$label top hit gap", settingsHit.l > backHit.r)
-
-                        for ((name, shoulder) in listOf(
-                            "l1" to l.l1Rect,
-                            "l2" to l.l2Rect,
-                            "r1" to l.r1Rect,
-                            "r2" to l.r2Rect,
-                        )) {
-                            val sh = shoulder.expanded(shoulderPad)
-                            assertFalse("$label back hit overlaps $name hit", backHit.overlaps(sh))
-                            assertFalse("$label settings hit overlaps $name hit", settingsHit.overlaps(sh))
-                        }
-                        for ((name, meta) in listOf(
+                        val rowButtons = listOf(
+                            "l3" to l.l3Rect,
+                            "back" to l.backBtn,
+                            "settings" to l.settingsBtn,
                             "select" to l.selectRect,
                             "guide" to l.guideRect,
                             "start" to l.startRect,
+                            "r3" to l.r3Rect,
+                        )
+                        val hits = rowButtons.map { (name, r) ->
+                            name to r.expanded(if (name == "back" || name == "settings") topPad else rowPad)
+                        }
+                        val shoulders = listOf(
+                            "l1" to l.l1Rect.expanded(shoulderPad),
+                            "l2" to l.l2Rect.expanded(shoulderPad),
+                            "r1" to l.r1Rect.expanded(shoulderPad),
+                            "r2" to l.r2Rect.expanded(shoulderPad),
+                        )
+                        val bay = l.centerBay
+                        assertNotNull("$label expected bay", bay)
+                        bay!!
+
+                        for ((name, hit) in hits) {
+                            for ((sn, sh) in shoulders) {
+                                assertFalse("$label $name hit overlaps $sn hit", hit.overlaps(sh))
+                            }
+                            assertFalse("$label $name hit overlaps bay", hit.overlaps(bay))
+                            assertTrue("$label $name hit not below bay", hit.t >= bay.b - 1e-3f)
+                        }
+                        // Bay itself stays clear of shoulder hit pads and wing hit circles.
+                        for ((sn, sh) in shoulders) {
+                            assertFalse("$label bay overlaps $sn hit", bay.overlaps(sh))
+                        }
+                        for ((cn, c) in listOf(
+                            "ls" to l.leftStick,
+                            "rs" to l.rightStick,
+                            "dpad" to l.dpad,
+                            "face" to l.faceCluster,
                         )) {
-                            val mh = meta.expanded(metaPad)
-                            assertFalse("$label back hit overlaps $name hit", backHit.overlaps(mh))
-                            assertFalse("$label settings hit overlaps $name hit", settingsHit.overlaps(mh))
+                            assertTrue("$label bay overlaps $cn hit", circleClearOfRect(c, l.capturePad, bay))
+                        }
+                        // Primary wing circles sit horizontally clear of the row hit pads.
+                        val circles = listOf(l.leftStick, l.rightStick, l.dpad, l.faceCluster)
+                        for (cx in listOf(l.x0 + 0.25f * l.s, l.x0 + l.w - 0.25f * l.s)) {
+                            val pri = circles.firstOrNull { kotlin.math.abs(it.cx - cx) <= 1e-3f } ?: continue
+                            if (cx < l.x0 + l.w * 0.5f) {
+                                assertTrue("$label l3 hit overlaps left primary wing", circleClearOfRect(pri, l.capturePad, hits.first().second))
+                            } else {
+                                assertTrue("$label r3 hit overlaps right primary wing", circleClearOfRect(pri, l.capturePad, hits.last().second))
+                            }
                         }
                     }
                 }
@@ -261,8 +357,8 @@ class GamepadMathTest {
                             fun checkTrackpad(name: String, rect: Rect2, stick: Circle2) {
                                 assertEquals("$label $name center x", stick.cx, rect.cx, 1e-4f)
                                 assertEquals("$label $name center y", stick.cy, rect.cy, 1e-4f)
-                                assertEquals("$label $name width", stick.r * ANALOG_TRACKPAD_W_FRAC, rect.w, 1e-4f)
-                                assertEquals("$label $name height", stick.r * ANALOG_TRACKPAD_H_FRAC, rect.h, 1e-4f)
+                                assertEquals("$label $name width", ANALOG_TRACKPAD_W_FRAC * l.s, rect.w, 1e-4f)
+                                assertEquals("$label $name height", ANALOG_TRACKPAD_H_FRAC * l.s, rect.h, 1e-4f)
                                 assertEquals("$label $name aspect", ANALOG_TRACKPAD_W_FRAC / ANALOG_TRACKPAD_H_FRAC, rect.w / rect.h, 1e-4f)
                                 assertTrue("$label $name positive size", rect.w > 0f && rect.h > 0f)
                                 assertTrue(
@@ -375,6 +471,13 @@ class GamepadMathTest {
                         val bay = l.centerBay
                         assertNotNull("$label bay expected", bay)
                         bay!!
+                        val s = l.s
+                        assertEquals("$label bay top-center left", l.x0 + 0.585f * s, bay.l, 1e-3f)
+                        assertEquals("$label bay top-center right", l.x0 + l.w - 0.585f * s, bay.r, 1e-3f)
+                        assertEquals("$label bay top-center top", l.y0 + 0.04f * s, bay.t, 1e-3f)
+                        assertEquals("$label bay top-center bottom", l.y0 + 0.375f * s, bay.b, 1e-3f)
+                        assertEquals("$label bay centered x", l.x0 + l.w * 0.5f, bay.cx, 1e-3f)
+                        assertTrue("$label bay above control row", bay.b < l.l3Rect.t)
                         if (padButton) {
                             val tog = l.bayToggleRect
                             assertNotNull("$label toggle expected", tog)
@@ -400,6 +503,111 @@ class GamepadMathTest {
         val none = GamepadLayout.compute(560f, 340f, trackpadEnabled = false, padButton = false)
         assertNull(none.centerBay)
         assertNull(none.bayToggleRect)
+    }
+
+    @Test
+    fun newLayoutAtDeviceViewportEnlargesTrackpadsDpadAndMovesBayTopCenter() {
+        assertEquals(0.48f, ANALOG_TRACKPAD_W_FRAC, 0f)
+        assertEquals(0.39f, ANALOG_TRACKPAD_H_FRAC, 0f)
+        for (preset in GamepadPreset.entries) {
+            val l = GamepadLayout.compute(869f, 400f, preset = preset, analogTrackpad = 3)
+            val label = "$preset"
+            val s = l.s
+            assertEquals("$label s", 400f, s, 1e-2f)
+
+            // Larger equal-radius primary/secondary circles.
+            val circles = listOf(
+                "ls" to l.leftStick, "rs" to l.rightStick,
+                "dpad" to l.dpad, "face" to l.faceCluster,
+            )
+            for ((name, c) in circles) {
+                assertEquals("$label $name radius", 0.215f * s, c.r, 1e-3f)
+            }
+            assertEquals("$label dpad diameter", 0.43f * s, l.dpad.r * 2f, 1e-3f)
+            val xs = circles.map { it.second.cx }.sorted()
+            val expectedXs = listOf(l.x0 + 0.25f * s, l.x0 + 0.72f * s, l.x0 + l.w - 0.72f * s, l.x0 + l.w - 0.25f * s)
+            for (i in expectedXs.indices) assertEquals("$label circle cx[$i]", expectedXs[i], xs[i], 1e-2f)
+            val ySec = l.y0 + l.h - 0.035f * s - 0.215f * s
+            val yPri = maxOf(l.y0 + 0.375f * s + 0.025f * s + 0.215f * s, ySec - 0.30f * s)
+            assertEquals("$label ySec", l.y0 + 0.75f * s, ySec, 1e-3f)
+            assertEquals("$label yPri", l.y0 + 0.615f * s, yPri, 1e-3f)
+            val ys = circles.map { it.second.cy }.sorted()
+            assertEquals("$label pri cy low", yPri, ys[0], 1e-3f)
+            assertEquals("$label pri cy high", yPri, ys[1], 1e-3f)
+            assertEquals("$label sec cy low", ySec, ys[2], 1e-3f)
+            assertEquals("$label sec cy high", ySec, ys[3], 1e-3f)
+
+            // Both analog trackpads are equal and strictly larger than the old minimums.
+            val left = l.leftTrackpadRect
+            val right = l.rightTrackpadRect
+            assertNotNull("$label left trackpad", left)
+            assertNotNull("$label right trackpad", right)
+            left!!
+            right!!
+            assertTrue("$label left trackpad >= .47s x .38s", left.w >= 0.47f * s && left.h >= 0.38f * s)
+            assertTrue("$label right trackpad >= .47s x .38s", right.w >= 0.47f * s && right.h >= 0.38f * s)
+            assertEquals("$label trackpad width", 0.48f * s, left.w, 1e-3f)
+            assertEquals("$label trackpad height", 0.39f * s, left.h, 1e-3f)
+            assertEquals("$label trackpads equal width", left.w, right.w, 1e-3f)
+            assertEquals("$label trackpads equal height", left.h, right.h, 1e-3f)
+            assertEquals("$label left trackpad centered x", l.leftStick.cx, left.cx, 1e-3f)
+            assertEquals("$label left trackpad centered y", l.leftStick.cy, left.cy, 1e-3f)
+            assertEquals("$label right trackpad centered x", l.rightStick.cx, right.cx, 1e-3f)
+            assertEquals("$label right trackpad centered y", l.rightStick.cy, right.cy, 1e-3f)
+
+            // Top-center bay sits above the play row and is horizontally centered.
+            val bay = l.centerBay
+            assertNotNull("$label bay", bay)
+            bay!!
+            assertEquals("$label bay top", l.y0 + 0.04f * s, bay.t, 1e-3f)
+            assertEquals("$label bay bottom", l.y0 + 0.375f * s, bay.b, 1e-3f)
+            assertEquals("$label bay centered", l.x0 + l.w * 0.5f, bay.cx, 1e-3f)
+            assertEquals("$label bay width", l.w - 1.17f * s, bay.w, 1e-3f)
+            assertTrue("$label bay above row", bay.b < l.backBtn.t)
+
+            // All seven control-row buttons are present in the single compact row.
+            val row = listOf(
+                l.l3Rect, l.backBtn, l.settingsBtn, l.selectRect,
+                l.guideRect, l.startRect, l.r3Rect,
+            )
+            for (r in row) {
+                assertEquals("$label row top", l.y0 + 0.40f * s, r.t, 1e-3f)
+                assertEquals("$label row bottom", l.y0 + 0.50f * s, r.b, 1e-3f)
+            }
+            assertEquals("$label row width", 0.873f * s, row.last().r - row.first().l, 1e-2f)
+            for (i in 0 until row.size - 1) {
+                assertTrue("$label row ordered $i", row[i].r < row[i + 1].l)
+                assertEquals("$label row gap $i", 0.028f * s, row[i + 1].l - row[i].r, 1e-2f)
+            }
+            // Physical 2400x1080 pixel expectations at s = 1080.
+            val px = GamepadLayout.compute(2400f, 1080f, preset = preset, analogTrackpad = 3)
+            assertEquals("$label px s", 1080f, px.s, 1e-2f)
+            assertEquals("$label px trackpad width", 518.4f, px.leftTrackpadRect!!.w, 0.2f)
+            assertEquals("$label px trackpad height", 421.2f, px.leftTrackpadRect!!.h, 0.2f)
+            assertEquals("$label px right trackpad equal", px.leftTrackpadRect!!.w, px.rightTrackpadRect!!.w, 0.01f)
+            assertEquals("$label px dpad diameter", 464.4f, px.dpad.r * 2f, 0.2f)
+            assertEquals("$label px row width", 942.84f, px.r3Rect.r - px.l3Rect.l, 0.5f)
+            assertEquals("$label px row height", 108f, px.l3Rect.h, 0.1f)
+            assertEquals("$label px bay width", 1136.4f, px.centerBay!!.w, 0.5f)
+            assertEquals("$label px bay height", 361.8f, px.centerBay!!.h, 0.5f)
+        }
+        // Center trackpad off hides only the bay: every other control keeps its exact geometry.
+        val bayOn = GamepadLayout.compute(869f, 400f, trackpadEnabled = true, padButton = false, analogTrackpad = 3)
+        val bayOff = GamepadLayout.compute(869f, 400f, trackpadEnabled = false, padButton = false, analogTrackpad = 3)
+        assertNotNull("bay on", bayOn.centerBay)
+        assertNull("bay off", bayOff.centerBay)
+        assertEquals("no-reflow left trackpad", bayOn.leftTrackpadRect, bayOff.leftTrackpadRect)
+        assertEquals("no-reflow right trackpad", bayOn.rightTrackpadRect, bayOff.rightTrackpadRect)
+        assertEquals("no-reflow left stick", bayOn.leftStick, bayOff.leftStick)
+        assertEquals("no-reflow right stick", bayOn.rightStick, bayOff.rightStick)
+        assertEquals("no-reflow dpad", bayOn.dpad, bayOff.dpad)
+        assertEquals("no-reflow face cluster", bayOn.faceCluster, bayOff.faceCluster)
+        val rowOn = listOf(bayOn.l3Rect, bayOn.backBtn, bayOn.settingsBtn, bayOn.selectRect, bayOn.guideRect, bayOn.startRect, bayOn.r3Rect)
+        val rowOff = listOf(bayOff.l3Rect, bayOff.backBtn, bayOff.settingsBtn, bayOff.selectRect, bayOff.guideRect, bayOff.startRect, bayOff.r3Rect)
+        assertEquals("no-reflow control row", rowOn, rowOff)
+        val shouldersOn = listOf(bayOn.l2Rect, bayOn.l1Rect, bayOn.r1Rect, bayOn.r2Rect)
+        val shouldersOff = listOf(bayOff.l2Rect, bayOff.l1Rect, bayOff.r1Rect, bayOff.r2Rect)
+        assertEquals("no-reflow shoulders", shouldersOn, shouldersOff)
     }
 
     @Test

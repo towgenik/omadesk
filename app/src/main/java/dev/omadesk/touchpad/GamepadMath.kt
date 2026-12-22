@@ -382,9 +382,10 @@ data class FaceButtonSpec(
     val cy: Float,
 )
 
-/** Rectangular Steam Deck-style trackpad size, as a multiple of the replaced stick radius. */
-const val ANALOG_TRACKPAD_W_FRAC = 1.65f
-const val ANALOG_TRACKPAD_H_FRAC = 1.32f
+/** Rectangular Steam Deck-style trackpad width as a multiple of layout scale [GamepadLayout.s]. */
+const val ANALOG_TRACKPAD_W_FRAC = 0.48f
+/** Rectangular Steam Deck-style trackpad height as a multiple of layout scale [GamepadLayout.s]. */
+const val ANALOG_TRACKPAD_H_FRAC = 0.39f
 
 /** True when [analogTrackpad] (0 Off, 1 Left, 2 Right, 3 Both) replaces the left stick. */
 fun analogTrackpadReplacesLeft(analogTrackpad: Int): Boolean =
@@ -453,10 +454,6 @@ data class GamepadLayout(
             val h = (safeHeight - y0 - inB).coerceAtLeast(1f)
             val s = minOf(h, w / 1.95f)
 
-            val playTop = y0 + 0.22f * s
-            val playBottom = y0 + h - 0.04f * s
-            val hp = (playBottom - playTop).coerceAtLeast(0.70f * s)
-
             val outerL = Rect2(x0 + 0.04f * s, y0 + 0.03f * s, x0 + 0.30f * s, y0 + 0.20f * s)
             val innerL = Rect2(x0 + 0.325f * s, y0 + 0.03f * s, x0 + 0.54f * s, y0 + 0.18f * s)
             val outerR = Rect2(x0 + w - 0.30f * s, y0 + 0.03f * s, x0 + w - 0.04f * s, y0 + 0.20f * s)
@@ -467,10 +464,18 @@ data class GamepadLayout(
             val r2Rect = if (swapShoulders) innerR else outerR
             val r1Rect = if (swapShoulders) outerR else innerR
 
-            val leftPri = Circle2(x0 + 0.25f * s, playTop + 0.36f * hp, 0.205f * s)
-            val leftSec = Circle2(x0 + 0.65f * s, playTop + 0.74f * hp, 0.175f * s)
-            val rightPri = Circle2(x0 + w - 0.25f * s, playTop + 0.36f * hp, 0.205f * s)
-            val rightSec = Circle2(x0 + w - 0.65f * s, playTop + 0.74f * hp, 0.175f * s)
+            val rPri = 0.215f * s
+            val rSec = 0.215f * s
+            val xPriL = x0 + 0.25f * s
+            val xPriR = x0 + w - 0.25f * s
+            val xSecL = x0 + 0.72f * s
+            val xSecR = x0 + w - 0.72f * s
+            val ySec = y0 + h - 0.035f * s - rSec
+            val yPri = maxOf(y0 + 0.375f * s + 0.025f * s + rPri, ySec - 0.30f * s)
+            val leftPri = Circle2(xPriL, yPri, rPri)
+            val leftSec = Circle2(xSecL, ySec, rSec)
+            val rightPri = Circle2(xPriR, yPri, rPri)
+            val rightSec = Circle2(xSecR, ySec, rSec)
 
             val leftStick: Circle2
             val dpad: Circle2
@@ -516,46 +521,11 @@ data class GamepadLayout(
                 FaceButtonSpec("Y", GamepadHid.BTN_Y, yx, yy),
             )
 
-            val l3W = 0.14f * s
-            val l3H = 0.085f * s
-            val l3Cx = x0 + 0.56f * s
-            val l3Cy = y0 + 0.30f * s
-            val l3Rect = Rect2(l3Cx - l3W * 0.5f, l3Cy - l3H * 0.5f, l3Cx + l3W * 0.5f, l3Cy + l3H * 0.5f)
-            val r3Cx = x0 + w - 0.56f * s
-            val r3Rect = Rect2(r3Cx - l3W * 0.5f, l3Cy - l3H * 0.5f, r3Cx + l3W * 0.5f, l3Cy + l3H * 0.5f)
-
-            val metaW = 0.14f * s
-            val metaH = 0.09f * s
-            val metaGap = 0.025f * s
-            val metaCy = y0 + 0.31f * s
-            val midX = x0 + w * 0.5f
-            val guideRect = Rect2(midX - metaW * 0.5f, metaCy - metaH * 0.5f, midX + metaW * 0.5f, metaCy + metaH * 0.5f)
-            val selectRect = Rect2(guideRect.l - metaGap - metaW, guideRect.t, guideRect.l - metaGap, guideRect.b)
-            val startRect = Rect2(guideRect.r + metaGap, guideRect.t, guideRect.r + metaGap + metaW, guideRect.b)
-
-            // Top utility strip cleanly partitioned between L1/R1, with enough clearance
-            // for top/shoulder hit padding at the smallest supported viewport.
-            val stripL = x0 + 0.585f * s
-            val stripR = x0 + w - 0.585f * s
-            val stripT = y0 + 0.03f * s
-            val stripB = y0 + 0.14f * s
-            val stripGap = 0.024f * s
-            val stripW = (stripR - stripL).coerceAtLeast(0.4f * s)
-            val weights = floatArrayOf(1.25f, 0.8f)
-            val totalWeight = weights.sum()
-            val availW = stripW - stripGap * (weights.size - 1)
-            var curX = stripL
-            val topRects = Array(weights.size) { i ->
-                val bw = availW * (weights[i] / totalWeight)
-                val r = Rect2(curX, stripT, curX + bw, stripB)
-                curX += bw + stripGap
-                r
-            }
-
-            val bayL = x0 + 0.85f * s
-            val bayR = x0 + w - 0.85f * s
-            val bayT = y0 + 0.52f * s
-            val bayB = y0 + h - 0.06f * s
+            // Top-center middle trackpad bay between the inner shoulders.
+            val bayL = x0 + 0.585f * s
+            val bayR = x0 + w - 0.585f * s
+            val bayT = y0 + 0.04f * s
+            val bayB = y0 + 0.375f * s
             val centerBay = if ((trackpadEnabled || padButton) && bayR - bayL >= 0.24f * s && bayB - bayT >= 0.22f * s) {
                 Rect2(bayL, bayT, bayR, bayB)
             } else null
@@ -565,13 +535,29 @@ data class GamepadLayout(
                 Rect2(b.r - tw - 0.015f * s, b.t + 0.015f * s, b.r - 0.015f * s, b.t + 0.015f * s + th)
             } else null
 
+            // Relocated single control row directly under the bay: L3, Back/KB, Settings/SET,
+            // Select, Guide/Home, Start, R3 with equal gaps and exact per-button widths.
+            val rowTop = y0 + 0.40f * s
+            val rowBottom = rowTop + 0.10f * s
+            val rowGap = 0.028f * s
+            val rowWidth = 0.873f * s
+            val rowLeft = x0 + (w - rowWidth) * 0.5f
+            val rowFracs = floatArrayOf(0.09f, 0.14f, 0.115f, 0.09f, 0.09f, 0.09f, 0.09f)
+            var rowX = rowLeft
+            val rowRects = Array(rowFracs.size) { i ->
+                val bw = rowFracs[i] * s
+                val r = Rect2(rowX, rowTop, rowX + bw, rowBottom)
+                rowX += bw + rowGap
+                r
+            }
+
             // Analog-as-trackpad: a real rounded trackpad rectangle centered on the replaced
             // stick's resting center. The base circle fields remain for layout provenance, but
             // hit-testing/drawing ignore a replaced stick's circle.
             val analog = analogTrackpad.coerceIn(0, 3)
             fun trackpadRect(c: Circle2): Rect2 {
-                val hw = c.r * ANALOG_TRACKPAD_W_FRAC * 0.5f
-                val hh = c.r * ANALOG_TRACKPAD_H_FRAC * 0.5f
+                val hw = ANALOG_TRACKPAD_W_FRAC * s * 0.5f
+                val hh = ANALOG_TRACKPAD_H_FRAC * s * 0.5f
                 return Rect2(c.cx - hw, c.cy - hh, c.cx + hw, c.cy + hh)
             }
             val leftTrackpadRect = if (analogTrackpadReplacesLeft(analog)) trackpadRect(leftStick) else null
@@ -590,13 +576,13 @@ data class GamepadLayout(
                 l1Rect = l1Rect,
                 r1Rect = r1Rect,
                 r2Rect = r2Rect,
-                l3Rect = l3Rect,
-                r3Rect = r3Rect,
-                selectRect = selectRect,
-                guideRect = guideRect,
-                startRect = startRect,
-                backBtn = topRects[0],
-                settingsBtn = topRects[1],
+                l3Rect = rowRects[0],
+                r3Rect = rowRects[6],
+                selectRect = rowRects[3],
+                guideRect = rowRects[4],
+                startRect = rowRects[5],
+                backBtn = rowRects[1],
+                settingsBtn = rowRects[2],
                 centerBay = centerBay,
                 bayToggleRect = bayToggleRect,
                 leftStick = leftStick,

@@ -875,7 +875,8 @@ class GamepadView(
     }
 
     private fun hitTestRole(x: Float, y: Float, l: GamepadLayout): Int {
-        // 1. Top utility strip (exact bounds; ignore a second finger on an already-held button)
+        // 1. Top control row: Back/KB (tap exit, hold 450ms lock) + Settings/SET
+        // (exact bounds; ignore a second finger on an already-held button)
         if (l.backBtn.contains(x, y, dp(3f))) return if (isRoleHeld(ROLE_TOP_BACK)) ROLE_NONE else ROLE_TOP_BACK
         if (l.settingsBtn.contains(x, y, dp(3f))) return if (isRoleHeld(ROLE_TOP_SETTINGS)) ROLE_NONE else ROLE_TOP_SETTINGS
 
@@ -886,7 +887,7 @@ class GamepadView(
         if (l.r1Rect.contains(x, y, shPad) && !isRoleHeld(ROLE_R1)) return ROLE_R1
         if (l.r2Rect.contains(x, y, shPad) && !isRoleHeld(ROLE_R2)) return ROLE_R2
 
-        // 3. Stick clicks & Meta triad
+        // 3. Control row stick clicks & meta buttons: L3, R3, Select, Guide, Start
         val btnPad = dp(5f)
         if (l.l3Rect.contains(x, y, btnPad) && !isRoleHeld(ROLE_L3)) return ROLE_L3
         if (l.r3Rect.contains(x, y, btnPad) && !isRoleHeld(ROLE_R3)) return ROLE_R3
@@ -894,7 +895,7 @@ class GamepadView(
         if (l.guideRect.contains(x, y, btnPad) && !isRoleHeld(ROLE_GUIDE)) return ROLE_GUIDE
         if (l.startRect.contains(x, y, btnPad) && !isRoleHeld(ROLE_START)) return ROLE_START
 
-        // 4. Lower-center bay mini-trackpad + optional analog-as-trackpad zones (2 pointers each)
+        // Top-center middle trackpad bay + optional analog-as-trackpad zones (2 pointers each)
         if (Prefs.gamepadMiniPad) {
             val bay = l.centerBay
             if (bay != null && bay.contains(x, y) && roleSlotCount(ROLE_MINI_PAD) < MAX_MINI_POINTERS) return ROLE_MINI_PAD
@@ -1412,7 +1413,7 @@ class GamepadView(
 
         // Additive motion: tilt steering joins the left stick X, gyro aiming joins the right
         // stick X/Y. Both are computed here from the physical base so a touch update, trackpad
-        // replacement, or center-bay right-stick input can never clobber the motion part.
+        // replacement, or center-trackpad right-stick input can never clobber the motion part.
         val outLx = MotionControls.combineStick(curLx, motionTiltX)
         val outRx = MotionControls.combineStick(curRx, motionGyroX)
         val outRy = MotionControls.combineStick(curRy, motionGyroY)
@@ -1543,7 +1544,7 @@ class GamepadView(
         strokePaint.color = withAlpha(dim, if (stealth) 28 else 75)
         c.drawCircle(l.faceCluster.cx, l.faceCluster.cy, orbitR, strokePaint)
 
-        // Lower-center bay frame/recess + subtle dot-grid (baked once, 0 runtime cost)
+        // Top-center middle trackpad bay frame/recess + subtle dot-grid (baked once, 0 runtime cost)
         l.centerBay?.let { bay ->
             rectF.set(bay.l, bay.t, bay.r, bay.b)
             fillPaint.color = well
@@ -1607,14 +1608,21 @@ class GamepadView(
 
         val now = SystemClock.uptimeMillis()
 
-        // 1. Top utility strip: Back (tap exit, hold 450ms lock) + Settings only
+        // 1. Control row directly under the top-center bay: L3, Back/KB, Settings/SET,
+        // Select, Guide/Home, Start, R3 (left to right)
         val backProg = if (backPointerId != -1 && !backFired) ((now - backStartMs).toFloat() / BACK_HOLD_MS).coerceIn(0f, 1f) else 0f
-        drawPill(canvas, l.backBtn, if (locked) "LOCKED" else "← KB", locked, field, accent, stroke, text, onAccent, dp(10.5f), backProg)
-        drawPill(canvas, l.settingsBtn, "SET", false, surface, accent, stroke, text, onAccent, dp(9.5f))
+        drawPill(canvas, l.l3Rect, if (l3Latched) "L3*" else "L3", lsClickLit, surface, accent, stroke, text, onAccent, dp(9.5f))
+        drawPill(canvas, l.backBtn, if (locked) "LOCKED" else "← KB", locked, field, accent, stroke, text, onAccent, dp(10f), backProg)
+        drawPill(canvas, l.settingsBtn, "SET", false, surface, accent, stroke, text, onAccent, dp(9f))
 
-        // Tiny HID connection status pip right of Back label
+        // Tiny HID connection status pip tucked into the Back button's top-left corner
         fillPaint.color = if (hidReady) ok else danger
-        canvas.drawRect(l.backBtn.l + dp(4f), l.backBtn.t + dp(4f), l.backBtn.l + dp(8f), l.backBtn.t + dp(8f), fillPaint)
+        canvas.drawRect(l.backBtn.l + dp(3f), l.backBtn.t + dp(3f), l.backBtn.l + dp(6.5f), l.backBtn.t + dp(6.5f), fillPaint)
+        drawPill(canvas, l.selectRect, "⧉", (curButtons and GamepadHid.BTN_SELECT) != 0, surface, accent, stroke, text, onAccent, dp(12f))
+        val guideProg = if (guidePointerId != -1 && !guideFired) ((now - guideStartMs).toFloat() / GUIDE_HOLD_MS).coerceIn(0f, 1f) else 0f
+        drawPill(canvas, l.guideRect, "◈", (curButtons and GamepadHid.BTN_MODE) != 0, surface, accent, stroke, text, onAccent, dp(12f), guideProg)
+        drawPill(canvas, l.startRect, "≡", (curButtons and GamepadHid.BTN_START) != 0, surface, accent, stroke, text, onAccent, dp(12f))
+        drawPill(canvas, l.r3Rect, "R3", rsClickLit, surface, accent, stroke, text, onAccent, dp(9.5f))
 
         // 2. Shoulders & Analog Triggers
         val swap = Prefs.gamepadSwapShoulders
@@ -1622,14 +1630,6 @@ class GamepadView(
         drawTrigger(canvas, l.r2Rect, "R2", curRt, chamferLeft = false, chamferRight = !swap, surface, accent, stroke, text, onAccent, dim)
         drawPill(canvas, l.l1Rect, "L1", (curButtons and GamepadHid.BTN_L1) != 0, surface, accent, stroke, text, onAccent, dp(12f))
         drawPill(canvas, l.r1Rect, "R1", (curButtons and GamepadHid.BTN_R1) != 0, surface, accent, stroke, text, onAccent, dp(12f))
-
-        // 3. Stick clicks & Meta triad
-        drawPill(canvas, l.l3Rect, if (l3Latched) "L3*" else "L3", lsClickLit, surface, accent, stroke, text, onAccent, dp(10.5f))
-        drawPill(canvas, l.r3Rect, "R3", rsClickLit, surface, accent, stroke, text, onAccent, dp(10.5f))
-        drawPill(canvas, l.selectRect, "⧉", (curButtons and GamepadHid.BTN_SELECT) != 0, surface, accent, stroke, text, onAccent, dp(12f))
-        val guideProg = if (guidePointerId != -1 && !guideFired) ((now - guideStartMs).toFloat() / GUIDE_HOLD_MS).coerceIn(0f, 1f) else 0f
-        drawPill(canvas, l.guideRect, "◈", (curButtons and GamepadHid.BTN_MODE) != 0, surface, accent, stroke, text, onAccent, dp(13f), guideProg)
-        drawPill(canvas, l.startRect, "≡", (curButtons and GamepadHid.BTN_START) != 0, surface, accent, stroke, text, onAccent, dp(13f))
 
         // 4. D-Pad cross
         drawDpad(canvas, dpadGeom, curDpadMask, surface, accent, stroke, text, onAccent)
@@ -1661,7 +1661,7 @@ class GamepadView(
             drawAnalogTrackpadOverlay(canvas, rect, ROLE_RIGHT_PAD, accent, danger, hidReady)
         }
 
-        // 7. Lower-center bay: clean dot-grid trackpad surface (no button/pill, NO text anywhere)
+        // 7. Top-center middle trackpad bay: clean dot-grid surface (no button/pill, NO text anywhere)
         l.centerBay?.let { bay ->
             if (Prefs.gamepadMiniPad && isRoleHeld(ROLE_MINI_PAD)) {
                 rectF.set(bay.l, bay.t, bay.r, bay.b)
