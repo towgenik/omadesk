@@ -9,12 +9,12 @@ import android.widget.LinearLayout
 import kotlin.math.min
 
 /**
- * Shared 45-degree bottom-corner chamfer clipping for full-screen touchpad chrome/decks.
- * The display's rounded corners are approximated by a straight diagonal cut (a 45-degree
- * chamfer) so panels can run all the way to the screen edges without global side gutters.
- * Touch handling is untouched: only drawing is clipped.
+ * Shared bottom rounded-corner clipping for full-screen touchpad chrome/decks.
+ * Corners are clipped along a circular arc matching the display's rounded-corner radius so
+ * panels can run all the way to the screen edges without global side gutters. Touch handling is
+ * untouched: only drawing is clipped.
  */
-internal class ChamferClip {
+internal class CornerClip {
     private val path = Path()
     var radius: Float = 0f
         private set
@@ -32,7 +32,7 @@ internal class ChamferClip {
         return true
     }
 
-    /** Draws [draw] clipped to the view rectangle with optional 45-degree bottom corners. */
+    /** Draws [draw] clipped to the view rectangle with optional rounded bottom corners. */
     fun withClip(view: View, canvas: Canvas, draw: () -> Unit) {
         val w = view.width.toFloat()
         val h = view.height.toFloat()
@@ -47,13 +47,15 @@ internal class ChamferClip {
         path.lineTo(w, 0f)
         if (bottomRight) {
             path.lineTo(w, h - cut)
-            path.lineTo(w - cut, h)
+            // Bottom-right corner arc: right edge -> bottom edge, inside the circle of radius cut.
+            path.arcTo(w - 2f * cut, h - 2f * cut, w, h, 0f, 90f, false)
         } else {
             path.lineTo(w, h)
         }
         if (bottomLeft) {
             path.lineTo(cut, h)
-            path.lineTo(0f, h - cut)
+            // Bottom-left corner arc: bottom edge -> left edge.
+            path.arcTo(0f, h - 2f * cut, 2f * cut, h, 90f, 90f, false)
         } else {
             path.lineTo(0f, h)
         }
@@ -68,26 +70,26 @@ internal class ChamferClip {
     }
 }
 
-internal class ChamferFrameLayout(ctx: Context) : FrameLayout(ctx) {
-    private val chamfer = ChamferClip()
+internal class CornerClipFrameLayout(ctx: Context) : FrameLayout(ctx) {
+    private val cornerClip = CornerClip()
 
-    fun setBottomChamfer(radius: Float, bottomLeft: Boolean, bottomRight: Boolean) {
-        if (chamfer.set(radius, bottomLeft, bottomRight)) invalidate()
+    fun setBottomRoundedClip(radius: Float, bottomLeft: Boolean, bottomRight: Boolean) {
+        if (cornerClip.set(radius, bottomLeft, bottomRight)) invalidate()
     }
 
     override fun dispatchDraw(canvas: Canvas) {
-        chamfer.withClip(this, canvas) { super.dispatchDraw(canvas) }
+        cornerClip.withClip(this, canvas) { super.dispatchDraw(canvas) }
     }
 }
 
-internal class ChamferLinearLayout(ctx: Context) : LinearLayout(ctx) {
-    private val chamfer = ChamferClip()
+internal class CornerClipLinearLayout(ctx: Context) : LinearLayout(ctx) {
+    private val cornerClip = CornerClip()
 
-    fun setBottomChamfer(radius: Float, bottomLeft: Boolean, bottomRight: Boolean) {
-        if (chamfer.set(radius, bottomLeft, bottomRight)) invalidate()
+    fun setBottomRoundedClip(radius: Float, bottomLeft: Boolean, bottomRight: Boolean) {
+        if (cornerClip.set(radius, bottomLeft, bottomRight)) invalidate()
     }
 
     override fun dispatchDraw(canvas: Canvas) {
-        chamfer.withClip(this, canvas) { super.dispatchDraw(canvas) }
+        cornerClip.withClip(this, canvas) { super.dispatchDraw(canvas) }
     }
 }

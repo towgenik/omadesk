@@ -258,3 +258,9 @@ Gemini retries pending for agents whose consult failed/stuck: R5, R6, R9, R13, R
 - Gallery refreshed at 1200x2608 qaMask (`agents/mask-gallery/index.html`, images `l-*.png`/`p-*.png`) shown in browser tab; updated KB overlay `agents/keyboard-punchhole-overlay.png`. Emulator restored to 1080x2400 normal Game baseline (diff0), no crash/logcat clean. 272 JVM tests pass (APK built 12:36:07, installed 12:36:13; docs updated after).
 - Notes: top bar still keeps ~48px corner-safe padding for its rectangular buttons (portrait first workspace pill wouldn't fit into chamfered corner); deck cards/keys fill all screen sides; 45° chord clip leaves a small background lens vs rounded physical arc at extreme corner.
 - Commit: chamfer/full-edge commit after `216b79c`.
+
+## Corner cut refined: rounded-corner clips instead of 45° straight chamfer (2026-12-23 06:18 UTC)
+- User: 45° diagonal corner cuts looked crooked without following the screen border; switch to rounded corners.
+- Replaced `ChamferViews.kt` with `CornerClipViews.kt` (`CornerClip`, `CornerClipFrameLayout`, `CornerClipLinearLayout`): bottom corners clipped with circular arcs (`Path.arcTo` 90°) at the display corner radius (exact match to the physical rounded corner mask, no diagonal lens gap). Activity uses `setBottomRoundedClip`; layout/padding unchanged (decks full edge-to-edge, top bar corner-safe).
+- 272 JVM tests pass; APK built 13:15:41 installed; gallery modes + KB overlay recaptured at 1200x2608 qaMask and refreshed in browser; emulator restored to 1080x2400 normal Game baseline.
+- Commit: rounded corner clip commit after `6cc834b`.
