@@ -2,6 +2,7 @@ package dev.omadesk.config
 
 import dev.omadesk.wm.*
 
+import dev.omadesk.termux.TermuxAutoLaunch
 import dev.omadesk.touchpad.DeckMode
 import dev.omadesk.touchpad.GamepadMath
 import dev.omadesk.touchpad.MotionControls
@@ -71,6 +72,10 @@ data class ConfigSnapshot(
     val touchpadPinchZoom: Boolean = true,
     val touchpadEdgeSwipes: Boolean = true,
     val autoKeyboard: Boolean = false,
+    /** Run console commands in Termux instead of the built-in helper shell. */
+    val termuxShell: Boolean = true,
+    /** Command an interactive Termux shell auto-runs (managed ~/.bashrc block); "" is off. */
+    val termuxAutoLaunch: String = "",
     val panelOff: Boolean = false,
     val dockDnd: Boolean = false,
     val fullScale: Boolean = true,
@@ -158,6 +163,8 @@ object Config {
         fields["touchpadPinchZoom"] = c.touchpadPinchZoom
         fields["touchpadEdgeSwipes"] = c.touchpadEdgeSwipes
         fields["autoKeyboard"] = c.autoKeyboard
+        fields["termuxShell"] = c.termuxShell
+        fields["termuxAutoLaunch"] = TermuxAutoLaunch.sanitizeCommand(c.termuxAutoLaunch)
         fields["panelOff"] = c.panelOff
         fields["dockDnd"] = c.dockDnd
         fields["fullScale"] = c.fullScale
@@ -294,6 +301,8 @@ object Config {
             touchpadPinchZoom = bool("touchpadPinchZoom", base.touchpadPinchZoom),
             touchpadEdgeSwipes = bool("touchpadEdgeSwipes", base.touchpadEdgeSwipes),
             autoKeyboard = bool("autoKeyboard", base.autoKeyboard),
+            termuxShell = bool("termuxShell", base.termuxShell),
+            termuxAutoLaunch = TermuxAutoLaunch.sanitizeCommand(string("termuxAutoLaunch", base.termuxAutoLaunch)),
             panelOff = bool("panelOff", base.panelOff),
             dockDnd = bool("dockDnd", base.dockDnd),
             fullScale = bool("fullScale", base.fullScale),

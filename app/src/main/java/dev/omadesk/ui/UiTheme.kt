@@ -135,7 +135,7 @@ fun Appear(origin: TransformOrigin = TransformOrigin(0.5f, 1f), content: @Compos
     ) { content() }
 }
 
-enum class Icon { Wifi, Bluetooth, Phone, Camera, Record, Volume, Gear, Prev, Play, Next, Search, Globe, Equals, Layout, Dock, Moon }
+enum class Icon { Wifi, Bluetooth, Phone, Camera, Record, Volume, Gear, Prev, Play, Next, Search, Globe, Equals, Layout, Dock, Moon, Terminal }
 
 /** Small line icons drawn in code, so they stay crisp at any density and need no assets. */
 @Composable
@@ -218,6 +218,11 @@ fun Glyph(icon: Icon, color: Color, size: Dp = 18.dp) = Canvas(Modifier.size(siz
             )
         }
         Icon.Search -> { drawCircle(color, w * 0.28f, Offset(w * 0.43f, h * 0.43f), style = st); line(0.64f, 0.64f, 0.88f, 0.88f) }
+        Icon.Terminal -> {
+            // `>_`: the shell prompt, drawn as a chevron plus a short underscore.
+            line(0.18f, 0.26f, 0.44f, 0.5f); line(0.44f, 0.5f, 0.18f, 0.74f)
+            line(0.54f, 0.74f, 0.82f, 0.74f)
+        }
     }
 }
 

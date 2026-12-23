@@ -16,6 +16,7 @@ Omadesk (`dev.omadesk`) is a rootless tiling desktop for external monitors on Xi
 - **`Adb` & `ShizukuBridge`:** provisions `WRITE_SECURE_SETTINGS`, desktop flags, and `omadesk_shell`
   from the phone via Shizuku/Shizuku-Next Binder or loopback Wireless debugging (`PairingService`).
 - **Remote Play (`dev.omadesk.remote`):** optional foreground `RemoteHostService` (non-exported, `specialUse`) runs a Ktor CIO HTTP/WebSocket server on `0.0.0.0:8787` serving the pure-HTML/JS controller from `assets/remote/` (`/join#<payload>` link/QR; gamepad screen mirrors the in-app touchpad Gamepad deck 1:1, topbar removed in favor of a bay HUD + center Leave, and dynamic `/theme.css` follows the active Omadesk theme). Links carry an ephemeral session/ticket in the URL fragment only; browser↔host frames use pure-JS (`@noble` vendored `/vendor.js` for plain-HTTP LAN origins) ↔ JCA P-256 ECDH + HKDF-SHA256 + AES-256-GCM, and every join needs host approval (SAS). Approved remote gamepads get helper `uinput` slots 1..7 (`GamepadHub`/`GamepadRemoteSlot`-style per-slot process); `view`/`pointer` roles are read-only/mouse; disconnect/kick/stop/lock neutralizes input. Optional in-process OpenTunnel HTTPS link (`RemoteTunnel`) is explicit opt-in only; `RemoteHost` is the UI-facing state/control singleton.
+- **Termux & CLI harnesses (`dev.omadesk.termux`, `settings/TermuxUi.kt`):** optional Termux integration for the Quake console: commands run via Termux `RUN_COMMAND` (`TermuxBridge`, permission `com.termux.permission.RUN_COMMAND`, requires Termux `allow-external-apps=true`) with helper-shell fallback; there is no harness installer/catalog — the user installs CLI tools themselves inside Termux, `Super+Enter` opens Terminal, `Super+Ctrl+Enter`/System menu opens a fixed CLI launcher, and **Auto-launch in Termux** writes a managed interactive-only block into `~/.bashrc` (`assets/termux/omadesk-auto-launch.sh`, `TermuxAutoLaunch`) for commands such as `fastfetch` or `opencode`.
 
 ## Swarm Chat Room
 
@@ -33,6 +34,7 @@ Read the matching guide in `agents/skills/` **before** editing files in that are
 - [Device & Emulator Testing](agents/skills/device-testing.md) — `-PomadeskAbis=x86_64`, `scrcpy --new-display`, `emu-chord.sh`, `dbg`, `od`, `probe.sh`
 - [Releases & Signing](agents/skills/release.md) — keystore, Gradle properties, GitHub secrets, `scripts/release.sh`, `.github/workflows/release.yml`
 - [Remote Play](agents/skills/remote-play.md) — `dev.omadesk.remote`, Ktor server/WS handshake, crypto, link/QR, helper remote slots, browser client, optional OpenTunnel, QA harness
+- [Termux & Auto-launch](agents/skills/termux.md) — `dev.omadesk.termux`, RUN_COMMAND bridge, Quake console shell, auto-launch settings/shortcuts
 
 ## Hard Invariants
 
@@ -70,8 +72,10 @@ Kotlin is 2.2.20 (required by the pinned JavaSteam jars). Release builds default
 | `app/src/main/java/dev/omadesk/we/` | Pure Wallpaper Engine import core (`WePaths`, `WeProjectParser`, `WeZip`, `WeMpkg`, `WeLibraryCodec`, limits) + Android `WeStore` (SAF folder/ZIP/`.mpkg`/assets imports, library manifest, `active()`, `importDirectory`) |
 | `app/src/main/java/dev/omadesk/steam/` | Optional Steam QR sign-in + owned Wallpaper Engine Workshop sync (`SteamSync`, encrypted `SteamTokenStore`, `SteamDownloadSupport`/DepotDownloader integration) |
 | `app/src/main/java/dev/omadesk/remote/` | Remote Play host: `RemoteServer` (Ktor CIO HTTP/WS + crypto handshake/approval/roster), `RemoteHost`/`RemoteHostService` (FGS, tunnel, locks), `RemoteInputRouter`, `RemoteLink`/`RemotePad`/`RemoteCrypto`, `RemoteTunnel` (in-process OpenTunnel), manifest service |
+| `app/src/main/java/dev/omadesk/termux/` | Termux integration: `TermuxBridge` (`RUN_COMMAND` intents/permission/result), `TermuxProtocol`/`TermuxResult`, pure `TermuxConsole`/`TermuxAutoLaunch`, console/menu/settings wiring |
+| `app/src/main/assets/remote/` & `app/src/main/assets/termux/` | Browser controller (`index.html`, `app.js`, `style.css`, vendored `vendor.js` + noble license) and the `omadesk-auto-launch.sh` helper written to Termux's `~/.bashrc`; no external runtime resources or bundled harnesses |
 | `app/src/main/jniLibs/` & `third_party/` | Prebuilt 16 KiB-aligned `libapolline_android.so` (arm64-v8a, x86_64) + vendored MIT/Apache `apolline-scene` source/wrapper and pinned MIT JavaSteam jars/licenses; rebuild with `scripts/build-apolline-android.sh` |
-| `app/src/main/java/dev/omadesk/settings/` | Phone settings & 2-step onboarding UI: `SettingsScreen`, `SetupGuide`, `KeymapScreen`, `SettingsComponents`, `WeWallpaperUi`, `SteamUi`, `RemotePlayUi` |
+| `app/src/main/java/dev/omadesk/settings/` | Phone settings & 2-step onboarding UI: `SettingsScreen`, `SetupGuide`, `KeymapScreen`, `SettingsComponents`, `WeWallpaperUi`, `SteamUi`, `RemotePlayUi`, `TermuxUi` |
 | `app/src/main/java/dev/omadesk/touchpad/` | Phone trackpad, keyboard & gamepad: `PadView`, `TouchpadDecks`, `TouchpadTuningOverlay`, `TouchpadMath`, `TouchpadDefaults` (startup orientation/default decks), `LandscapeKeyboard`, `GamepadMath`, `GamepadView` |
 | `app/src/main/java/dev/omadesk/adb/` | On-device provisioning: `Adb`, `AdbSupport`, `WirelessPortFinder`, `ShizukuBridge` |
 | `app/src/main/java/dev/omadesk/config/` | Persistence & config: `Prefs`, `Sys`, `Apps`, `AppIcon`, `Search`, `Keymap`, `Rules`, `Config`, `ConfigStore` |

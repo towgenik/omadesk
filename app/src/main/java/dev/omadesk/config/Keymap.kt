@@ -55,6 +55,7 @@ data class Chord(
     companion object {
         fun decode(s: String): Chord? {
             val key = s.substringBefore(':').toIntOrNull() ?: return null
+            if (key <= 0) return null // keyCodes are positive; 0 can never match a real key
             val mask = s.substringAfter(':', "").toIntOrNull() ?: return null
             return Chord(key, meta = mask and 1 != 0, shift = mask and 2 != 0, ctrl = mask and 4 != 0, alt = mask and 8 != 0)
         }
@@ -97,6 +98,8 @@ object Keymap {
     const val RECORD = "record"
     const val OVERVIEW = "overview"
     const val QUAKE = "quake"
+    const val TERMINAL = "terminal"
+    const val HARNESS = "harness"
     const val QUICK = "quick-settings"
     const val SELECT_ALL = "select-all"
     const val COPY = "copy"
@@ -224,6 +227,8 @@ object Keymap {
 
         // ---- panels, style and toggles ----
         add(KeyBinding(KeyEvent.KEYCODE_GRAVE, QUAKE, "Quake console"))
+        add(KeyBinding(KeyEvent.KEYCODE_ENTER, TERMINAL, "Terminal (Termux)"))
+        add(KeyBinding(KeyEvent.KEYCODE_ENTER, HARNESS, "CLI launcher", ctrl = true))
         add(KeyBinding(KeyEvent.KEYCODE_A, QUICK, "Quick settings", ctrl = true))
         add(KeyBinding(KeyEvent.KEYCODE_COMMA, NOTIFICATIONS, "Notifications"))
         add(KeyBinding(KeyEvent.KEYCODE_COMMA, CLEAR_NOTIFICATIONS, "Clear notifications", shift = true))
@@ -282,13 +287,8 @@ object Keymap {
     @Volatile private var cache: Cache? = null
 
     private fun buildCache(raw: String): Cache {
-        val over = raw.split(',').mapNotNull { entry ->
-            val i = entry.indexOf('=')
-            if (i <= 0) return@mapNotNull null
-            Chord.decode(entry.substring(i + 1))?.let { entry.substring(0, i) to it }
-        }.toMap()
-        val eff = if (over.isEmpty()) bindings else bindings.map { b -> over[b.id]?.let(b::with) ?: b }
-        return Cache(raw, over, eff)
+        val resolved = resolveKeyOverrides(raw)
+        return Cache(raw, resolved.overrides, resolved.effective)
     }
 
     private fun ensureCache(): Cache {
@@ -419,4 +419,37 @@ object Keymap {
         else -> KeyEvent.keyCodeToString(key).removePrefix("KEYCODE_")
             .replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() }
     }
+}
+
+/** A validated override map and the binding table it produces. */
+internal data class ResolvedOverrides(val overrides: Map<String, Chord>, val effective: List<KeyBinding>)
+
+/**
+ * Parse the stored `id=key:mask` override string against [table].
+ *
+ * An entry is dropped when it names an unknown binding, when its chord is the default of any
+ * binding (an imported configuration must never silently shadow Super+Enter, Super+Ctrl+Enter or
+ * anything else), or when another override already claimed the chord. Ties are resolved in table
+ * order, the same order [Keymap.match] dispatches in.
+ */
+internal fun resolveKeyOverrides(raw: String, table: List<KeyBinding> = Keymap.bindings): ResolvedOverrides {
+    val byId = table.associateBy { it.id }
+    val defaults = table.map { it.chord() }.toHashSet()
+    val parsed = LinkedHashMap<String, Chord>()
+    for (entry in raw.split(',')) {
+        val i = entry.indexOf('=')
+        if (i <= 0) continue
+        val id = entry.substring(0, i)
+        if (id !in byId) continue
+        val chord = Chord.decode(entry.substring(i + 1)) ?: continue
+        parsed[id] = chord
+    }
+    val accepted = LinkedHashMap<String, Chord>()
+    for (b in table) {
+        val chord = parsed[b.id] ?: continue
+        if (chord in defaults) continue
+        if (accepted.values.any { it == chord }) continue
+        accepted[b.id] = chord
+    }
+    return ResolvedOverrides(accepted, table.map { b -> accepted[b.id]?.let(b::with) ?: b })
 }

@@ -57,7 +57,9 @@ All shortcuts below match the built-in `Keymap` defaults. `Super` is the Meta / 
 
 | Keys | Action |
 | --- | --- |
-| `Super+\`` | Toggle Quake console |
+| `Super+\`` | Toggle Quake console (one-shot command runner; runs in Termux when enabled) |
+| `Super+Enter` | Terminal (opens Termux on the monitor; the console explains setup if Termux is missing) |
+| `Super+Ctrl+Enter` | CLI launcher (pick a CLI agent to run interactively in Termux) |
 | `Super+Ctrl+T` | Cycle / pick theme |
 | `Super+Ctrl+W` / `Super+Ctrl+Space` | Cycle wallpaper |
 | `Super+/` / `Super+Alt+/` | Interface size up / down |

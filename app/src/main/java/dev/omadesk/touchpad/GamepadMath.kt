@@ -395,6 +395,42 @@ fun analogTrackpadReplacesLeft(analogTrackpad: Int): Boolean =
 fun analogTrackpadReplacesRight(analogTrackpad: Int): Boolean =
     analogTrackpad == 2 || analogTrackpad == 3
 
+/**
+ * Touch roles shared by the gamepad touch engine and pure hit-testing. A role is held by at
+ * most one pointer (trackpad zones and the face cluster allow two), so multiple pointers can
+ * own independent controls at the same time.
+ */
+object GamepadRole {
+    const val NONE = 0
+    const val LS = 1
+    const val RS = 2
+    const val DPAD = 3
+    const val FACE = 4
+    const val L1 = 5
+    const val R1 = 6
+    const val L2 = 7
+    const val R2 = 8
+    const val L3 = 9
+    const val R3 = 10
+    const val SELECT = 11
+    const val START = 12
+    const val GUIDE = 13
+    const val MINI_PAD = 14
+    const val TOP_BACK = 16
+    const val TOP_SETTINGS = 17
+    const val LEFT_PAD = 20
+    const val RIGHT_PAD = 21
+
+    /** One past the highest role id; held-role count tables are sized with this. */
+    const val COUNT = 22
+
+    /** Maximum simultaneous pointers owned by one trackpad zone or the face cluster. */
+    const val ZONE_MAX_POINTERS = 2
+
+    /** Every role that owns a [GamepadTrackpad] gesture model. */
+    val TRACKPAD = intArrayOf(MINI_PAD, LEFT_PAD, RIGHT_PAD)
+}
+
 data class GamepadLayout(
     val x0: Float,
     val y0: Float,
@@ -474,7 +510,11 @@ data class GamepadLayout(
             val xSecL = x0 + 0.72f * s
             val xSecR = x0 + w - 0.72f * s
             val ySec = y0 + h - 0.035f * s - rSec
-            val yPri = maxOf(y0 + 0.375f * s + 0.025f * s + rPri, ySec - 0.30f * s)
+            // Primary wings sit at 0.56s (reference 2608x1200: y=672, 66 px above the old
+            // 0.615s) so the big stick and ABXY cluster land in the natural thumb zone. The
+            // ySec guard preserves the 0.085s edge gap to the secondary circles on short
+            // viewports, where 0.50s would otherwise crowd or cross them.
+            val yPri = maxOf(y0 + 0.50f * s, ySec - 0.30f * s)
             val leftPri = Circle2(xPriL, yPri, rPri)
             val leftSec = Circle2(xSecL, ySec, rSec)
             val rightPri = Circle2(xPriR, yPri, rPri)
@@ -538,20 +578,69 @@ data class GamepadLayout(
                 Rect2(b.r - tw - 0.015f * s, b.t + 0.015f * s, b.r - 0.015f * s, b.t + 0.015f * s + th)
             } else null
 
-            // Relocated single control row directly under the bay: L3, Back/KB, Settings/SET,
-            // Select, Guide/Home, Start, R3 with equal gaps and exact per-button widths.
-            val rowTop = y0 + 0.40f * s
-            val rowBottom = rowTop + 0.10f * s
+            // Control row. With the center bay present: one seven-button row directly under
+            // it (L3, Back/KB, Settings/SET, Select, Guide/Home, Start, R3) with equal gaps and
+            // exact per-button widths. With the bay absent there is no surface to sit under,
+            // so the five meta buttons reclaim the vacated top-center band and L3/R3 tuck in
+            // above their primary wings instead of hugging a cramped empty center.
             val rowGap = 0.028f * s
-            val rowWidth = 0.873f * s
-            val rowLeft = x0 + (w - rowWidth) * 0.5f
-            val rowFracs = floatArrayOf(0.09f, 0.14f, 0.115f, 0.09f, 0.09f, 0.09f, 0.09f)
-            var rowX = rowLeft
-            val rowRects = Array(rowFracs.size) { i ->
-                val bw = rowFracs[i] * s
-                val r = Rect2(rowX, rowTop, rowX + bw, rowBottom)
-                rowX += bw + rowGap
-                r
+            val l3Rect: Rect2
+            val r3Rect: Rect2
+            val backBtn: Rect2
+            val settingsBtn: Rect2
+            val selectRect: Rect2
+            val guideRect: Rect2
+            val startRect: Rect2
+            if (centerBay == null) {
+                // Five meta buttons centered in the old bay band (y 0.165s..0.265s, i.e.
+                // center 0.215s) with the same widths/gaps as the small row buttons.
+                val metaFracs = floatArrayOf(0.14f, 0.115f, 0.09f, 0.09f, 0.09f)
+                val metaWidth = metaFracs.sum() * s + rowGap * (metaFracs.size - 1)
+                val metaTop = y0 + 0.165f * s
+                val metaBottom = metaTop + 0.10f * s
+                var metaX = x0 + (w - metaWidth) * 0.5f
+                val meta = Array(metaFracs.size) { i ->
+                    val bw = metaFracs[i] * s
+                    val r = Rect2(metaX, metaTop, metaX + bw, metaBottom)
+                    metaX += bw + rowGap
+                    r
+                }
+                backBtn = meta[0]
+                settingsBtn = meta[1]
+                selectRect = meta[2]
+                guideRect = meta[3]
+                startRect = meta[4]
+                // L3/R3 sit in the open playfield between the meta row and the primary wells,
+                // symmetric at 29% / 71% of the width (x 0.29w / 0.71w), centered at y 0.30s.
+                // 0.10s square buttons: clear of the meta row/shoulders and far from the
+                // primary circles horizontally, so they read as two deliberate targets.
+                val sideW = 0.10f * s
+                val sideH = 0.10f * s
+                val sideCy = y0 + 0.30f * s
+                val l3Cx = x0 + 0.29f * w
+                val r3Cx = x0 + 0.71f * w
+                l3Rect = Rect2(l3Cx - sideW * 0.5f, sideCy - sideH * 0.5f, l3Cx + sideW * 0.5f, sideCy + sideH * 0.5f)
+                r3Rect = Rect2(r3Cx - sideW * 0.5f, sideCy - sideH * 0.5f, r3Cx + sideW * 0.5f, sideCy + sideH * 0.5f)
+            } else {
+                val rowTop = y0 + 0.40f * s
+                val rowBottom = rowTop + 0.10f * s
+                val rowWidth = 0.873f * s
+                val rowLeft = x0 + (w - rowWidth) * 0.5f
+                val rowFracs = floatArrayOf(0.09f, 0.14f, 0.115f, 0.09f, 0.09f, 0.09f, 0.09f)
+                var rowX = rowLeft
+                val rowRects = Array(rowFracs.size) { i ->
+                    val bw = rowFracs[i] * s
+                    val r = Rect2(rowX, rowTop, rowX + bw, rowBottom)
+                    rowX += bw + rowGap
+                    r
+                }
+                l3Rect = rowRects[0]
+                backBtn = rowRects[1]
+                settingsBtn = rowRects[2]
+                selectRect = rowRects[3]
+                guideRect = rowRects[4]
+                startRect = rowRects[5]
+                r3Rect = rowRects[6]
             }
 
             // Analog-as-trackpad: a real rounded trackpad rectangle centered on the replaced
@@ -579,13 +668,13 @@ data class GamepadLayout(
                 l1Rect = l1Rect,
                 r1Rect = r1Rect,
                 r2Rect = r2Rect,
-                l3Rect = rowRects[0],
-                r3Rect = rowRects[6],
-                selectRect = rowRects[3],
-                guideRect = rowRects[4],
-                startRect = rowRects[5],
-                backBtn = rowRects[1],
-                settingsBtn = rowRects[2],
+                l3Rect = l3Rect,
+                r3Rect = r3Rect,
+                selectRect = selectRect,
+                guideRect = guideRect,
+                startRect = startRect,
+                backBtn = backBtn,
+                settingsBtn = settingsBtn,
                 centerBay = centerBay,
                 bayToggleRect = bayToggleRect,
                 leftStick = leftStick,
@@ -603,6 +692,93 @@ data class GamepadLayout(
             )
         }
     }
+}
+
+/**
+ * Pure layout hit-testing in the exact priority order used by the touch engine: top meta
+ * buttons, shoulders/triggers, control row, center and analog trackpads, then the four wing
+ * controls with a Voronoi tie-break between adjacent wings.
+ *
+ * [held] is a role -> active-pointer-count table (size [GamepadRole.COUNT]) so a second
+ * pointer is routed while the first one is held: a control already saturated by a held
+ * pointer is skipped instead of swallowing the new touch. Returns a [GamepadRole].
+ */
+fun hitTestGamepadRole(
+    l: GamepadLayout,
+    dpad: DpadGeometry,
+    x: Float,
+    y: Float,
+    miniPadEnabled: Boolean,
+    held: IntArray,
+    topPad: Float = 0f,
+    shoulderPad: Float = 0f,
+    buttonPad: Float = 0f,
+): Int {
+    fun heldCount(role: Int): Int = if (role in held.indices) held[role] else 0
+    fun isHeld(role: Int): Boolean = heldCount(role) > 0
+
+    // 1. Top meta row: Back/KB and Settings/SET (ignore a second finger on a held button).
+    if (l.backBtn.contains(x, y, topPad)) {
+        return if (isHeld(GamepadRole.TOP_BACK)) GamepadRole.NONE else GamepadRole.TOP_BACK
+    }
+    if (l.settingsBtn.contains(x, y, topPad)) {
+        return if (isHeld(GamepadRole.TOP_SETTINGS)) GamepadRole.NONE else GamepadRole.TOP_SETTINGS
+    }
+
+    // 2. Shoulders & triggers (generous top bevel hit).
+    if (l.l2Rect.contains(x, y, shoulderPad) && !isHeld(GamepadRole.L2)) return GamepadRole.L2
+    if (l.l1Rect.contains(x, y, shoulderPad) && !isHeld(GamepadRole.L1)) return GamepadRole.L1
+    if (l.r1Rect.contains(x, y, shoulderPad) && !isHeld(GamepadRole.R1)) return GamepadRole.R1
+    if (l.r2Rect.contains(x, y, shoulderPad) && !isHeld(GamepadRole.R2)) return GamepadRole.R2
+
+    // 3. Control row stick clicks & meta buttons.
+    if (l.l3Rect.contains(x, y, buttonPad) && !isHeld(GamepadRole.L3)) return GamepadRole.L3
+    if (l.r3Rect.contains(x, y, buttonPad) && !isHeld(GamepadRole.R3)) return GamepadRole.R3
+    if (l.selectRect.contains(x, y, buttonPad) && !isHeld(GamepadRole.SELECT)) return GamepadRole.SELECT
+    if (l.guideRect.contains(x, y, buttonPad) && !isHeld(GamepadRole.GUIDE)) return GamepadRole.GUIDE
+    if (l.startRect.contains(x, y, buttonPad) && !isHeld(GamepadRole.START)) return GamepadRole.START
+
+    // 4. Center middle trackpad bay + analog-as-trackpad zones (two pointers each).
+    if (miniPadEnabled) {
+        val bay = l.centerBay
+        if (bay != null && bay.contains(x, y) && heldCount(GamepadRole.MINI_PAD) < GamepadRole.ZONE_MAX_POINTERS) {
+            return GamepadRole.MINI_PAD
+        }
+    }
+    val leftTp = l.leftTrackpadRect
+    if (leftTp != null && leftTp.contains(x, y)) {
+        return if (heldCount(GamepadRole.LEFT_PAD) < GamepadRole.ZONE_MAX_POINTERS) GamepadRole.LEFT_PAD else GamepadRole.NONE
+    }
+    val rightTp = l.rightTrackpadRect
+    if (rightTp != null && rightTp.contains(x, y)) {
+        return if (heldCount(GamepadRole.RIGHT_PAD) < GamepadRole.ZONE_MAX_POINTERS) GamepadRole.RIGHT_PAD else GamepadRole.NONE
+    }
+
+    // 5. Primary & secondary wing controls (Voronoi tie-break between adjacent wings).
+    val pad = l.capturePad
+    val lsDistSq = l.leftStick.distSq(x, y)
+    val dpDistSq = l.dpad.distSq(x, y)
+    val rsDistSq = l.rightStick.distSq(x, y)
+    val fcDistSq = l.faceCluster.distSq(x, y)
+
+    val leftPadOn = l.leftTrackpadRect != null
+    val rightPadOn = l.rightTrackpadRect != null
+    val inLs = !leftPadOn && !isHeld(GamepadRole.LS) && l.leftStick.contains(x, y, pad)
+    val dpadCapturePad = minOf(l.capturePad, l.dpad.r * 0.12f)
+    val inDp = !isHeld(GamepadRole.DPAD) && dpad.hitTest(x, y, dpadCapturePad)
+    if (inLs && inDp) return if (lsDistSq <= dpDistSq) GamepadRole.LS else GamepadRole.DPAD
+    if (inLs) return GamepadRole.LS
+    if (inDp) return GamepadRole.DPAD
+
+    // A replaced analog stick never participates in stick/face/dpad routing.
+    val inRs = !rightPadOn && !isHeld(GamepadRole.RS) && l.rightStick.contains(x, y, pad)
+    // The face cluster allows up to two simultaneous pointers for claw grip.
+    val inFc = heldCount(GamepadRole.FACE) < GamepadRole.ZONE_MAX_POINTERS && l.faceCluster.contains(x, y, pad)
+    if (inRs && inFc) return if (rsDistSq <= fcDistSq) GamepadRole.RS else GamepadRole.FACE
+    if (inFc) return GamepadRole.FACE
+    if (inRs) return GamepadRole.RS
+
+    return GamepadRole.NONE
 }
 
 data class StickSample(

@@ -2,6 +2,7 @@ package dev.omadesk.config
 
 import dev.omadesk.wm.*
 
+import dev.omadesk.termux.TermuxAutoLaunch
 import dev.omadesk.touchpad.DeckMode
 import dev.omadesk.touchpad.GamepadMath
 import dev.omadesk.touchpad.HapticsPolicy
@@ -450,6 +451,25 @@ object Prefs {
     var shellHistory: List<String>
         get() = (sp.getString("shellHistory", "") ?: "").split('\n').filter { it.isNotEmpty() }
         set(v) = persist { putString("shellHistory", v.joinToString("\n")) }
+
+    /** Run console commands in Termux; off means the built-in helper shell. */
+    var termuxShell: Boolean
+        get() = sp.getBoolean("termuxShell", true)
+        set(v) = persist { putBoolean("termuxShell", v) }
+
+    /**
+     * Command an interactive Termux shell runs on start, written by the user's explicit Apply into
+     * a managed `~/.bashrc` block; "" is off. Invalid values (newlines, control characters, more
+     * than [TermuxAutoLaunch.MAX_COMMAND_LENGTH] chars) read and write as "".
+     */
+    var termuxAutoLaunch: String
+        get() = TermuxAutoLaunch.sanitizeCommand(sp.getString("termuxAutoLaunch", "") ?: "")
+        set(v) = persist { putString("termuxAutoLaunch", TermuxAutoLaunch.sanitizeCommand(v)) }
+
+    /** The console's first-run Termux hint has been shown. */
+    var termuxTipSeen: Boolean
+        get() = sp.getBoolean("termuxTipSeen", false)
+        set(v) = persist { putBoolean("termuxTipSeen", v) }
 
     /** Shortcut overrides as `id=key:mods` pairs; the keymap reads and writes them. */
     var keyOverrides: String

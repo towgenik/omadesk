@@ -48,6 +48,8 @@ class ConfigTest {
         touchpadPinchZoom = false,
         touchpadEdgeSwipes = false,
         autoKeyboard = true,
+        termuxShell = false,
+        termuxAutoLaunch = "fastfetch",
         panelOff = true,
         dockDnd = true,
         fullScale = false,
@@ -263,6 +265,60 @@ class ConfigTest {
         assertEquals(true, Config.decode("""{"version":1,"rules":[{"pkg":"a","fullscreen":true}]}""").rules.single().fullscreen)
         assertThrows(IllegalArgumentException::class.java) {
             Config.decode("""{"version":1,"rules":[{"pkg":"a","fullscreen":"yes"}]}""")
+        }
+    }
+
+    @Test fun termuxShellRoundTripsAndStaysBackwardCompatible() {
+        val encoded = Config.encode(snapshot)
+        assertTrue("\"termuxShell\"" in encoded)
+        assertEquals(false, Config.decode(encoded).termuxShell)
+
+        // Default when the key is absent (an older export).
+        assertEquals(true, Config.decode("""{"version":1}""").termuxShell)
+
+        // A missing key keeps the running base value.
+        assertEquals(
+            false,
+            Config.decode("""{"version":1}""", ConfigSnapshot(termuxShell = false)).termuxShell,
+        )
+
+        // Wrong types are still configuration errors.
+        assertThrows(IllegalArgumentException::class.java) { Config.decode("""{"version":1,"termuxShell":"yes"}""") }
+    }
+
+    @Test fun termuxAutoLaunchRoundTripsSanitizesAndStaysBackwardCompatible() {
+        val encoded = Config.encode(snapshot)
+        assertTrue("\"termuxAutoLaunch\"" in encoded)
+        assertEquals("fastfetch", Config.decode(encoded).termuxAutoLaunch)
+
+        // Missing key: default, or the running base value (also sanitized).
+        assertEquals("", Config.decode("""{"version":1}""").termuxAutoLaunch)
+        assertEquals(
+            "opencode",
+            Config.decode("""{"version":1}""", ConfigSnapshot(termuxAutoLaunch = "opencode")).termuxAutoLaunch,
+        )
+        assertEquals(
+            "",
+            Config.decode("""{"version":1}""", ConfigSnapshot(termuxAutoLaunch = "bad\ncommand")).termuxAutoLaunch,
+        )
+
+        // Valid commands survive; a newline, a control char or >256 chars sanitizes to "".
+        assertEquals(
+            "clear && fastfetch | head -5",
+            Config.decode("""{"version":1,"termuxAutoLaunch":"clear && fastfetch | head -5"}""").termuxAutoLaunch,
+        )
+        assertEquals("fastfetch", Config.decode("""{"version":1,"termuxAutoLaunch":"  fastfetch  "}""").termuxAutoLaunch)
+        for (bad in listOf("a\\nb", "a\\tb", "x".repeat(257))) {
+            assertEquals("", Config.decode("""{"version":1,"termuxAutoLaunch":"$bad"}""").termuxAutoLaunch)
+        }
+        assertEquals("", Config.decode("""{"version":1,"termuxAutoLaunch":""}""").termuxAutoLaunch)
+        // encode() never writes a value the decoder would reject.
+        assertTrue(
+            "\"termuxAutoLaunch\": \"\"" in
+                Config.encode(ConfigSnapshot(termuxAutoLaunch = "bad\ncommand")),
+        )
+        assertThrows(IllegalArgumentException::class.java) {
+            Config.decode("""{"version":1,"termuxAutoLaunch":3}""")
         }
     }
 

@@ -21,3 +21,8 @@ Omadesk provisions `WRITE_SECURE_SETTINGS`, enables Android desktop flags, activ
 ## Hard Invariant
 
 - **Do not touch `moe.shizuku.*`:** Keep `app/src/main/aidl/moe/shizuku/server/{IRemoteProcess,IShizukuApplication,IShizukuService}.aidl` and `BinderContainer.java` package names, Parcelable contracts, and method signatures unmodified. Verify pure logic changes with `./gradlew :app:testDebugUnitTest` (`AdbSupportTest`).
+
+## Termux ADB (separate from Omadesk's pairing)
+
+- Termux can run its own `adb` (`pkg install android-tools`) and pair with this phone's **Wireless debugging** using keys stored in Termux's home (`~/.android`). It is independent of Omadesk's `Adb`/`PairingService` and of `omadesk_shell`: Termux's adb works even when Omadesk's helper is offline, and revoking Termux's key under *Developer options → Wireless debugging → Paired devices* does not affect Omadesk.
+- Omadesk's only Termux-related permission is `com.termux.permission.RUN_COMMAND` (grant with `pm grant dev.omadesk com.termux.permission.RUN_COMMAND` from adb or the helper console `!`); do not conflate it with `WRITE_SECURE_SETTINGS` or Termux's own adb authorization.

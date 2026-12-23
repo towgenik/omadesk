@@ -55,6 +55,8 @@ object ConfigStore {
         touchpadPinchZoom = Prefs.touchpadPinchZoom,
         touchpadEdgeSwipes = Prefs.touchpadEdgeSwipes,
         autoKeyboard = Prefs.autoKeyboard,
+        termuxShell = Prefs.termuxShell,
+        termuxAutoLaunch = Prefs.termuxAutoLaunch,
         panelOff = Prefs.panelOff,
         dockDnd = Prefs.dockDnd,
         fullScale = Prefs.fullScale,
@@ -164,6 +166,8 @@ object ConfigStore {
         Prefs.touchpadPinchZoom = c.touchpadPinchZoom
         Prefs.touchpadEdgeSwipes = c.touchpadEdgeSwipes
         Prefs.autoKeyboard = c.autoKeyboard
+        Prefs.termuxShell = c.termuxShell
+        Prefs.termuxAutoLaunch = c.termuxAutoLaunch
         Prefs.panelOff = c.panelOff
         Prefs.dockDnd = c.dockDnd
         Prefs.fullScale = c.fullScale

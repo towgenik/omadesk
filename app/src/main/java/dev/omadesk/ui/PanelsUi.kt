@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioManager
 import android.os.BatteryManager
+import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -13,6 +14,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.hoverable
@@ -20,6 +22,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -62,12 +66,19 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -368,13 +379,46 @@ private fun quakeColor(kind: QuakeKind) = when (kind) {
     QuakeKind.Input -> C.accent
     QuakeKind.Error -> C.danger
     QuakeKind.Output -> C.text
+    QuakeKind.Meta -> C.dim
+    QuakeKind.Success -> C.ok
+}
+
+/** Small bordered console pill; the shared [Pill] cannot show the danger/accent text+border pairs. */
+@Composable
+private fun ConsolePill(text: String, colour: Color, onClick: () -> Unit) {
+    // These pills are the only way to stop a job or run a setup banner action, so they need to be
+    // real buttons: TalkBack role/onClick semantics, keyboard focus, and a touch target of 44dp
+    // (the flat border stays the whole visual). `indication = null` keeps the console look.
+    Box(
+        Modifier.sizeIn(minWidth = 48.dp, minHeight = 44.dp).border(1.dp, colour)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) { Label(text, 10.sp, colour, FontWeight.Medium, mono = true) }
 }
 
 /** The Quake console: a shell over the desktop, scrollable output above one command line. */
 @Composable
 fun QuakeConsoleContent(desk: Desk) {
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { try { focus.requestFocus() } catch (_: Exception) {} }
+    // Ask for focus when the console opens (and if it is reopened while this composition lives).
+    LaunchedEffect(desk.quakeOpen) {
+        if (!desk.quakeOpen) return@LaunchedEffect
+        withFrameNanos {}
+        try { focus.requestFocus() } catch (_: Exception) {}
+    }
+    // Termux state is not Compose state: while the console is open, re-read it so a permission or
+    // allow-external-apps change made in Settings/Termux updates the chip and banner.
+    LaunchedEffect(desk.quakeOpen) {
+        while (desk.quakeOpen) {
+            delay(3000)
+            if (desk.quakeOpen) desk.refreshTermuxState()
+        }
+    }
     // The field keeps its own selection; Desk holds only the text, so history and submit can replace it.
     var field by remember { mutableStateOf(TextFieldValue(desk.quakeInput)) }
     LaunchedEffect(desk.quakeInput) {
@@ -387,24 +431,114 @@ fun QuakeConsoleContent(desk: Desk) {
         withFrameNanos {}
         scroll.scrollTo(scroll.maxValue)
     }
+    // The running clock: one-second ticks while a job runs, so the header's m:ss stays honest.
+    var now by remember { mutableStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(desk.quakeRunning, desk.quakeStartedAt) {
+        while (desk.quakeRunning) {
+            now = SystemClock.elapsedRealtime()
+            delay(1000)
+        }
+    }
+    // One package-manager read per readiness revision, not per keystroke: the chip and banner share it.
+    val readiness = remember(desk.quakeRevision) { desk.termuxReadiness() }
+    val chip = desk.quakeChip(readiness)
+    val termux = chip == "TERMUX"
+    val banner = desk.quakeBanner(readiness)
     Column(
         Modifier.fillMaxSize().background(C.bg.copy(alpha = 0.95f)).border(1.dp, C.stroke)
+            .onPreviewKeyEvent { e ->
+                if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when {
+                    // Ctrl+C stops waiting for a Termux job, or explains the helper's 15 s cap.
+                    e.key == Key.C && e.isCtrlPressed && desk.quakeRunning -> { desk.quakeStopOrHint(); true }
+                    e.key == Key.L && e.isCtrlPressed -> { desk.quakeClear(); true }
+                    e.key == Key.Escape -> { desk.hideQuake(); true }
+                    else -> false
+                }
+            }
             .padding(horizontal = 14.dp, vertical = 10.dp),
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Label("Console", 11.sp, C.dim, FontWeight.SemiBold)
-            Spacer(Modifier.weight(1f))
-            Label(
-                if (desk.quakeRunning) "running…" else "Esc to close",
-                11.sp, if (desk.quakeRunning) C.accent else C.dim,
-            )
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            // At phone width the full "(helper · up to 15s) 1:32" label would push the Stop
+            // pill out of the window: shorten the label and put the pill on its own line.
+            val compact = maxWidth < 480.dp
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Label("Console", 11.sp, C.dim, FontWeight.SemiBold)
+                Spacer(Modifier.width(8.dp))
+                // Identity chip: which shell runs the next command. Status only, the banner explains it.
+                Box(
+                    Modifier.background(if (termux) C.code else Color.Transparent)
+                        .border(1.dp, if (termux) C.accent else C.stroke)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) { Label(chip, 9.sp, if (termux) C.accent else C.dim, FontWeight.Medium, mono = true) }
+                if (desk.quakeRunning) {
+                    Spacer(Modifier.width(8.dp))
+                    val elapsed = elapsedLabel(now - desk.quakeStartedAt)
+                    val status = when (desk.quakeJob) {
+                        QuakeJob.Helper -> if (compact) "running… helper" else "running… (helper · up to 15s)"
+                        else -> "running…"
+                    }
+                    // The live region holds only the job state: the elapsed clock changes every
+                    // second and would make TalkBack announce it over and over.
+                    Row(
+                        Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Label(
+                            status, 11.sp, C.accent,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        // The m:ss ticker updates every second: keep it out of the accessibility
+                        // tree so the polite live region above is not re-announced constantly.
+                        Label(elapsed, 11.sp, C.accent, modifier = Modifier.clearAndSetSemantics {})
+                    }
+                    if (!compact && desk.quakeStopWaiting != null) {
+                        Spacer(Modifier.width(8.dp))
+                        ConsolePill("Stop waiting", C.danger) { desk.quakeStopOrHint() }
+                    }
+                } else {
+                    Spacer(Modifier.weight(1f))
+                    Label("Esc to close", 11.sp, C.dim)
+                }
+            }
+            if (compact && desk.quakeRunning && desk.quakeStopWaiting != null) {
+                Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End) {
+                    ConsolePill("Stop waiting", C.danger) { desk.quakeStopOrHint() }
+                }
+            }
+        }
+        if (banner != null) {
+            Spacer(Modifier.height(6.dp))
+            Row(
+                Modifier.fillMaxWidth().background(C.code).border(1.dp, C.stroke)
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Label(banner.text, 10.sp, C.dim, modifier = Modifier.weight(1f), mono = true)
+                Spacer(Modifier.width(8.dp))
+                ConsolePill(banner.action, C.accent) { banner.run() }
+            }
         }
         Spacer(Modifier.height(6.dp))
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)) {
-            for (line in desk.quakeLines) {
+            if (desk.quakeLines.isEmpty()) {
+                // Empty-state hint: one-shot commands here, the terminal (and Auto-launch) elsewhere.
+                Label(
+                    "Termux runs one-shot commands. Auto-launch (fastfetch, opencode, …) is in Settings → Termux.",
+                    11.sp, C.dim, mono = true,
+                )
+            }
+            for ((index, line) in desk.quakeLines.withIndex()) {
+                // The final status line of a finished command is announced once; live output while
+                // a job runs is not, or TalkBack would read every streamed line.
+                val announce = !desk.quakeRunning && index == desk.quakeLines.lastIndex &&
+                    line.kind != QuakeKind.Input && line.kind != QuakeKind.Output
                 BasicText(
                     line.text.ifEmpty { " " },
-                    Modifier.fillMaxWidth().padding(vertical = 1.dp),
+                    Modifier.fillMaxWidth().padding(vertical = 1.dp)
+                        .then(if (announce) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier),
                     TextStyle(color = quakeColor(line.kind), fontSize = 12.sp, fontFamily = FontFamily.Monospace),
                 )
             }
@@ -415,14 +549,24 @@ fun QuakeConsoleContent(desk: Desk) {
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            BasicText("$", style = TextStyle(color = C.accent, fontSize = 13.sp, fontFamily = FontFamily.Monospace))
-            Spacer(Modifier.width(8.dp))
-            BasicTextField(
-                field, { v -> field = v; desk.updateQuakeInput(v.text) }, Modifier.weight(1f).focusRequester(focus),
-                singleLine = true,
-                textStyle = TextStyle(color = C.text, fontSize = 13.sp, fontFamily = FontFamily.Monospace),
-                cursorBrush = SolidColor(C.accent),
+            BasicText(
+                "$",
+                style = TextStyle(color = C.accent, fontSize = 13.sp, fontFamily = FontFamily.Monospace),
             )
+            Spacer(Modifier.width(8.dp))
+            Box(Modifier.weight(1f)) {
+                if (field.text.isEmpty()) {
+                    // Visual placeholder only: the field itself carries the accessible name.
+                    Label("command…", 13.sp, C.dim, modifier = Modifier.clearAndSetSemantics {}, mono = true)
+                }
+                BasicTextField(
+                    field, { v -> field = v; desk.updateQuakeInput(v.text) },
+                    Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "Console command" },
+                    singleLine = true,
+                    textStyle = TextStyle(color = C.text, fontSize = 13.sp, fontFamily = FontFamily.Monospace),
+                    cursorBrush = SolidColor(C.accent),
+                )
+            }
         }
     }
 }

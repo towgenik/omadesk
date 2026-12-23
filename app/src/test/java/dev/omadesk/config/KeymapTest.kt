@@ -53,6 +53,11 @@ class KeymapTest {
         for (c in samples) {
             assertEquals(c, Chord.decode(c.encode()))
         }
+        // A chord without a real key can never match a KeyEvent, so it is not accepted as an override.
+        assertNull(Chord.decode("0:1"))
+        assertNull(Chord.decode("-1:1"))
+        assertNull(Chord.decode(""))
+        assertNull(Chord.decode("abc"))
     }
 
     @Test
@@ -82,6 +87,48 @@ class KeymapTest {
         assertEquals("Esc", Keymap.keyName(KeyEvent.KEYCODE_ESCAPE))
         assertEquals("Print", Keymap.keyName(KeyEvent.KEYCODE_SYSRQ))
         assertEquals("Super + Backspace", Keymap.label(Chord(KeyEvent.KEYCODE_DEL, meta = true)))
+    }
+
+    @Test
+    fun terminalAndHarnessDefaultsExist() {
+        val terminal = Keymap.bindings.firstOrNull { it.action == Keymap.TERMINAL }
+        assertNotNull(terminal)
+        assertEquals(KeyEvent.KEYCODE_ENTER, terminal!!.key)
+        assertTrue(terminal.meta && !terminal.ctrl && !terminal.shift && !terminal.alt)
+        assertEquals("Super + Enter", Keymap.label(terminal))
+
+        val harness = Keymap.bindings.firstOrNull { it.action == Keymap.HARNESS }
+        assertNotNull(harness)
+        assertEquals(KeyEvent.KEYCODE_ENTER, harness!!.key)
+        assertTrue(harness.meta && harness.ctrl && !harness.shift && !harness.alt)
+        assertEquals("Super + Ctrl + Enter", Keymap.label(harness))
+
+        // The Help overlay is generated from the same table, so both actions must be listed there.
+        val titles = Keymap.grouped(Keymap.bindings).map { it.title }
+        assertTrue("Terminal (Termux)" in titles)
+        assertTrue("CLI launcher" in titles)
+    }
+
+    @Test
+    fun importedOverridesCannotShadowADefaultShortcut() {
+        val terminal = Keymap.bindings.first { it.action == Keymap.TERMINAL }
+        val copy = Keymap.bindings.first { it.action == Keymap.COPY }
+        val shadow = Chord(terminal.key, meta = true)
+        val rejected = resolveKeyOverrides("${copy.id}=${shadow.encode()}")
+        assertEquals(emptyMap<String, Chord>(), rejected.overrides)
+        assertEquals(Keymap.bindings, rejected.effective)
+
+        val free = Chord(KeyEvent.KEYCODE_F12, meta = true, ctrl = true, alt = true, shift = true)
+        val accepted = resolveKeyOverrides("${copy.id}=${free.encode()}")
+        assertEquals(mapOf(copy.id to free), accepted.overrides)
+        assertEquals(free, accepted.effective.first { it.id == copy.id }.chord())
+
+        // Two overrides claiming one chord: the earlier binding in the table keeps it.
+        val cut = Keymap.bindings.first { it.action == Keymap.CUT }
+        val collide = resolveKeyOverrides("${copy.id}=${free.encode()},${cut.id}=${free.encode()}")
+        assertEquals(setOf(copy.id), collide.overrides.keys)
+        assertEquals(free, collide.effective.first { it.id == copy.id }.chord())
+        assertEquals(Keymap.bindings.first { it.id == cut.id }.chord(), collide.effective.first { it.id == cut.id }.chord())
     }
 
     @Test

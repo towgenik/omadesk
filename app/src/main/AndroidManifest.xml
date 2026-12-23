@@ -19,11 +19,16 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
+    <!-- Termux RUN_COMMAND client permission (dangerous; the user grants it in Settings). -->
+    <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
 
     <queries>
         <intent>
             <action android:name="android.service.wallpaper.WallpaperService" />
         </intent>
+        <!-- Package visibility for Termux external command execution on Android 11+. -->
+        <package android:name="com.termux" />
+        <package android:name="com.termux.debug" />
     </queries>
 
     <application
@@ -175,5 +180,11 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
+
+        <!-- Receives Termux RUN_COMMAND results through an explicit one-shot PendingIntent.
+             Non-exported: only Omadesk itself (the PendingIntent creator) can send to it. -->
+        <receiver
+            android:name=".termux.TermuxResultReceiver"
+            android:exported="false" />
     </application>
 </manifest>

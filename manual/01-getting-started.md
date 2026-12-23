@@ -6,6 +6,7 @@
 - **Display:** An external monitor connected directly via USB-C or through a USB-C dock/hub.
 - **Wi-Fi:** Needed during initial Wireless debugging setup and once after each phone reboot so Omadesk can restart its helper (unless you use Shizuku).
 - **Optional Xiaomi setting:** *USB debugging (Security settings)* in Developer options (requires a Mi account). Omadesk only asks for it if HyperOS denies the `WRITE_SECURE_SETTINGS` permission grant.
+- **Optional Termux:** install [Termux](https://f-droid.org/packages/com.termux/) (F-Droid/GitHub build) if you want the desktop console to run commands in Termux, a Terminal window on the monitor, the CLI launcher for AI coding agents such as OpenCode, Claude Code, Codex, Grok or Pi, or an auto-launch command when Termux starts. See [Termux Shell & Auto-launch](08-termux-and-cli-harnesses.md); Omadesk works without it and falls back to its built-in helper shell.
 
 ## Install
 

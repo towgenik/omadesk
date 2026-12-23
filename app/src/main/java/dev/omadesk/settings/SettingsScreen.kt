@@ -931,6 +931,8 @@ fun SettingsScreen(
 
             RemotePlayCard()
 
+            TermuxCard()
+
             Card("Behaviour") {
                 Toggle("Do not disturb while docked", "Silences the phone while a monitor is connected and turns it back when you unplug.", dockDnd) {
                     dockDnd = it; Prefs.dockDnd = it

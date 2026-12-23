@@ -22,12 +22,20 @@ import dev.omadesk.ui.Themes
 import dev.omadesk.wallpaper.LiveStyle
 import kotlin.math.abs
 
-fun Desk.toggleMenu() = if (menuOpen) hideMenu() else showMenu()
+fun Desk.toggleMenu() {
+    // The press that closed the menu (outside touch at DOWN) must not reopen it at UP.
+    if (consumeOutsideDismiss(OutsideChannel.MENU)) { hideMenu(); return }
+    if (menuOpen) hideMenu() else showMenu()
+}
 
-fun Desk.toggleApps() = if (appsOpen) hideMenu() else showApps()
+fun Desk.toggleApps() {
+    if (consumeOutsideDismiss(OutsideChannel.APPS)) { hideMenu(); return }
+    if (appsOpen) hideMenu() else showApps()
+}
 
 fun Desk.showMenu() {
     if (stopped) return
+    outsideGuard.clear()
     dismissPopup(); hideQuick(); hideHelp(); hideMenu(); hideQuake(); hideClipboard()
     menuCategory = null
     menuQuery = ""
@@ -38,6 +46,7 @@ fun Desk.showMenu() {
 
 fun Desk.showApps() {
     if (stopped) return
+    outsideGuard.clear()
     // Cheap safety net in case an install was missed (the list updates in place when the list arrives).
     Apps.load(svc)
     dismissPopup(); hideQuick(); hideHelp(); hideMenu(); hideQuake(); hideClipboard()
@@ -121,6 +130,7 @@ fun Desk.menuRows(): List<MenuRow> {
         "Windows" -> windowsMenuRows()
         "Setup" -> setupMenuRows()
         "System" -> systemMenuRows()
+        "CLI launcher" -> harnessMenuRows()
         else -> rootMenuRows()
     }
 }
@@ -212,9 +222,33 @@ private fun Desk.systemMenuRows(): List<MenuRow> = listOf(
     MenuRow("Quick settings") { toggleQuick() },
     MenuRow("Clipboard history") { toggleClipboard() },
     MenuRow("Console") { toggleQuake() },
+    MenuRow("Terminal") { openTermuxTerminal() },
+    MenuRow("CLI launcher", submenu = true) { openMenuCategory("CLI launcher") },
     MenuRow("Lock screen") { svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN) },
     MenuRow("Power menu") { svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_POWER_DIALOG) },
 )
+
+/** Open the menu straight on its CLI-launcher category (Super+Ctrl+Enter, launcher rows). */
+fun Desk.openHarnessMenu() {
+    hideQuake()
+    if (!menuOpen) showMenu()
+    if (menuOpen) openMenuCategory("CLI launcher")
+}
+
+/**
+ * The CLI-launcher category: a plain fixed list of common commands, each opening Termux on the
+ * desk. No installer, no availability check, no cached state: the tools are the user's Termux
+ * install, and Settings → Termux holds the Auto-launch option.
+ */
+private fun Desk.harnessMenuRows(): List<MenuRow> {
+    val rows = ArrayList<MenuRow>()
+    rows += MenuRow("CLI LAUNCHER", header = true)
+    rows += MenuRow("Terminal") { openTermuxTerminal() }
+    for (c in Search.CLI_COMMANDS) rows += MenuRow(c.name) { openHarness(c.command) }
+    rows += MenuRow("MORE", header = true)
+    rows += MenuRow("Termux settings…") { openSettings() }
+    return rows
+}
 
 private fun Desk.allMenuLeafRows(): List<MenuRow> =
     listOf(MenuRow("All apps") { toggleApps() }) +
@@ -222,9 +256,13 @@ private fun Desk.allMenuLeafRows(): List<MenuRow> =
 
 fun Desk.showPopup(anchorX: Int, items: List<MenuItem>, fromBottom: Boolean = false) {
     if (stopped) return
+    // A second right-click on the same icon dismisses at DOWN and reopens at UP: only close.
+    val channel = if (fromBottom) OutsideChannel.POPUP_DOCK else OutsideChannel.POPUP_BAR
+    if (consumeOutsideDismiss(channel, anchorX, 0, radius = 0)) { dismissPopup(); return }
+    outsideGuard.clear()
     dismissPopup()
     hideTip()
-    val w = OverlayWindow(this, focusable = false, onOutside = { dismissPopup() }) {
+    val w = OverlayWindow(this, focusable = false, onOutside = { outsideDismiss(channel, anchorX, 0) { dismissPopup() } }) {
         PopupContent(items) { dismissPopup() }
     }
     val x = anchorX.coerceIn(dp(8), maxOf(dp(8), screen.width() - dp(260)))
@@ -285,6 +323,7 @@ fun Desk.toggleHelp() = if (helpOpen) hideHelp() else showHelp()
 
 fun Desk.showHelp() {
     if (stopped) return
+    outsideGuard.clear()
     hideMenu(); hideQuick(); hideClipboard(); dismissPopup()
     helpWin.show(dp(640), minOf(dp(780), deskArea.height() - dp(40)), Gravity.CENTER, 0, 0)
     helpOpen = helpWin.showing
@@ -299,6 +338,7 @@ fun Desk.toggleThemePicker() = if (themeOpen) hideThemePicker() else showThemePi
 
 fun Desk.showThemePicker() {
     if (stopped) return
+    outsideGuard.clear()
     dismissPopup(); hideQuick(); hideHelp(); hideMenu(); hideClipboard()
     themeWin.show(dp(640), minOf(dp(760), deskArea.height() - dp(40)), Gravity.CENTER, 0, 0)
     themeOpen = themeWin.showing
@@ -549,9 +589,12 @@ fun Desk.appInfo(pkg: String) {
 /** A context menu at a point on the desk, shared by the desktop, icon and window menus. */
 internal fun Desk.popupAt(x: Int, y: Int, items: List<MenuItem>) {
     if (stopped) return
+    // Same-point right-click toggles the context menu: close instead of flickering it back open.
+    if (consumeOutsideDismiss(OutsideChannel.POPUP_AT, x, y, radius = dp(24))) { dismissPopup(); return }
+    outsideGuard.clear()
     dismissPopup()
     hideTip()
-    val w = OverlayWindow(this, focusable = false, onOutside = { dismissPopup() }) { PopupContent(items) { dismissPopup() } }
+    val w = OverlayWindow(this, focusable = false, onOutside = { outsideDismiss(OutsideChannel.POPUP_AT, x, y) { dismissPopup() } }) { PopupContent(items) { dismissPopup() } }
     val px = x.coerceIn(dp(8), maxOf(dp(8), screen.width() - dp(260)))
     val py = y.coerceIn(dp(8), maxOf(dp(8), deskArea.bottom - dp(44) * items.size - dp(24)))
     w.show(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.LEFT, px, py)

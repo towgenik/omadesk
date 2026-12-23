@@ -8,6 +8,7 @@ A rootless tiling desktop for an external monitor on Xiaomi HyperOS phones (Hype
 - **Phone as input:** precision trackpad, split landscape keyboard, and a full-screen virtual Xbox 360 gamepad with motion controls and rumble.
 - **Themes & wallpaper:** Dynamic Material You plus 24 Omarchy themes, animated live wallpapers, Wallpaper Engine project import, and optional Steam Workshop sync.
 - **Remote Play:** browser-based gamepads for friends on your Wi-Fi, with host approval, encrypted frames, and an optional HTTPS Internet link.
+- **Termux shell & auto-launch:** the desktop console can run commands inside Termux (with the built-in helper shell as fallback), `Super+Enter` opens a Termux terminal, `Super+Ctrl+Enter` opens the CLI launcher for common AI coding CLIs, and an optional auto-launch command (`fastfetch`, `opencode`, …) runs whenever an interactive Termux shell starts.
 
 ## Install
 
@@ -28,6 +29,7 @@ A rootless tiling desktop for an external monitor on Xiaomi HyperOS phones (Hype
 - **[Themes & Customization](manual/05-themes-and-customization.md)** — Dynamic Material You default, 24 Omarchy themes, live wallpaper (desktop Drift/Sheen/Grid/Photo drift + optional phone live wallpaper), Wallpaper Engine local import (video/web/native scenes) + optional Steam Workshop sync, window rules, JSON config export/import
 - **[Privacy & Troubleshooting](manual/06-privacy-and-troubleshooting.md)** — exact system settings toggled, zero telemetry, common fixes
 - **[Remote Play](manual/07-remote-play.md)** — host a browser-based virtual Xbox 360 gamepad for friends on the same Wi-Fi or the optional HTTPS Internet link (QR/link, host approval, multi-player slots, optional pointer/view roles, encrypted frames)
+- **[Termux Shell & Auto-launch](manual/08-termux-and-cli-harnesses.md)** — optional Termux console shell (with helper fallback), Terminal and CLI launcher shortcuts, and the managed `~/.bashrc` auto-launch command
 
 ## Build
 

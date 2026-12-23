@@ -34,6 +34,7 @@ import dev.omadesk.config.Prefs
 import dev.omadesk.shell.DisplayEntry
 import dev.omadesk.shell.ShellClient
 import dev.omadesk.shell.Task
+import dev.omadesk.termux.ShellKind
 import dev.omadesk.ui.AppLauncherContent
 import dev.omadesk.ui.C
 import dev.omadesk.ui.CallBannerContent
@@ -56,6 +57,10 @@ import dev.omadesk.ui.TaskbarContent
 import dev.omadesk.ui.ThemePickerContent
 import dev.omadesk.ui.Themes
 import dev.omadesk.ui.ToastContent
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 
 /** Everything that lives on one external display: taskbar, start menu, window bookkeeping. */
 /** [captureId] is the display screenshots are taken of: the monitor itself, which with a bridge is not [display]. */
@@ -94,6 +99,22 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
     /** Y offset just inside the monitor from a top bar, and none when the bar is at the bottom. */
     fun topInset(extra: Int) = if (barTop) barH + extra else extra
 
+    /**
+     * Outside-press bookkeeping: a bar/dock button press first dismisses the open panel (outside
+     * touch at DOWN), then clicks the button (UP). The guard lets that click only close.
+     */
+    internal val outsideGuard = OutsideToggleGuard()
+
+    /** Record that an outside press hides [channel]'s panel, then hide it. */
+    internal fun outsideDismiss(channel: String, x: Int = 0, y: Int = 0, dismiss: () -> Unit) {
+        outsideGuard.dismissed(channel, SystemClock.uptimeMillis(), x, y)
+        dismiss()
+    }
+
+    /** True when this toggle call belongs to the outside press that just dismissed its panel. */
+    internal fun consumeOutsideDismiss(channel: String, x: Int = 0, y: Int = 0, radius: Int = -1): Boolean =
+        outsideGuard.consume(channel, SystemClock.uptimeMillis(), x, y, radius)
+
     /** Windows on this display, in the order they were first seen. */
     var tasks: List<Task> = emptyList()
         internal set
@@ -129,6 +150,8 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
         const val QUAKE_MAX_LINES = 500
         const val QUAKE_MAX_LINE = 2000
         const val QUAKE_HISTORY = 50
+        /** How long the console waits for a Termux command result; Termux keeps running it after that. */
+        const val QUAKE_TERMUX_TIMEOUT_MS = 60_000L
         const val MAX_CLIP = 20
     }
 
@@ -247,9 +270,9 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
     internal val dockEdge = OverlayWindow(this, focusable = false) { DockEdge(this) }
     internal val hideDock = Runnable { revealDock(false) }
     val dockEnabled get() = dockMode != Prefs.DOCK_OFF
-    internal val menuWin = OverlayWindow(this, focusable = true, onOutside = { hideMenu() }) { MenuContent(this) }
-    internal val appsWin = OverlayWindow(this, focusable = true, onOutside = { hideMenu() }) { AppLauncherContent(this) }
-    internal val quakeWin = OverlayWindow(this, focusable = true, onOutside = { hideQuake() }) { QuakeConsoleContent(this) }
+    internal val menuWin = OverlayWindow(this, focusable = true, onOutside = { outsideDismiss(OutsideChannel.MENU) { hideMenu() } }) { MenuContent(this) }
+    internal val appsWin = OverlayWindow(this, focusable = true, onOutside = { outsideDismiss(OutsideChannel.APPS) { hideMenu() } }) { AppLauncherContent(this) }
+    internal val quakeWin = OverlayWindow(this, focusable = true, onOutside = { outsideDismiss(OutsideChannel.QUAKE) { hideQuake() } }) { QuakeConsoleContent(this) }
     internal var popup: OverlayWindow? = null
 
     // Alt+Tab switcher
@@ -271,7 +294,7 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
         internal set
     internal val nightWin = OverlayWindow(this, focusable = false, touchable = false) { NightLightTint() }
 
-    internal val quickWin = OverlayWindow(this, focusable = false, onOutside = { hideQuick() }) { QuickPanelContent(this) }
+    internal val quickWin = OverlayWindow(this, focusable = false, onOutside = { outsideDismiss(OutsideChannel.QUICK) { hideQuick() } }) { QuickPanelContent(this) }
     var toastText by mutableStateOf("")
         internal set
     internal val toastWin = OverlayWindow(this, focusable = false, touchable = false) { ToastContent(toastText) }
@@ -294,7 +317,7 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
     // ways: through the helper, which as the shell user may call the internal clipboard service directly,
     // and from the focused overlay itself as a fallback. Nothing is captured in the background.
     internal val clipboard get() = svc.getSystemService(ClipboardManager::class.java)
-    internal val clipboardWin = OverlayWindow(this, focusable = true, onOutside = { hideClipboard() }) { ClipboardPanelContent(this) }
+    internal val clipboardWin = OverlayWindow(this, focusable = true, onOutside = { outsideDismiss(OutsideChannel.CLIPBOARD) { hideClipboard() } }) { ClipboardPanelContent(this) }
     var clipboardOpen by mutableStateOf(false)
         internal set
     var clipHistory by mutableStateOf(emptyList<String>())
@@ -383,14 +406,35 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
     var quakeRunning by mutableStateOf(false)
         internal set
     internal var quakeHistoryIndex = -1
+    /** Session shell choice: null follows [Prefs.termuxShell] and Termux readiness. */
+    var quakeShellOverride by mutableStateOf<ShellKind?>(null)
+        internal set
+    /** What the running job is (Termux or the helper), for the header. */
+    var quakeJob by mutableStateOf(QuakeJob.None)
+        internal set
+    /** When the running job started (elapsedRealtime), for the header's elapsed time. */
+    var quakeStartedAt by mutableStateOf(0L)
+        internal set
+    /** Bumped when a console action changes shell choice or setup state, so the UI recomposes. */
+    var quakeRevision by mutableStateOf(0)
+        internal set
+    /** Identifies the current console job: a stale job's completion must not reset a newer one. */
+    internal var quakeGeneration = 0
+    /** Non-null while a Termux job can be abandoned; cancels the wait, not the Termux process. */
+    internal var quakeStopWaiting by mutableStateOf<(() -> Unit)?>(null)
+    /**
+     * Console jobs: Termux results are suspending, so they live here. Cancelled in [stop] with the
+     * rest of the desk; a cancelled job only stops waiting, Termux may still run it.
+     */
+    internal val quakeScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     // The help overlay: the whole Omarchy-style map, on screen.
-    internal val helpWin = OverlayWindow(this, focusable = true, onOutside = { hideHelp() }) { HelpContent { hideHelp() } }
+    internal val helpWin = OverlayWindow(this, focusable = true, onOutside = { outsideDismiss(OutsideChannel.HELP) { hideHelp() } }) { HelpContent { hideHelp() } }
     var helpOpen by mutableStateOf(false)
         internal set
 
     internal var barHidden = false
-    internal val themeWin = OverlayWindow(this, focusable = true, onOutside = { hideThemePicker() }) { ThemePickerContent(this) }
+    internal val themeWin = OverlayWindow(this, focusable = true, onOutside = { outsideDismiss(OutsideChannel.THEME) { hideThemePicker() } }) { ThemePickerContent(this) }
     var themeOpen by mutableStateOf(false)
         internal set
     internal var fullscreenDesk = false
@@ -494,6 +538,9 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
 
     fun stop() {
         stopped = true
+        outsideGuard.clear()
+        quakeScope.cancel()
+        quakeStopWaiting = null
         captureBusy = false
         closeRegion()
         closePicker()
@@ -655,6 +702,7 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
                 KeyEvent.KEYCODE_DPAD_DOWN -> { quakeHistory(1); return }
             }
             if (code == KeyEvent.KEYCODE_L && ctrl) { quakeClear(); return }
+            if (code == KeyEvent.KEYCODE_C && ctrl && quakeRunning) { quakeStopOrHint(); return }
             if (b != null) return
             sendKey(code, meta)
             return
@@ -776,6 +824,9 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
             }
             "nightlight" -> if (a.getOrNull(1) == null) toggleNightLight() else { Prefs.nightLight = a[1] == "1"; applyNightLight() }
             "quake" -> toggleQuake()
+            "terminal" -> openTermuxTerminal()
+            "harness" -> openHarnessMenu()
+            "harness-open" -> a.getOrNull(1)?.let { openHarness(it) }
             "clipboard" -> toggleClipboard()
             "clip" -> captureClipboard()
             "record" -> toggleRecording()
@@ -847,6 +898,8 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
             Keymap.RECORD -> toggleRecording()
             Keymap.OVERVIEW -> toggleOverview()
             Keymap.QUAKE -> toggleQuake()
+            Keymap.TERMINAL -> openTermuxTerminal()
+            Keymap.HARNESS -> openHarnessMenu()
             Keymap.VOICE -> try {
                 svc.startActivity(Intent(Intent.ACTION_VOICE_COMMAND).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             } catch (_: Exception) { toast("No voice assistant on this phone") }

@@ -52,28 +52,29 @@ class GamepadView(
 
     private companion object {
         const val MAX_POINTERS = 10
-        const val MAX_MINI_POINTERS = 2
+        const val MAX_MINI_POINTERS = GamepadRole.ZONE_MAX_POINTERS
 
-        const val ROLE_NONE = 0
-        const val ROLE_LS = 1
-        const val ROLE_RS = 2
-        const val ROLE_DPAD = 3
-        const val ROLE_FACE = 4
-        const val ROLE_L1 = 5
-        const val ROLE_R1 = 6
-        const val ROLE_L2 = 7
-        const val ROLE_R2 = 8
-        const val ROLE_L3 = 9
-        const val ROLE_R3 = 10
-        const val ROLE_SELECT = 11
-        const val ROLE_START = 12
-        const val ROLE_GUIDE = 13
-        const val ROLE_MINI_PAD = 14
-        const val ROLE_TOP_BACK = 16
-        const val ROLE_TOP_SETTINGS = 17
-        const val ROLE_LEFT_PAD = 20
-        const val ROLE_RIGHT_PAD = 21
-        val TRACKPAD_ROLES = intArrayOf(ROLE_MINI_PAD, ROLE_LEFT_PAD, ROLE_RIGHT_PAD)
+        // Aliases of the shared pure role table used by hitTestGamepadRole() and its tests.
+        const val ROLE_NONE = GamepadRole.NONE
+        const val ROLE_LS = GamepadRole.LS
+        const val ROLE_RS = GamepadRole.RS
+        const val ROLE_DPAD = GamepadRole.DPAD
+        const val ROLE_FACE = GamepadRole.FACE
+        const val ROLE_L1 = GamepadRole.L1
+        const val ROLE_R1 = GamepadRole.R1
+        const val ROLE_L2 = GamepadRole.L2
+        const val ROLE_R2 = GamepadRole.R2
+        const val ROLE_L3 = GamepadRole.L3
+        const val ROLE_R3 = GamepadRole.R3
+        const val ROLE_SELECT = GamepadRole.SELECT
+        const val ROLE_START = GamepadRole.START
+        const val ROLE_GUIDE = GamepadRole.GUIDE
+        const val ROLE_MINI_PAD = GamepadRole.MINI_PAD
+        const val ROLE_TOP_BACK = GamepadRole.TOP_BACK
+        const val ROLE_TOP_SETTINGS = GamepadRole.TOP_SETTINGS
+        const val ROLE_LEFT_PAD = GamepadRole.LEFT_PAD
+        const val ROLE_RIGHT_PAD = GamepadRole.RIGHT_PAD
+        val TRACKPAD_ROLES = GamepadRole.TRACKPAD
 
         const val GUIDE_HOLD_MS = 250L
         const val BACK_HOLD_MS = 450L
@@ -892,70 +893,30 @@ class GamepadView(
         removeCallbacks(miniFrame)
     }
 
+    /** Snapshot of active pointers per role, reused by every hit test (no per-event allocation). */
+    private val heldRoleCounts = IntArray(GamepadRole.COUNT)
+
     private fun hitTestRole(x: Float, y: Float, l: GamepadLayout): Int {
         // The punch-hole is a display-only occlusion: the touch sensor still works across it, so
         // pointer routing stays unchanged and only the onDraw hole punch affects the graphic.
-        // 1. Top control row: Back/KB (tap exit, hold 450ms lock) + Settings/SET
-        // (exact bounds; ignore a second finger on an already-held button)
-        if (l.backBtn.contains(x, y, dp(3f))) return if (isRoleHeld(ROLE_TOP_BACK)) ROLE_NONE else ROLE_TOP_BACK
-        if (l.settingsBtn.contains(x, y, dp(3f))) return if (isRoleHeld(ROLE_TOP_SETTINGS)) ROLE_NONE else ROLE_TOP_SETTINGS
-
-        // 2. Shoulders & Triggers (generous top bevel hit)
-        val shPad = dp(6f)
-        if (l.l2Rect.contains(x, y, shPad) && !isRoleHeld(ROLE_L2)) return ROLE_L2
-        if (l.l1Rect.contains(x, y, shPad) && !isRoleHeld(ROLE_L1)) return ROLE_L1
-        if (l.r1Rect.contains(x, y, shPad) && !isRoleHeld(ROLE_R1)) return ROLE_R1
-        if (l.r2Rect.contains(x, y, shPad) && !isRoleHeld(ROLE_R2)) return ROLE_R2
-
-        // 3. Control row stick clicks & meta buttons: L3, R3, Select, Guide, Start
-        val btnPad = dp(5f)
-        if (l.l3Rect.contains(x, y, btnPad) && !isRoleHeld(ROLE_L3)) return ROLE_L3
-        if (l.r3Rect.contains(x, y, btnPad) && !isRoleHeld(ROLE_R3)) return ROLE_R3
-        if (l.selectRect.contains(x, y, btnPad) && !isRoleHeld(ROLE_SELECT)) return ROLE_SELECT
-        if (l.guideRect.contains(x, y, btnPad) && !isRoleHeld(ROLE_GUIDE)) return ROLE_GUIDE
-        if (l.startRect.contains(x, y, btnPad) && !isRoleHeld(ROLE_START)) return ROLE_START
-
-        // Top-center middle trackpad bay + optional analog-as-trackpad zones (2 pointers each)
-        if (Prefs.gamepadMiniPad) {
-            val bay = l.centerBay
-            if (bay != null && bay.contains(x, y) && roleSlotCount(ROLE_MINI_PAD) < MAX_MINI_POINTERS) return ROLE_MINI_PAD
+        heldRoleCounts.fill(0)
+        for (s in slots) {
+            if (s.id == -1) continue
+            if (s.role in heldRoleCounts.indices) heldRoleCounts[s.role]++
         }
-        val leftTp = l.leftTrackpadRect
-        if (leftTp != null && leftTp.contains(x, y)) {
-            return if (roleSlotCount(ROLE_LEFT_PAD) < MAX_MINI_POINTERS) ROLE_LEFT_PAD else ROLE_NONE
-        }
-        val rightTp = l.rightTrackpadRect
-        if (rightTp != null && rightTp.contains(x, y)) {
-            return if (roleSlotCount(ROLE_RIGHT_PAD) < MAX_MINI_POINTERS) ROLE_RIGHT_PAD else ROLE_NONE
-        }
-
-        // 5. Primary & Secondary wing controls (Voronoi tie-break between adjacent wings)
-        val pad = l.capturePad
-        val lsDistSq = l.leftStick.distSq(x, y)
-        val dpDistSq = l.dpad.distSq(x, y)
-        val rsDistSq = l.rightStick.distSq(x, y)
-        val fcDistSq = l.faceCluster.distSq(x, y)
-
-        val leftPadOn = l.leftTrackpadRect != null
-        val rightPadOn = l.rightTrackpadRect != null
-        val inLs = !leftPadOn && !isRoleHeld(ROLE_LS) && l.leftStick.contains(x, y, pad)
-        val dpadCapturePad = minOf(l.capturePad, l.dpad.r * 0.12f)
-        val inDp = !isRoleHeld(ROLE_DPAD) && dpadGeom.hitTest(x, y, dpadCapturePad)
-        if (inLs && inDp) return if (lsDistSq <= dpDistSq) ROLE_LS else ROLE_DPAD
-        if (inLs) return ROLE_LS
-        if (inDp) return ROLE_DPAD
-
-        // A replaced analog stick never participates in stick/face/dpad routing.
-        val inRs = !rightPadOn && !isRoleHeld(ROLE_RS) && l.rightStick.contains(x, y, pad)
-        // Face cluster allows up to 2 simultaneous pointers for claw grip.
-        var faceCount = 0
-        for (s in slots) if (s.id != -1 && s.role == ROLE_FACE) faceCount++
-        val inFc = faceCount < 2 && l.faceCluster.contains(x, y, pad)
-        if (inRs && inFc) return if (rsDistSq <= fcDistSq) ROLE_RS else ROLE_FACE
-        if (inFc) return ROLE_FACE
-        if (inRs) return ROLE_RS
-
-        return ROLE_NONE
+        // Priority order, multi-pointer saturation rules and the Voronoi tie-break live in the
+        // pure hitTestGamepadRole so simultaneous pointers can be unit-tested on the JVM.
+        return hitTestGamepadRole(
+            l = l,
+            dpad = dpadGeom,
+            x = x,
+            y = y,
+            miniPadEnabled = Prefs.gamepadMiniPad,
+            held = heldRoleCounts,
+            topPad = dp(3f),
+            shoulderPad = dp(6f),
+            buttonPad = dp(5f),
+        )
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
@@ -1094,6 +1055,13 @@ class GamepadView(
             MotionEvent.ACTION_MOVE -> {
                 var stateDirty = false
                 var visualDirty = false
+                // A MOVE is dispatched per trackpad zone below. Zones whose pointers did not
+                // move must not receive it: a phantom zero-delta sample advances velLastMs and
+                // decays the scroll velocity of a held two-finger zone whenever a finger in a
+                // different zone moves (multi-touch inertia corruption).
+                var miniMoved = false
+                var leftPadMoved = false
+                var rightPadMoved = false
                 for (i in 0 until e.pointerCount) {
                     val pid = e.getPointerId(i)
                     val slot = findSlot(pid) ?: continue
@@ -1186,6 +1154,13 @@ class GamepadView(
                             }
                         }
                         ROLE_MINI_PAD, ROLE_LEFT_PAD, ROLE_RIGHT_PAD -> {
+                            if (x != slot.lastX || y != slot.lastY) {
+                                when (slot.role) {
+                                    ROLE_LEFT_PAD -> leftPadMoved = true
+                                    ROLE_RIGHT_PAD -> rightPadMoved = true
+                                    else -> miniMoved = true
+                                }
+                            }
                             slot.lastX = x
                             slot.lastY = y
                             slot.major = e.getTouchMajor(i)
@@ -1195,7 +1170,12 @@ class GamepadView(
                 }
                 var padMoved = false
                 for (role in TRACKPAD_ROLES) {
-                    if (roleSlotCount(role) > 0) {
+                    val zoneMoved = when (role) {
+                        ROLE_LEFT_PAD -> leftPadMoved
+                        ROLE_RIGHT_PAD -> rightPadMoved
+                        else -> miniMoved
+                    }
+                    if (zoneMoved && roleSlotCount(role) > 0) {
                         val model = when (role) {
                             ROLE_LEFT_PAD -> leftTrackpadModel
                             ROLE_RIGHT_PAD -> rightTrackpadModel
@@ -1628,8 +1608,9 @@ class GamepadView(
 
         val now = SystemClock.uptimeMillis()
 
-        // 1. Control row directly under the top-center bay: L3, Back/KB, Settings/SET,
-        // Select, Guide/Home, Start, R3 (left to right)
+        // 1. Control row: with the bay present, the seven-button row directly under it
+        // (L3, Back/KB, Settings/SET, Select, Guide/Home, Start, R3); with the bay absent,
+        // the five meta buttons in the top-center band and L3/R3 above the primary wings.
         val backProg = if (backPointerId != -1 && !backFired) ((now - backStartMs).toFloat() / BACK_HOLD_MS).coerceIn(0f, 1f) else 0f
         drawPill(canvas, l.l3Rect, if (l3Latched) "L3*" else "L3", lsClickLit, surface, accent, stroke, text, onAccent, dp(9.5f))
         drawPill(canvas, l.backBtn, if (locked) "LOCKED" else "← KB", locked, field, accent, stroke, text, onAccent, dp(10f), backProg)

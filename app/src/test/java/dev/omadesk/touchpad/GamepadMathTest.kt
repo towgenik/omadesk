@@ -3,6 +3,7 @@ package dev.omadesk.touchpad
 import dev.omadesk.shell.GamepadHid
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -528,9 +529,9 @@ class GamepadMathTest {
             val expectedXs = listOf(l.x0 + 0.25f * s, l.x0 + 0.72f * s, l.x0 + l.w - 0.72f * s, l.x0 + l.w - 0.25f * s)
             for (i in expectedXs.indices) assertEquals("$label circle cx[$i]", expectedXs[i], xs[i], 1e-2f)
             val ySec = l.y0 + l.h - 0.035f * s - 0.215f * s
-            val yPri = maxOf(l.y0 + 0.375f * s + 0.025f * s + 0.215f * s, ySec - 0.30f * s)
+            val yPri = maxOf(l.y0 + 0.50f * s, ySec - 0.30f * s)
             assertEquals("$label ySec", l.y0 + 0.75f * s, ySec, 1e-3f)
-            assertEquals("$label yPri", l.y0 + 0.615f * s, yPri, 1e-3f)
+            assertEquals("$label yPri", l.y0 + 0.50f * s, yPri, 1e-3f)
             val ys = circles.map { it.second.cy }.sorted()
             assertEquals("$label pri cy low", yPri, ys[0], 1e-3f)
             assertEquals("$label pri cy high", yPri, ys[1], 1e-3f)
@@ -602,12 +603,270 @@ class GamepadMathTest {
         assertEquals("no-reflow right stick", bayOn.rightStick, bayOff.rightStick)
         assertEquals("no-reflow dpad", bayOn.dpad, bayOff.dpad)
         assertEquals("no-reflow face cluster", bayOn.faceCluster, bayOff.faceCluster)
-        val rowOn = listOf(bayOn.l3Rect, bayOn.backBtn, bayOn.settingsBtn, bayOn.selectRect, bayOn.guideRect, bayOn.startRect, bayOn.r3Rect)
-        val rowOff = listOf(bayOff.l3Rect, bayOff.backBtn, bayOff.settingsBtn, bayOff.selectRect, bayOff.guideRect, bayOff.startRect, bayOff.r3Rect)
-        assertEquals("no-reflow control row", rowOn, rowOff)
+        // Bay off reflows only the meta/click row: the five meta buttons reclaim the top-center
+        // band and L3/R3 tuck above the primary wings.
+        assertNotEquals("bay-off back button moves", bayOn.backBtn, bayOff.backBtn)
+        assertNotEquals("bay-off l3 moves", bayOn.l3Rect, bayOff.l3Rect)
+        assertNotEquals("bay-off r3 moves", bayOn.r3Rect, bayOff.r3Rect)
+        assertEquals("bay-off meta row center x", bayOff.x0 + bayOff.w * 0.5f,
+            (bayOff.backBtn.l + bayOff.startRect.r) * 0.5f, 1e-2f)
+        assertEquals("bay-off meta row center y", bayOff.y0 + 0.215f * bayOff.s, bayOff.backBtn.cy, 1e-3f)
+        assertEquals("bay-off l3 center x", bayOff.x0 + 0.29f * bayOff.w, bayOff.l3Rect.cx, 1e-3f)
+        assertEquals("bay-off r3 center x", bayOff.x0 + 0.71f * bayOff.w, bayOff.r3Rect.cx, 1e-3f)
+        assertEquals("bay-off l3 center y", bayOff.y0 + 0.30f * bayOff.s, bayOff.l3Rect.cy, 1e-3f)
         val shouldersOn = listOf(bayOn.l2Rect, bayOn.l1Rect, bayOn.r1Rect, bayOn.r2Rect)
         val shouldersOff = listOf(bayOff.l2Rect, bayOff.l1Rect, bayOff.r1Rect, bayOff.r2Rect)
         assertEquals("no-reflow shoulders", shouldersOn, shouldersOff)
+    }
+
+    // ---- Bay-off control reflow & multi-pointer hit mapping ----------------------------------
+
+    private fun hit(
+        l: GamepadLayout,
+        x: Float,
+        y: Float,
+        miniPadEnabled: Boolean = true,
+        held: IntArray = IntArray(GamepadRole.COUNT),
+        topPad: Float = 3f,
+        shoulderPad: Float = 6f,
+        buttonPad: Float = 5f,
+    ): Int = hitTestGamepadRole(
+        l = l,
+        dpad = dpadGeometry(l.dpad),
+        x = x,
+        y = y,
+        miniPadEnabled = miniPadEnabled,
+        held = held,
+        topPad = topPad,
+        shoulderPad = shoulderPad,
+        buttonPad = buttonPad,
+    )
+
+    private fun heldRoles(vararg roles: Int): IntArray =
+        IntArray(GamepadRole.COUNT).also { a -> for (r in roles) a[r]++ }
+
+    @Test
+    fun bayOffLayoutReclaimsTopCenterAndSeparatesEveryControl() {
+        val insets = listOf(
+            floatArrayOf(0f, 0f, 0f, 0f),
+            floatArrayOf(38f, 0f, 0f, 0f),
+            floatArrayOf(0f, 0f, 38f, 0f),
+        )
+        fun rectCircleGap(r: Rect2, c: Circle2): Float {
+            val nx = c.cx.coerceIn(r.l, r.r)
+            val ny = c.cy.coerceIn(r.t, r.b)
+            return hypot(c.cx - nx, c.cy - ny) - c.r
+        }
+        for ((w, h) in viewports) {
+            for (ins in insets) {
+                for (preset in GamepadPreset.entries) {
+                    for (swap in listOf(false, true)) {
+                        for (analog in 0..3) {
+                            val l = GamepadLayout.compute(
+                                width = w, height = h,
+                                insetL = ins[0], insetT = ins[1], insetR = ins[2], insetB = ins[3],
+                                preset = preset, swapShoulders = swap,
+                                trackpadEnabled = false, padButton = false,
+                                analogTrackpad = analog,
+                            )
+                            val label = "${w}x$h ins=${ins.toList()} $preset swap=$swap analog=$analog"
+                            assertNull("$label bay hidden", l.centerBay)
+                            assertNull("$label toggle hidden", l.bayToggleRect)
+                            val s = l.s
+
+                            // Five meta buttons: centered top band, exact widths and gaps.
+                            val metaSpec = listOf(
+                                l.backBtn to 0.14f,
+                                l.settingsBtn to 0.115f,
+                                l.selectRect to 0.09f,
+                                l.guideRect to 0.09f,
+                                l.startRect to 0.09f,
+                            )
+                            val gap = 0.028f * s
+                            val metaTop = l.y0 + 0.165f * s
+                            val metaBottom = l.y0 + 0.265f * s
+                            val metaWidth = 0.637f * s
+                            assertEquals("$label meta row left", l.x0 + (l.w - metaWidth) * 0.5f, l.backBtn.l, 1e-2f)
+                            var mx = l.backBtn.l
+                            for ((i, entry) in metaSpec.withIndex()) {
+                                val (r, frac) = entry
+                                assertEquals("$label meta[$i] left", mx, r.l, 1e-2f)
+                                assertEquals("$label meta[$i] width", frac * s, r.w, 1e-2f)
+                                assertEquals("$label meta[$i] top", metaTop, r.t, 1e-3f)
+                                assertEquals("$label meta[$i] bottom", metaBottom, r.b, 1e-3f)
+                                mx += frac * s + gap
+                            }
+                            assertEquals("$label meta row centered", l.x0 + l.w * 0.5f,
+                                (l.backBtn.l + l.startRect.r) * 0.5f, 1e-2f)
+                            assertTrue("$label meta row inside legacy bay x", l.backBtn.l >= l.x0 + 0.585f * s - 1e-2f)
+                            assertTrue("$label meta row inside legacy bay x right", l.startRect.r <= l.x0 + l.w - 0.585f * s + 1e-2f)
+                            assertTrue("$label meta row clears left shoulder band",
+                                l.backBtn.l - maxOf(l.l1Rect.r, l.l2Rect.r) >= 0.09f * s - 1e-2f)
+                            assertTrue("$label meta row clears right shoulder band",
+                                minOf(l.r1Rect.l, l.r2Rect.l) - l.startRect.r >= 0.09f * s - 1e-2f)
+
+                            // L3/R3 sit in the open field at 29% / 71% width, y center 0.30s,
+                            // clear of shoulders, the meta row and the primary wing circles.
+                            for ((name, r, cx) in listOf(
+                                Triple("l3", l.l3Rect, l.x0 + 0.29f * l.w),
+                                Triple("r3", l.r3Rect, l.x0 + 0.71f * l.w),
+                            )) {
+                                assertEquals("$label $name center x", cx, r.cx, 1e-3f)
+                                assertEquals("$label $name center y", l.y0 + 0.30f * s, r.cy, 1e-3f)
+                                assertEquals("$label $name width", 0.10f * s, r.w, 1e-3f)
+                                assertEquals("$label $name height", 0.10f * s, r.h, 1e-3f)
+                                assertEquals("$label $name top", l.y0 + 0.25f * s, r.t, 1e-3f)
+                                assertEquals("$label $name bottom", l.y0 + 0.35f * s, r.b, 1e-3f)
+                                for ((pn, primary) in listOf(
+                                    "ls" to l.leftStick, "dpad" to l.dpad,
+                                    "rs" to l.rightStick, "face" to l.faceCluster,
+                                )) {
+                                    val gap = rectCircleGap(r, primary)
+                                    assertTrue("$label $name/$pn wing gap $gap", gap >= 0.035f * s - 1e-2f)
+                                }
+                                for ((sn, sh) in listOf(
+                                    "l2" to l.l2Rect, "l1" to l.l1Rect,
+                                    "r1" to l.r1Rect, "r2" to l.r2Rect,
+                                )) {
+                                    assertTrue("$label $name/$sn shoulder gap", r.t - sh.b >= 0.04f * s - 1e-2f)
+                                }
+                                assertTrue("$label $name clears meta row",
+                                    r.r <= l.backBtn.l + 1e-3f || r.l >= l.startRect.r - 1e-3f)
+                            }
+
+                            // Every rect and circle stays in bounds and pairwise separated.
+                            val rects = listOf(
+                                "l2" to l.l2Rect, "l1" to l.l1Rect, "r1" to l.r1Rect, "r2" to l.r2Rect,
+                                "l3" to l.l3Rect, "r3" to l.r3Rect,
+                                "back" to l.backBtn, "settings" to l.settingsBtn,
+                                "select" to l.selectRect, "guide" to l.guideRect, "start" to l.startRect,
+                            ) + listOfNotNull(
+                                l.leftTrackpadRect?.let { "leftTrackpad" to it },
+                                l.rightTrackpadRect?.let { "rightTrackpad" to it },
+                            )
+                            val circles = listOf(
+                                "ls" to l.leftStick, "rs" to l.rightStick,
+                                "dpad" to l.dpad, "face" to l.faceCluster,
+                            )
+                            for ((name, r) in rects) {
+                                assertTrue("$label $name bounds $r",
+                                    r.l >= l.x0 - 1e-2f && r.t >= l.y0 - 1e-2f &&
+                                        r.r <= l.x0 + l.w + 1e-2f && r.b <= l.y0 + l.h + 1e-2f)
+                            }
+                            for ((name, c) in circles) {
+                                assertTrue("$label $name bounds $c",
+                                    c.cx - c.r >= l.x0 - 1e-2f && c.cy - c.r >= l.y0 - 1e-2f &&
+                                        c.cx + c.r <= l.x0 + l.w + 1e-2f && c.cy + c.r <= l.y0 + l.h + 1e-2f)
+                            }
+                            for (i in rects.indices) {
+                                for (j in i + 1 until rects.size) {
+                                    assertFalse("$label rect overlap ${rects[i].first}/${rects[j].first}",
+                                        rects[i].second.overlaps(rects[j].second))
+                                }
+                            }
+                            for (i in circles.indices) {
+                                for (j in i + 1 until circles.size) {
+                                    if (circles[i].first == "ls" && l.leftTrackpadRect != null) continue
+                                    if (circles[i].first == "rs" && l.rightTrackpadRect != null) continue
+                                    if (circles[j].first == "ls" && l.leftTrackpadRect != null) continue
+                                    if (circles[j].first == "rs" && l.rightTrackpadRect != null) continue
+                                    assertFalse("$label circle overlap ${circles[i].first}/${circles[j].first}",
+                                        circles[i].second.overlaps(circles[j].second))
+                                }
+                            }
+                            for ((cn, c) in circles) {
+                                if (cn == "ls" && l.leftTrackpadRect != null) continue
+                                if (cn == "rs" && l.rightTrackpadRect != null) continue
+                                for ((rn, r) in rects) {
+                                    assertFalse("$label circle-rect overlap $cn/$rn", c.overlaps(r))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun hitMapRoutesSimultaneousPointersForBayOnBayOffAndAnalogTrackpads() {
+        val l = GamepadLayout.compute(2608f, 1200f, trackpadEnabled = true, padButton = false)
+        val bay = l.centerBay!!
+        // Every visible control maps to its own role.
+        assertEquals(GamepadRole.MINI_PAD, hit(l, bay.cx, bay.cy))
+        assertEquals(GamepadRole.TOP_BACK, hit(l, l.backBtn.cx, l.backBtn.cy))
+        assertEquals(GamepadRole.TOP_SETTINGS, hit(l, l.settingsBtn.cx, l.settingsBtn.cy))
+        assertEquals(GamepadRole.L2, hit(l, l.l2Rect.cx, l.l2Rect.cy))
+        assertEquals(GamepadRole.L1, hit(l, l.l1Rect.cx, l.l1Rect.cy))
+        assertEquals(GamepadRole.R1, hit(l, l.r1Rect.cx, l.r1Rect.cy))
+        assertEquals(GamepadRole.R2, hit(l, l.r2Rect.cx, l.r2Rect.cy))
+        assertEquals(GamepadRole.L3, hit(l, l.l3Rect.cx, l.l3Rect.cy))
+        assertEquals(GamepadRole.R3, hit(l, l.r3Rect.cx, l.r3Rect.cy))
+        assertEquals(GamepadRole.SELECT, hit(l, l.selectRect.cx, l.selectRect.cy))
+        assertEquals(GamepadRole.GUIDE, hit(l, l.guideRect.cx, l.guideRect.cy))
+        assertEquals(GamepadRole.START, hit(l, l.startRect.cx, l.startRect.cy))
+        assertEquals(GamepadRole.LS, hit(l, l.leftStick.cx, l.leftStick.cy))
+        assertEquals(GamepadRole.RS, hit(l, l.rightStick.cx, l.rightStick.cy))
+        assertEquals(GamepadRole.DPAD, hit(l, l.dpad.cx, l.dpad.cy))
+        assertEquals(GamepadRole.FACE, hit(l, l.faceButtons[0].cx, l.faceButtons[0].cy))
+
+        // A second pointer is routed independently while the trackpad pointer is held.
+        val bayHeld = heldRoles(GamepadRole.MINI_PAD)
+        assertEquals(GamepadRole.FACE, hit(l, l.faceButtons[0].cx, l.faceButtons[0].cy, held = bayHeld))
+        assertEquals(GamepadRole.LS, hit(l, l.leftStick.cx, l.leftStick.cy, held = bayHeld))
+        assertEquals(GamepadRole.DPAD, hit(l, l.dpad.cx, l.dpad.cy, held = bayHeld))
+        assertEquals(GamepadRole.L1, hit(l, l.l1Rect.cx, l.l1Rect.cy, held = bayHeld))
+        assertEquals(GamepadRole.R2, hit(l, l.r2Rect.cx, l.r2Rect.cy, held = bayHeld))
+
+        // The bay accepts two pointers (two-finger scroll) and refuses a third.
+        assertEquals(GamepadRole.MINI_PAD, hit(l, bay.cx, bay.cy, held = heldRoles(GamepadRole.MINI_PAD)))
+        assertEquals(
+            GamepadRole.NONE,
+            hit(l, bay.cx, bay.cy, held = IntArray(GamepadRole.COUNT).also { it[GamepadRole.MINI_PAD] = 2 }),
+        )
+
+        // Saturated controls are skipped while neighboring controls stay available.
+        val lsAndBay = heldRoles(GamepadRole.MINI_PAD, GamepadRole.LS)
+        assertEquals(GamepadRole.NONE, hit(l, l.leftStick.cx, l.leftStick.cy, held = lsAndBay))
+        assertEquals(GamepadRole.FACE, hit(l, l.faceButtons[0].cx, l.faceButtons[0].cy, held = lsAndBay))
+
+        // Face cluster saturates at two pointers for claw grip.
+        val faceTwo = IntArray(GamepadRole.COUNT).also { it[GamepadRole.FACE] = 2 }
+        assertEquals(GamepadRole.NONE, hit(l, l.faceButtons[0].cx, l.faceButtons[0].cy, held = faceTwo))
+
+        // Bay off: meta buttons live in the top-center band, L3/R3 above the wings, and the
+        // vacated center is empty.
+        val off = GamepadLayout.compute(2608f, 1200f, trackpadEnabled = false, padButton = false)
+        assertEquals(GamepadRole.TOP_BACK, hit(off, off.backBtn.cx, off.backBtn.cy))
+        assertEquals(GamepadRole.TOP_SETTINGS, hit(off, off.settingsBtn.cx, off.settingsBtn.cy))
+        assertEquals(GamepadRole.SELECT, hit(off, off.selectRect.cx, off.selectRect.cy))
+        assertEquals(GamepadRole.GUIDE, hit(off, off.guideRect.cx, off.guideRect.cy))
+        assertEquals(GamepadRole.START, hit(off, off.startRect.cx, off.startRect.cy))
+        assertEquals(GamepadRole.L3, hit(off, off.l3Rect.cx, off.l3Rect.cy))
+        assertEquals(GamepadRole.R3, hit(off, off.r3Rect.cx, off.r3Rect.cy))
+        assertEquals(GamepadRole.NONE, hit(off, off.x0 + off.w * 0.5f, off.y0 + 0.30f * off.s))
+
+        // Bay toggle present but trackpad disabled: bay surface is inert, row stays under it.
+        val bayOnly = GamepadLayout.compute(2608f, 1200f, trackpadEnabled = false, padButton = true)
+        assertNotNull(bayOnly.centerBay)
+        assertEquals(
+            GamepadRole.NONE,
+            hit(bayOnly, bayOnly.centerBay!!.cx, bayOnly.centerBay!!.cy, miniPadEnabled = false),
+        )
+        assertEquals(GamepadRole.L3, hit(bayOnly, bayOnly.l3Rect.cx, bayOnly.l3Rect.cy))
+        assertTrue(bayOnly.l3Rect.t > bayOnly.centerBay!!.b)
+
+        // Analog-as-trackpad: the replaced stick stops taking pointers, the two-finger zone
+        // still coexists with every other control.
+        val lp = GamepadLayout.compute(2608f, 1200f, analogTrackpad = 1)
+        val tp = lp.leftTrackpadRect!!
+        assertEquals(GamepadRole.LEFT_PAD, hit(lp, tp.cx, tp.cy))
+        val padHeld = heldRoles(GamepadRole.LEFT_PAD)
+        assertEquals(GamepadRole.DPAD, hit(lp, lp.dpad.cx, lp.dpad.cy, held = padHeld))
+        assertEquals(GamepadRole.RS, hit(lp, lp.rightStick.cx, lp.rightStick.cy, held = padHeld))
+        assertEquals(GamepadRole.FACE, hit(lp, lp.faceButtons[0].cx, lp.faceButtons[0].cy, held = padHeld))
+        val padTwo = IntArray(GamepadRole.COUNT).also { it[GamepadRole.LEFT_PAD] = 2 }
+        assertEquals(GamepadRole.NONE, hit(lp, tp.cx, tp.cy, held = padTwo))
     }
 
     @Test
@@ -1360,17 +1619,17 @@ class GamepadMathTest {
             assertEquals("$msg b", expected.b, actual.b, 0.01f)
         }
 
-        // Original hand positions at 2608x1200 with zero insets: s = 1200; primary x .25s (300),
-        // yPri = 738; secondary x .72s (864), ySec = 900; radius .215s = 258.
+        // Hand positions at 2608x1200 with zero insets: s = 1200; primary x .25s (300),
+        // yPri = 600 (raised from 738); secondary x .72s (864), ySec = 900; radius .215s = 258.
         val rWing = 0.215f * 1200f
         val ySec = sh - 0.035f * 1200f - rWing
-        val yPri = maxOf(0.375f * 1200f + 0.025f * 1200f + rWing, ySec - 0.30f * 1200f)
+        val yPri = maxOf(0.50f * 1200f, ySec - 0.30f * 1200f)
         val leftPri = Circle2(0.25f * 1200f, yPri, rWing)
         val rightPri = Circle2(sw - 0.25f * 1200f, yPri, rWing)
         val leftSec = Circle2(0.72f * 1200f, ySec, rWing)
         val rightSec = Circle2(sw - 0.72f * 1200f, ySec, rWing)
         assertEquals(300f, leftPri.cx, 0.01f)
-        assertEquals(738f, leftPri.cy, 0.01f)
+        assertEquals(600f, leftPri.cy, 0.01f)
         assertEquals(864f, leftSec.cx, 0.01f)
         assertEquals(900f, leftSec.cy, 0.01f)
         assertEquals(258f, rWing, 0.01f)
@@ -1473,7 +1732,7 @@ class GamepadMathTest {
                         val tp = l.leftTrackpadRect
                         assertNotNull("$label left trackpad", tp)
                         if (preset == GamepadPreset.XBOX || preset == GamepadPreset.DUAL_STICK) {
-                            assertEquals(Rect2(12f, 504f, 588f, 972f), tp)
+                            assertEquals(Rect2(12f, 366f, 588f, 834f), tp)
                         }
                         assertEquals("$label trackpad w", 0.48f * 1200f, tp!!.w, 0.01f)
                         assertEquals("$label trackpad h", 0.39f * 1200f, tp.h, 0.01f)

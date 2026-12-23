@@ -12,4 +12,11 @@ class MenuItem(val label: String, val danger: Boolean = false, val action: () ->
 /** One line in the Quake console; [kind] picks its colour. */
 class QuakeLine(val text: String, val kind: QuakeKind = QuakeKind.Output)
 
-enum class QuakeKind { Input, Output, Error }
+/**
+ * [Input] is the echoed command, [Output] successful output, [Error] failures and failed stderr,
+ * [Meta] the `· …` status/hint lines, [Success] a positive completion line.
+ */
+enum class QuakeKind { Input, Output, Error, Meta, Success }
+
+/** What a running console job is, for the header's label. */
+enum class QuakeJob { None, Termux, Helper }

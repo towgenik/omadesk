@@ -610,6 +610,60 @@ class GamepadTrackpadTest {
     }
 
     @Test
+    fun stickModeKeepsAnchorAcrossSecondPointerAndResumesAfterLift() {
+        val sink = RecordingSink()
+        val tp = GamepadTrackpad(sink)
+        tp.setBounds(0f, 0f, 400f, 400f)
+        tp.setMode(GamepadTrackpad.MODE_STICK)
+        tp.applyConfig()
+
+        single(tp, GamepadTrackpad.DOWN, 100f, 100f, 0L)
+        single(tp, GamepadTrackpad.MOVE, 140f, 100f, 10L)
+        val first = sink.sticks().last()
+        assertTrue("stick deflects", first.f1 > 0f)
+
+        // A second finger on the same zone is ignored while both are down: it must neither
+        // re-anchor nor zero the stick.
+        two(tp, GamepadTrackpad.POINTER_DOWN, 140f, 100f, 240f, 100f, 20L)
+        tp.onTouch(
+            GamepadTrackpad.MOVE, 2, -1,
+            floatArrayOf(180f, 260f), floatArrayOf(100f, 100f), floatArrayOf(0f, 0f), 30L,
+        )
+        assertEquals("two-finger move must not re-anchor the stick", first, sink.sticks().last())
+
+        // The surviving finger continues from the original anchor once the other lifts.
+        two(tp, GamepadTrackpad.POINTER_UP, 180f, 100f, 260f, 100f, 40L)
+        single(tp, GamepadTrackpad.MOVE, 180f, 100f, 50L)
+        assertTrue("stick resumes after second pointer lifts", sink.sticks().last().f1 > first.f1)
+        single(tp, GamepadTrackpad.UP, 180f, 100f, 60L)
+        assertEquals("stick zeroes on final lift", Ev("stick"), sink.sticks().last())
+    }
+
+    @Test
+    fun nextSingleFingerGestureAfterTwoFingerTapIsClean() {
+        val sink = RecordingSink()
+        val tp = mousePad(sink)
+        single(tp, GamepadTrackpad.DOWN, 100f, 100f, 0L)
+        two(tp, GamepadTrackpad.POINTER_DOWN, 100f, 100f, 200f, 100f, 10L)
+        two(tp, GamepadTrackpad.POINTER_UP, 100f, 100f, 200f, 100f, 60L)
+        single(tp, GamepadTrackpad.UP, 100f, 100f, 70L)
+        assertEquals(
+            "two-finger tap is a right click",
+            listOf(Ev("button", i1 = 273, i2 = 1), Ev("button", i1 = 273, i2 = 0)),
+            sink.buttons(),
+        )
+
+        sink.events.clear()
+        single(tp, GamepadTrackpad.DOWN, 120f, 120f, 200L)
+        single(tp, GamepadTrackpad.UP, 120f, 120f, 260L)
+        assertEquals(
+            "fresh single tap after a two-finger gesture is a left click",
+            listOf(Ev("button", i1 = 272, i2 = 1), Ev("button", i1 = 272, i2 = 0)),
+            sink.buttons(),
+        )
+    }
+
+    @Test
     fun deterministicReplayProducesIdenticalEventStreams() {
         fun run(sink: RecordingSink): GamepadTrackpad {
             val tp = mousePad(sink)
