@@ -53,6 +53,8 @@ import dev.omadesk.shell.ShellServer.Pointer
 import dev.omadesk.touchpad.BTN_LEFT
 import dev.omadesk.touchpad.BTN_MIDDLE
 import dev.omadesk.touchpad.BTN_RIGHT
+import dev.omadesk.touchpad.ChamferFrameLayout
+import dev.omadesk.touchpad.ChamferLinearLayout
 import dev.omadesk.touchpad.DeckMode
 import dev.omadesk.touchpad.DisplayMask
 import dev.omadesk.touchpad.GamepadMath
@@ -139,6 +141,7 @@ class TouchpadActivity : Activity(), PadHost {
     private lateinit var padView: PadView
     private var padSlot: FrameLayout? = null
     private var leftDeck: FrameLayout? = null
+    private var sidePadView: ChamferFrameLayout? = null
     private var keysDeck: LinearLayout? = null
     private var mediaDeck: LinearLayout? = null
     private var numpadDeck: LinearLayout? = null
@@ -588,16 +591,32 @@ class TouchpadActivity : Activity(), PadHost {
             bottom = maskRoot.bottom,
         )
         rootMaskInsets = root
+        // Maximize the usable display: root fills the whole screen (no global side/top/bottom
+        // gutter). Only the top bar keeps rectangular controls corner-safe; decks reach the
+        // screen edges and their bottom corners are clipped with a 45-degree chamfer.
+        val floorRoot = if (baseInsetMulti) floor else InsetsF(0f, 0f, 0f, 0f)
         if (oledStage == 2) {
             rootLayout.setPadding(0, 0, 0, 0)
         } else {
             rootLayout.setPadding(
-                root.left.roundToInt(),
-                root.top.roundToInt(),
-                root.right.roundToInt(),
-                root.bottom.roundToInt(),
+                floorRoot.left.roundToInt(),
+                floorRoot.top.roundToInt(),
+                floorRoot.right.roundToInt(),
+                0,
             )
         }
+        if (::topBar.isInitialized) {
+            topBar.setPadding(
+                maxOf(root.left, floorRoot.left).roundToInt(),
+                maxOf(root.top, floorRoot.top).roundToInt(),
+                maxOf(root.right, floorRoot.right).roundToInt(),
+                dp(8),
+            )
+        }
+        val chamferRadius = screenMask?.cornerRadius ?: 0f
+        (leftDeck as? ChamferFrameLayout)?.setBottomChamfer(chamferRadius, bottomLeft = true, bottomRight = false)
+        sidePadView?.setBottomChamfer(chamferRadius, bottomLeft = false, bottomRight = true)
+        (bottomBar as? ChamferLinearLayout)?.setBottomChamfer(chamferRadius, bottomLeft = true, bottomRight = true)
         updatePortraitTopBarMask()
         if (::gamepadView.isInitialized) {
             // Gamepad keeps full-edge original hand positions: no global hole-side strip. In
@@ -890,6 +909,7 @@ class TouchpadActivity : Activity(), PadHost {
         dismissDeckMenu()
         landscapeKeyboard = null
         leftDeck = null
+        sidePadView = null
         padSlot = null
         bottomBar = null
         mouseDock = null
@@ -1455,7 +1475,7 @@ class TouchpadActivity : Activity(), PadHost {
                 clipToPadding = false
             }
 
-            val deck = FrameLayout(this).apply {
+            val deck = ChamferFrameLayout(this).apply {
                 clipChildren = false
                 clipToPadding = false
             }
@@ -1484,10 +1504,11 @@ class TouchpadActivity : Activity(), PadHost {
                 deck.addView(it, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
             }
             bodyRow.addView(deck, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 2.35f))
-            val sidePad = FrameLayout(this).apply {
+            val sidePad = ChamferFrameLayout(this).apply {
                 clipChildren = false
                 clipToPadding = false
             }
+            sidePadView = sidePad
             padSlot = sidePad
             sidePad.addView(padContainer, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
             bodyRow.addView(
@@ -1574,7 +1595,7 @@ class TouchpadActivity : Activity(), PadHost {
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM),
             )
 
-            val bar = LinearLayout(this).apply {
+            val bar = ChamferLinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(0, dp(8), 0, 0)
             }
