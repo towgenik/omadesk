@@ -521,30 +521,6 @@ class GamepadView(
         }
     }
 
-    /** True when (x, y) is inside (or within [pad] of) any physical hole. Finite-safe. */
-    private fun inMaskHole(x: Float, y: Float, pad: Float): Boolean {
-        if (!x.isFinite() || !y.isFinite()) return false
-        val extra = if (pad.isFinite()) pad.coerceAtLeast(0f) else 0f
-        for (hole in maskHoles) {
-            val circle = hole.circle
-            if (circle != null) {
-                if (circle.cx.isFinite() && circle.cy.isFinite() && circle.r.isFinite() && circle.r >= 0f &&
-                    circle.contains(x, y, extra)
-                ) {
-                    return true
-                }
-            } else {
-                val r = hole.rect
-                if (r.l.isFinite() && r.t.isFinite() && r.r.isFinite() && r.b.isFinite() &&
-                    r.contains(x, y, extra)
-                ) {
-                    return true
-                }
-            }
-        }
-        return false
-    }
-
     fun setOledStage(stage: Int) {
         if (oledStage != stage) {
             oledStage = stage
@@ -917,9 +893,8 @@ class GamepadView(
     }
 
     private fun hitTestRole(x: Float, y: Float, l: GamepadLayout): Int {
-        // Never start a new control on or immediately around the physical punch-hole. Existing
-        // held gestures keep tracking (hitTestRole is only used for new pointer downs / re-hits).
-        if (inMaskHole(x, y, dp(4f))) return ROLE_NONE
+        // The punch-hole is a display-only occlusion: the touch sensor still works across it, so
+        // pointer routing stays unchanged and only the onDraw hole punch affects the graphic.
         // 1. Top control row: Back/KB (tap exit, hold 450ms lock) + Settings/SET
         // (exact bounds; ignore a second finger on an already-held button)
         if (l.backBtn.contains(x, y, dp(3f))) return if (isRoleHeld(ROLE_TOP_BACK)) ROLE_NONE else ROLE_TOP_BACK

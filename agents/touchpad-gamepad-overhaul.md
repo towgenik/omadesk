@@ -237,3 +237,9 @@ Gemini retries pending for agents whose consult failed/stuck: R5, R6, R9, R13, R
 - Final build after R4/T9 fixes + span guard: **273 tests, 0 failures** (19 suites; DisplayMaskTest 14, GamepadMathTest 28, LandscapeKeyboardTest 13), APK built 11:03:47 installed 11:03:57; smoke final Game screenshot pixel-identical to T9 baseline diff0, logcat clean.
 - Minor known notes: waterfall emulator fallback now fixed by span guard (full-height synthesized rects keep side inset); QWERTY row tiny 6px corner graze behind hole accepted vs shifting row; decorative hatch/PAD outline cross corner cutouts by design; real HyperOS boundingRects shape still hardware-unverified.
 - Commit: local hole avoidance commit after `d9b8bce`.
+
+## Punch-hole is graphic-only — touch sensor works across it (2026-12-23 04:14 UTC)
+- User discovered the touch sensor still works when pressing/moving on the punch-hole; requirement changed to graphic-only cutout, no touch dead zone. Showed keyboard layout with punch-hole overlay at `/tmp/opencode/keyboard-punchhole-overlay.png` (also opened in workspace file panel `agents/keyboard-punchhole-overlay.png`).
+- Code: removed `inMaskHole` touch-start exclusion from `GamepadView.hitTestRole` (kept `setMaskHoles` onDraw bg punch); `LandscapeKeyboard.hitTest` now maps the visually reserved hole notch (left/right of a hole-shifted row) to the nearest edge key (first key for left notch, last for right notch) instead of dead zone; normal keys/holes unaffected. Docs manual/04, skills touchpad/device-testing, CHANGELOG updated to touch-through-hole semantics.
+- Verification: 273 JVM tests green; installed APK 11:12:14; emulator qaMask 1200x2608 Both mode swipe starting at hole center (physical 600,55 -> logical 55,600) emitted Touchpad REL_X/REL_Y (touch now works through hole); prefs/wm/state restored, final normal Game screenshot pixel-identical baseline diff0, logcat clean.
+- Commit: touch-through-hole fix after `6179968`.

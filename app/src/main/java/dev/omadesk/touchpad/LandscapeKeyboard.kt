@@ -478,9 +478,11 @@ class LandscapeKeyboard(
         val rowIdx = ((cy - keyTopInset) / keyRowHeight).toInt().coerceIn(0, keyBoxes.lastIndex)
         val row = keyBoxes[rowIdx]
         if (row.isEmpty()) return null
-        // A hole-shifted row starts right of the view's left edge (or ends left of its right
-        // edge): the blank gap is not a key, so never fall through to the row's last key.
-        if (cx < row.first().left - 0.01f || cx > row.last().right + 0.01f) return null
+        // The touch sensor works across the punch-hole too. A row shifted visually around the
+        // hole reserves a blank notch; extend that notch's touch area to the nearest edge key
+        // (first on the left, last on the right) instead of leaving a dead touch zone.
+        if (cx < row.first().left - 0.01f) return row.first()
+        if (cx > row.last().right + 0.01f) return row.last()
         var i = 0
         while (i < row.size) {
             val box = row[i]
