@@ -8,7 +8,8 @@ Omadesk (`dev.omadesk`) is a rootless tiling desktop for external monitors on Xi
 - **`DeskService` (`AccessibilityService`):** owns display detection, `Desk` overlay windows (bar, dock,
   launcher, window frames, capture), and `Super` keyboard interception (`onKeyEvent`). On Android 17+
   (`SDK >= 37`), `Bridge` hosts a full-screen `SurfaceView` displaying a virtual desktop display.
-- **`OmadeskWallpaperService` (`WallpaperService`):** optional system live wallpaper for the phone's Home/lock screen (`BIND_WALLPAPER`, `supportsMultipleDisplays=false`, always animates while visible using the selected Omadesk style/theme/photo); shares `dev.omadesk.wallpaper` scene/renderer with the desktop's `StageWallpaperView` under-chrome child of `Decor`'s single overlay window.
+- **`OmadeskWallpaperService` (`WallpaperService`):** optional system live wallpaper for the phone's Home/lock screen (`BIND_WALLPAPER`, `supportsMultipleDisplays=false`, always animates compatible videos/scenes and built-in live wallpapers while visible; web/unsupported fall back to preview); shares `dev.omadesk.wallpaper` scene/renderer and Wallpaper Engine hosts (`WeDynamicWallpaper`, `EglSceneRenderer`, `ApollineNative`) with the desktop's `StageWallpaperView` under-chrome child of `Decor`'s single overlay window.
+- **Wallpaper Engine (`dev.omadesk.we`, `dev.omadesk.steam`):** strict local project import/library (`WeStore`: folders, ZIP, `.mpkg`), preview/video/web/native-GLES3-scene hosts, and an optional opt-in Steam QR sign-in + owned Workshop subscription downloader using pinned MIT JavaSteam jars (no GameNative GPL code; no Steam login/network starts automatically).
 - **`ShellServer` (`omadesk_shell`):** runs as `uid 2000` via `app_process`, sending its `IBinder` to
   `HelperProvider` (`dev.omadesk.helper`) to move/resize/hide tasks, capture frames, and expose the
   `uinput` `"Omadesk Touchpad"` pointer.
@@ -37,7 +38,8 @@ Read the matching guide in `agents/skills/` **before** editing files in that are
 - **Single application ID (`dev.omadesk`):** never add a debug `applicationIdSuffix`; two copies would fight over the external display.
 - **Keep `arm64-v8a` default ABI:** only pass `-PomadeskAbis=x86_64` for emulator testing; CI and releases must ship `arm64-v8a` only.
 - **Keep `moe.shizuku.*` untouched:** do not alter package names or signatures under `app/src/main/aidl/moe/shizuku/server/` or `app/src/main/java/moe/shizuku/api/BinderContainer.java`.
-- **Zero telemetry & no root:** no analytics, crash reporters, or external network calls outside loopback Wireless debugging.
+- **Zero telemetry & no root:** no analytics or crash reporters. Network access is limited to loopback Wireless debugging and — only after the user explicitly starts it — the optional Steam Workshop sync (Steam CM/Web/CDN endpoints, QR-auth owned subscriptions only; no auto-start, no telemetry). `res/xml/network_security_config.xml` is base-config cleartext-allowed because Ktor CIO's legacy TLS trust check rejects per-domain configs and Steam advertises some HTTP-only CDN nodes; do not add per-domain entries there, and never add new external endpoints/telemetry.
+- **No bundled Wallpaper Engine/Workshop assets:** never commit WE `assets/`, Workshop content or extracted textures; users import their own copies. Rebuild native scene libs with `scripts/build-apolline-android.sh` (API 33, 16 KiB aligned) and keep license notices in `THIRD_PARTY_NOTICES.md` / `third_party/`.
 - **HyperOS 3 & 4 compatibility:** preserve both the Android 16 direct-display path and the Android 17 (`SDK >= 37`) `Bridge` virtual-display path.
 - **Git-tag versioning:** version name/code derive from `v*` git tags in `app/build.gradle.kts`; never hardcode them.
 - **Git & Changelog:** commit focused, buildable changes on `main` or `pr/*` branches (`feat:`, `fix:`, `refactor:`, `docs:`, `build:`, `test:`, `chore:`), and record user-visible changes under `## [Unreleased]` in `CHANGELOG.md`.
@@ -51,7 +53,9 @@ export JAVA_HOME=/usr/lib/jvm/java-17-openjdk   # JDK 17 required by AGP
 
 Pure Kotlin modules are covered by JVM unit tests in `app/src/test/java/dev/omadesk/` (`AdbSupportTest`,
 `ConfigTest`, `KeymapTest`, `RulesTest`, `LandscapeKeyboardTest`, `TouchpadMathTest`, `TouchpadDefaultsTest`, `TouchpadOrientationTest`, `GamepadMathTest`, `GamepadHidTest`, `ThemesTest`,
-`BarLayoutTest`, `LayoutEngineTest`, `DeskGuardPolicyTest`, `LaunchPolicyTest`, `WallpaperModelTest`, `WallpaperScenesTest`, `WallpaperPlaybackTest`, `WallpaperCoverageTest`). Keep those models free of Android framework state.
+`BarLayoutTest`, `LayoutEngineTest`, `DeskGuardPolicyTest`, `LaunchPolicyTest`, `WallpaperModelTest`, `WallpaperScenesTest`, `WallpaperPlaybackTest`, `WallpaperCoverageTest`, `we/*` Wallpaper Engine core and `steam/*` helper tests). Keep those models free of Android framework state.
+
+Kotlin is 2.2.20 (required by the pinned JavaSteam jars). Release builds default to `arm64-v8a` only (`-PomadeskAbis=x86_64` for emulator); verify `lib/arm64-v8a/libapolline_android.so` and `libzstd-jni-*.so` packaging in release APKs and 16 KiB alignment.
 
 ## Package Map
 
@@ -60,8 +64,11 @@ Pure Kotlin modules are covered by JVM unit tests in `app/src/test/java/dev/omad
 | `app/src/main/java/dev/omadesk/` | Thin Android entrypoints: `MainActivity`, `DeskService`, `TouchpadActivity`, `Bridge`, `PairingService`, `DeskTileService`, `Notifs`, `BootReceiver` |
 | `app/src/main/java/dev/omadesk/wm/` | Window manager & overlays: `Desk`, `DeskWorkspaces`, `DeskGroups`, `DeskWindows`, `DeskGuard`, `DeskGuardPolicy`, `DeskDisplays`, `DeskMenus`, `DeskOverlays`, `DeskCapture`, `DeskModels`, `LayoutEngine`, `Decor`, `Overlay`, `Bar`, `Overview` |
 | `app/src/main/java/dev/omadesk/ui/` | Compose shell & themes: `UiTheme` (`C`, `DeskTheme`), `TaskbarUi`, `DockUi`, `LauncherUi`, `CaptureUi`, `FeedbackUi`, `PanelsUi`, `Themes` |
-| `app/src/main/java/dev/omadesk/wallpaper/` | Live wallpaper: pure scene/playback/coverage model, Canvas `LiveWallpaperRenderer`, under-chrome desktop `StageWallpaperView`, optional system `OmadeskWallpaperService` |
-| `app/src/main/java/dev/omadesk/settings/` | Phone settings & 2-step onboarding UI: `SettingsScreen`, `SetupGuide`, `KeymapScreen`, `SettingsComponents` |
+| `app/src/main/java/dev/omadesk/wallpaper/` | Live wallpaper + Wallpaper Engine hosts: pure scene/playback/coverage model, Canvas `LiveWallpaperRenderer`, under-chrome desktop `StageWallpaperView`, `WeDynamicWallpaper` (video/web/scene), `WeWebSandbox`, `EglSceneRenderer`/`ApollineNative`, preview loader, optional system `OmadeskWallpaperService` |
+| `app/src/main/java/dev/omadesk/we/` | Pure Wallpaper Engine import core (`WePaths`, `WeProjectParser`, `WeZip`, `WeMpkg`, `WeLibraryCodec`, limits) + Android `WeStore` (SAF folder/ZIP/`.mpkg`/assets imports, library manifest, `active()`, `importDirectory`) |
+| `app/src/main/java/dev/omadesk/steam/` | Optional Steam QR sign-in + owned Wallpaper Engine Workshop sync (`SteamSync`, encrypted `SteamTokenStore`, `SteamDownloadSupport`/DepotDownloader integration) |
+| `app/src/main/jniLibs/` & `third_party/` | Prebuilt 16 KiB-aligned `libapolline_android.so` (arm64-v8a, x86_64) + vendored MIT/Apache `apolline-scene` source/wrapper and pinned MIT JavaSteam jars/licenses; rebuild with `scripts/build-apolline-android.sh` |
+| `app/src/main/java/dev/omadesk/settings/` | Phone settings & 2-step onboarding UI: `SettingsScreen`, `SetupGuide`, `KeymapScreen`, `SettingsComponents`, `WeWallpaperUi`, `SteamUi` |
 | `app/src/main/java/dev/omadesk/touchpad/` | Phone trackpad, keyboard & gamepad: `PadView`, `TouchpadDecks`, `TouchpadTuningOverlay`, `TouchpadMath`, `TouchpadDefaults` (startup orientation/default decks), `LandscapeKeyboard`, `GamepadMath`, `GamepadView` |
 | `app/src/main/java/dev/omadesk/adb/` | On-device provisioning: `Adb`, `AdbSupport`, `WirelessPortFinder`, `ShizukuBridge` |
 | `app/src/main/java/dev/omadesk/config/` | Persistence & config: `Prefs`, `Sys`, `Apps`, `AppIcon`, `Search`, `Keymap`, `Rules`, `Config`, `ConfigStore` |

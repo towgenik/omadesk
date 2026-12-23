@@ -20,6 +20,7 @@ object ConfigStore {
         wallpaperPhoto = if (photo && Wallpaper.photo.exists()) Base64.encodeToString(Wallpaper.photo.readBytes(), Base64.NO_WRAP) else null,
         liveWallpaper = Prefs.liveWallpaper,
         liveStyle = Prefs.liveStyle,
+        weWallpaper = Prefs.weWallpaper,
         scale = Prefs.scale,
         dockMode = Prefs.dockMode,
         tiling = Prefs.tiling,
@@ -128,6 +129,7 @@ object ConfigStore {
         if (Prefs.wallpaper == -1 && !Wallpaper.photo.exists()) Prefs.wallpaper = 0
         Prefs.liveWallpaper = c.liveWallpaper
         Prefs.liveStyle = c.liveStyle
+        Prefs.weWallpaper = c.weWallpaper
         Prefs.scale = c.scale
         Prefs.dockMode = c.dockMode
         Prefs.tiling = c.tiling

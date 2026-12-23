@@ -106,6 +106,23 @@ dependencies {
     implementation("com.github.MuntashirAkon:libadb-android:3.1.1")
     implementation("com.github.MuntashirAkon:sun-security-android:1.1")
     implementation("org.conscrypt:conscrypt-android:2.5.3")
+    // Optional Wallpaper Engine Workshop sync: pinned MIT JavaSteam jars + explicit runtime deps.
+    implementation(files("libs/javasteam-1.8.0.1-26.jar", "libs/javasteam-depotdownloader-1.8.0.1-26.jar"))
+    implementation("com.squareup.okhttp3:okhttp:5.1.0")
+    implementation("com.squareup.okhttp3:okhttp-coroutines:5.1.0")
+    implementation("io.ktor:ktor-client-core:3.2.2")
+    implementation("io.ktor:ktor-client-cio:3.2.2")
+    implementation("io.ktor:ktor-client-websockets:3.2.2")
+    implementation("org.apache.commons:commons-lang3:3.18.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
+    implementation("org.slf4j:slf4j-nop:2.0.17")
+    implementation("com.google.protobuf:protobuf-java:4.31.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
+    implementation("org.tukaani:xz:1.10")
+    implementation("com.github.luben:zstd-jni:1.5.7-4@aar")
+    implementation("org.bouncycastle:bcprov-jdk15to18:1.81")
+    implementation("com.google.zxing:core:3.5.3")
+    implementation("androidx.webkit:webkit:1.12.1")
 
     testImplementation("junit:junit:4.13.2")
 }

@@ -242,6 +242,16 @@ class ConfigTest {
         assertEquals(dev.omadesk.touchpad.DeckMode.PAD.ordinal, back.touchpadPortraitDeck)
     }
 
+    @Test fun weWallpaperRoundTripsAndDropsUnsafeIds() {
+        val snap = ConfigSnapshot(weWallpaper = "we-1234_ab")
+        assertEquals("we-1234_ab", Config.decode(Config.encode(snap)).weWallpaper)
+        assertEquals("", Config.decode("""{"version":1,"weWallpaper":"../../etc"}""").weWallpaper)
+        assertEquals("", Config.decode("""{"version":1,"weWallpaper":"a/b"}""").weWallpaper)
+        assertThrows(IllegalArgumentException::class.java) {
+            Config.decode("""{"version":1,"weWallpaper":42}""")
+        }
+    }
+
     @Test fun rulesFullscreenRoundTripsAndDefaultsFalse() {
         val rules = listOf(
             AppRule("com.example.game", fullscreen = true),

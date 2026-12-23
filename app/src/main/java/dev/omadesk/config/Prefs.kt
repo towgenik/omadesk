@@ -627,6 +627,16 @@ object Prefs {
         get() = LiveStyle.parse(sp.getString("liveStyle", LiveStyle.DRIFT.id)).id
         set(v) = persist { putString("liveStyle", LiveStyle.parse(v).id) }
 
+    /** Active imported Wallpaper Engine item id ("" means the built-in theme/photo wallpaper). */
+    var weWallpaper: String
+        get() = sp.getString("weWallpaper", "") ?: ""
+        set(v) = persist { if ((sp.getString("weWallpaper", "") ?: "") != v) putString("weWallpaper", v) }
+
+    /** Bumped after a Wallpaper Engine import, removal or asset-folder change so hosts reload. */
+    var weRevision: Long
+        get() = sp.getLong("weRevision", 0L)
+        set(v) = persist { putLong("weRevision", v) }
+
     /** Launcher icon variant: [ICON_AUTO], [ICON_LIGHT], or [ICON_DARK]. */
     var iconMode: Int
         get() = sp.getInt("iconMode", ICON_AUTO).coerceIn(ICON_AUTO, ICON_DARK)

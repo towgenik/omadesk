@@ -28,6 +28,8 @@ data class ConfigSnapshot(
     val wallpaperPhoto: String? = null,
     val liveWallpaper: Boolean = false,
     val liveStyle: String = LiveStyle.DRIFT.id,
+    /** Active imported Wallpaper Engine item id ("" means built-in theme/photo). */
+    val weWallpaper: String = "",
     val scale: Int = 100,
     val dockMode: Int = Prefs.DOCK_AUTO,
     val tiling: Boolean = true,
@@ -121,6 +123,7 @@ object Config {
         if (c.wallpaperPhoto != null) fields["wallpaperPhoto"] = c.wallpaperPhoto
         fields["liveWallpaper"] = c.liveWallpaper
         fields["liveStyle"] = LiveStyle.parse(c.liveStyle).id
+        fields["weWallpaper"] = c.weWallpaper
         fields["scale"] = c.scale
         fields["dockMode"] = c.dockMode
         fields["tiling"] = c.tiling
@@ -245,6 +248,9 @@ object Config {
             },
             liveWallpaper = bool("liveWallpaper", base.liveWallpaper),
             liveStyle = if ("liveStyle" in f) LiveStyle.parse(string("liveStyle", base.liveStyle)).id else LiveStyle.parse(base.liveStyle).id,
+            weWallpaper = string("weWallpaper", base.weWallpaper).let { s ->
+                if (s.length <= 200 && s.all { ch -> ch.isLetterOrDigit() || ch == '-' || ch == '_' }) s else ""
+            },
             scale = int("scale", base.scale).coerceIn(70, 200),
             dockMode = dock,
             tiling = bool("tiling", base.tiling),

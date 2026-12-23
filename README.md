@@ -18,7 +18,7 @@ A rootless tiling desktop for an external monitor on Xiaomi HyperOS phones (Hype
 - **[Desktop & Tiling](manual/02-desktop-and-tiling.md)** — Dwindle/Master-Stack/Grid/Monocle layouts, workspaces 1–9, window groups, scratchpad, bar, dock, multi-display, capture
 - **[Hotkeys](manual/03-hotkeys.md)** — full `Super` keymap, mouse actions, and per-binding rebinding
 - **[Touchpad, Keyboard & Gamepad](manual/04-touchpad-and-keyboard.md)** — precision trackpad gestures, ANSI-65 landscape split keyboard, virtual Xbox 360 gamepad with center trackpad, tuning overlay, OLED blackout
-- **[Themes & Customization](manual/05-themes-and-customization.md)** — Dynamic Material You default, 24 Omarchy themes, live wallpaper (desktop Drift/Sheen/Grid/Photo drift + optional phone live wallpaper), window rules, JSON config export/import
+- **[Themes & Customization](manual/05-themes-and-customization.md)** — Dynamic Material You default, 24 Omarchy themes, live wallpaper (desktop Drift/Sheen/Grid/Photo drift + optional phone live wallpaper), Wallpaper Engine local import (video/web/native scenes) + optional Steam Workshop sync, window rules, JSON config export/import
 - **[Privacy & Troubleshooting](manual/06-privacy-and-troubleshooting.md)** — exact system settings toggled, zero telemetry, common fixes
 
 ## Build

@@ -30,6 +30,8 @@ import dev.omadesk.settings.SetupGuide
 import dev.omadesk.shell.ShellClient
 import dev.omadesk.ui.C
 import dev.omadesk.ui.DeskTheme
+import dev.omadesk.we.WeStore
+import dev.omadesk.we.WeWallpaper
 import dev.omadesk.wm.Wallpaper
 
 class MainActivity : ComponentActivity() {
@@ -46,6 +48,8 @@ class MainActivity : ComponentActivity() {
     private var configVersion by mutableStateOf(0)
     private var photoVersion by mutableStateOf(0)
     private var configStatus by mutableStateOf("")
+    private var weStatus by mutableStateOf("")
+    private var weBusy by mutableStateOf(false)
     private var foreground by mutableStateOf(false)
 
     private val askPairingPermissions = registerForActivityResult(
@@ -105,6 +109,7 @@ class MainActivity : ComponentActivity() {
             runOnUiThread {
                 if (ok) {
                     Prefs.wallpaperRevision = Prefs.wallpaperRevision + 1
+                    Prefs.weWallpaper = ""
                     Prefs.wallpaper = -1
                     DeskService.instance?.desk?.decor?.reloadWallpaper()
                     photoVersion++
@@ -165,6 +170,99 @@ class MainActivity : ComponentActivity() {
                     applySystemBars()
                     configVersion++
                     configStatus = "Imported."
+                }
+            }
+        }.start()
+    }
+
+    private val importWeFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@registerForActivityResult
+        runWeOperation(
+            busyText = "Importing Wallpaper Engine wallpaper…",
+            errorPrefix = "Import failed",
+            work = { app -> WeStore.importDocument(app, uri) },
+            onSuccess = { _, value -> selectImportedWe(value as WeWallpaper) },
+        )
+    }
+
+    private val importWeFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri == null) return@registerForActivityResult
+        runWeOperation(
+            busyText = "Importing Wallpaper Engine folder…",
+            errorPrefix = "Import failed",
+            work = { app -> WeStore.importTree(app, uri) },
+            onSuccess = { _, value -> selectImportedWe(value as WeWallpaper) },
+        )
+    }
+
+    private val importWeAssets = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri == null) return@registerForActivityResult
+        runWeOperation(
+            busyText = "Importing Wallpaper Engine assets…",
+            errorPrefix = "Import failed",
+            work = { app -> WeStore.importAssetsTree(app, uri) },
+            onSuccess = { _, value ->
+                val count = value as? Int ?: 0
+                Prefs.weRevision = Prefs.weRevision + 1
+                DeskService.instance?.desk?.decor?.reloadWallpaper()
+                if (count == 0) "No Wallpaper Engine asset files found." else "Imported $count Wallpaper Engine asset files"
+            },
+        )
+    }
+
+    private fun selectImportedWe(item: WeWallpaper): String {
+        Prefs.weWallpaper = item.id
+        Prefs.liveWallpaper = true
+        Prefs.weRevision = Prefs.weRevision + 1
+        DeskService.instance?.desk?.decor?.reloadWallpaper()
+        return "Imported ${item.title}"
+    }
+
+    private fun removeWe(id: String) {
+        runWeOperation(
+            busyText = "Removing Wallpaper Engine wallpaper…",
+            errorPrefix = "Remove failed",
+            work = { app -> WeStore.remove(app, id) },
+            onSuccess = { _, _ ->
+                if (Prefs.weWallpaper == id) Prefs.weWallpaper = ""
+                DeskService.instance?.desk?.decor?.reloadWallpaper()
+                "Removed from the Wallpaper Engine library."
+            },
+        )
+    }
+
+    /** Runs a blocking [WeStore] call off the main thread, then applies its result on the UI thread. */
+    private fun runWeOperation(
+        busyText: String,
+        errorPrefix: String,
+        work: (android.content.Context) -> Any?,
+        onSuccess: (android.content.Context, Any?) -> String,
+    ) {
+        if (weBusy || isFinishing || isDestroyed) return
+        weBusy = true
+        weStatus = busyText
+        val app = applicationContext
+        Thread {
+            val outcome: Any? = try {
+                work(app)
+            } catch (e: Throwable) {
+                e
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                weBusy = false
+                if (outcome is Throwable) {
+                    val detail = outcome.message?.takeIf { it.isNotBlank() } ?: outcome.javaClass.simpleName
+                    weStatus = "$errorPrefix: $detail"
+                } else {
+                    val status = try {
+                        onSuccess(app, outcome)
+                    } catch (e: Throwable) {
+                        "$errorPrefix: ${e.message ?: e.javaClass.simpleName}"
+                    }
+                    weStatus = status
+                    configVersion++
+                    android.widget.Toast.makeText(this, status, android.widget.Toast.LENGTH_SHORT).show()
                 }
             }
         }.start()
@@ -250,6 +348,12 @@ class MainActivity : ComponentActivity() {
                             showGuide = true
                         },
                         onOpenKeymap = { showKeys = true },
+                        weStatus = weStatus,
+                        weBusy = weBusy,
+                        onImportWeFile = { if (!weBusy) importWeFile.launch(arrayOf("*/*")) },
+                        onImportWeFolder = { if (!weBusy) importWeFolder.launch(null) },
+                        onImportWeAssets = { if (!weBusy) importWeAssets.launch(null) },
+                        onRemoveWe = { id -> if (!weBusy) removeWe(id) },
                     )
                 }
             }

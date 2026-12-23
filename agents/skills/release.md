@@ -39,3 +39,9 @@ scripts/release.sh 0.2.0 --push      # promote ## [Unreleased] -> ## [0.2.0], co
 ```
 
 `scripts/release.sh` runs `:app:testDebugUnitTest`, promotes `## [Unreleased]` in `CHANGELOG.md`, updates compare links for `https://github.com/towgenik/omadesk`, commits `release: vX.Y.Z`, and creates annotated tag `vX.Y.Z`.
+
+
+## Native / bundled library notes (2026-12-23)
+
+- Releases default to `arm64-v8a` only and include `libapolline_android.so` (16 KiB-aligned, API 33, compiled from `third_party/apolline-android` + `third_party/apolline-scene`) and `libzstd-jni-1.5.7-4.so` (from the zstd AAR) plus bundled MIT JavaSteam jars in `app/libs/` (pinned commit `433f2ad...`). Kotlin/Compose plugin is 2.2.20 (JavaSteam metadata requirement).
+- Before tagging, unzip the release APK to confirm only `lib/arm64-v8a/` exists, run `zipalign -c -P 16 4`, and confirm `assets/third_party_notices.txt` is present. Rebuild native libs only with `scripts/build-apolline-android.sh all` and keep `THIRD_PARTY_NOTICES.md`/`third_party/` notices current. Never add Wallpaper Engine assets or Workshop content to the repo/APK.

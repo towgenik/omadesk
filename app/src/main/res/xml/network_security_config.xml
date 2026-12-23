@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Ktor CIO's TLS stack uses the legacy 2-argument trust check, which Android's
+     NetworkSecurityConfig rejects when per-domain entries exist. No per-domain config is
+     declared; the app itself only ever talks to Steam endpoints during the optional sync
+     (and loopback Wireless debugging). -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
