@@ -18,6 +18,8 @@ object ConfigStore {
         theme = Prefs.themeName,
         wallpaper = Prefs.wallpaper,
         wallpaperPhoto = if (photo && Wallpaper.photo.exists()) Base64.encodeToString(Wallpaper.photo.readBytes(), Base64.NO_WRAP) else null,
+        liveWallpaper = Prefs.liveWallpaper,
+        liveStyle = Prefs.liveStyle,
         scale = Prefs.scale,
         dockMode = Prefs.dockMode,
         tiling = Prefs.tiling,
@@ -107,17 +109,25 @@ object ConfigStore {
      */
     fun apply(ctx: Context, c: ConfigSnapshot, preparedPhoto: PreparedPhoto? = null) {
         Prefs.themeName = c.theme
-        Prefs.wallpaper = c.wallpaper
         val photo = preparedPhoto ?: preparePhoto(c.wallpaperPhoto)
+        var photoChanged = false
         if (photo.bytes != null) {
             try {
                 Wallpaper.photo.writeBytes(photo.bytes)
+                photoChanged = true
             } catch (_: Exception) {
             }
         } else if (photo.clearExisting && Wallpaper.photo.exists()) {
-            try { Wallpaper.photo.delete() } catch (_: Exception) {}
+            try {
+                Wallpaper.photo.delete()
+                photoChanged = true
+            } catch (_: Exception) {}
         }
+        if (photoChanged) Prefs.wallpaperRevision = Prefs.wallpaperRevision + 1
+        Prefs.wallpaper = c.wallpaper
         if (Prefs.wallpaper == -1 && !Wallpaper.photo.exists()) Prefs.wallpaper = 0
+        Prefs.liveWallpaper = c.liveWallpaper
+        Prefs.liveStyle = c.liveStyle
         Prefs.scale = c.scale
         Prefs.dockMode = c.dockMode
         Prefs.tiling = c.tiling

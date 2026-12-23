@@ -31,10 +31,12 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
+import android.widget.FrameLayout
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toArgb
 import dev.omadesk.shell.ShellClient
 import dev.omadesk.shell.Task
+import dev.omadesk.wallpaper.StageWallpaperView
 
 /**
  * Omadesk's window frames: title bars (every window), window buttons, resize handles (top window) and all
@@ -73,6 +75,8 @@ class Decor(private val desk: Desk) {
     private val handles = ArrayList<Pair<Int, View>>()
     private var handlesAt: Rect? = null
     private var stage: StageView? = null
+    private var wallpaperView: StageWallpaperView? = null
+    private var stageContainer: FrameLayout? = null
     private val painter by lazy { BarPainter(ctx.resources.displayMetrics.density) }
 
     private companion object {
@@ -83,12 +87,27 @@ class Decor(private val desk: Desk) {
 
     fun start() {
         if (stage != null) return
+        // One accessibility-overlay window hosts the wallpaper underlay and the chrome stage as
+        // children: structural z-order, a single window buffer, and animating the wallpaper only
+        // re-records its own display list instead of window chrome.
+        val wp = StageWallpaperView(ctx, desk.display.displayId, desk.captureId, desk.screen)
         val s = StageView(ctx, painter, barH, desk.screen)
+        val container = FrameLayout(ctx)
+        container.addView(wp, FrameLayout.LayoutParams(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT))
+        container.addView(s, FrameLayout.LayoutParams(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT))
         // The stage is the one window that is always there (the taskbar goes away in full screen), so it keeps the monitor awake.
         val lp = params(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT, 0, 0, touchable = false)
         lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-        wm.addView(s, lp)
+        try {
+            wm.addView(container, lp)
+        } catch (e: Exception) {
+            wp.release()
+            s.release()
+            throw e
+        }
+        wallpaperView = wp
         stage = s
+        stageContainer = container
     }
 
     fun stop() {
@@ -97,11 +116,18 @@ class Decor(private val desk: Desk) {
         bars.clear()
         handles.forEach { remove(it.second) }
         handles.clear()
-        stage?.let { s -> s.release(); remove(s) }
+        stage?.release()
         stage = null
+        wallpaperView?.release()
+        wallpaperView = null
+        stageContainer?.let(::remove)
+        stageContainer = null
     }
 
-    fun reloadWallpaper() { stage?.reloadWallpaper() }
+    fun reloadWallpaper() {
+        stage?.reloadWallpaper()
+        wallpaperView?.reloadWallpaper()
+    }
 
     /** [list] are the visible windows on the desk, top-most first. */
     fun update(list: List<Task>) {
@@ -154,20 +180,19 @@ class Decor(private val desk: Desk) {
     private fun pushScene() {
         val list = ordered()
         val topId = list.firstOrNull()?.id
-        stage?.setScene(
-            list.reversed().filter { it.id != liftedId }.map { t ->
-                val app = Apps.get(ctx, t.pkg)
-                val r = frame(t)
-                StageView.Win(
-                    t.id, r, app?.label ?: t.pkg, app?.icon?.asAndroidBitmap(), t.id == topId, plain = !managed(t),
-                    hover = if (t.id == hoverId) hover else -1,
-                    maximized = !tiled(t) && managed(t) && desk.isMaximized(bodyOf(r)), noTitle = tiled(t),
-                    tabs = desk.groupTabs(t.id),
-                    overflow = desk.letterboxOf(t.id),
-                )
-            },
-            drawWallpaper = desk.helper,
-        )
+        val scene = list.reversed().filter { it.id != liftedId }.map { t ->
+            val app = Apps.get(ctx, t.pkg)
+            val r = frame(t)
+            StageView.Win(
+                t.id, r, app?.label ?: t.pkg, app?.icon?.asAndroidBitmap(), t.id == topId, plain = !managed(t),
+                hover = if (t.id == hoverId) hover else -1,
+                maximized = !tiled(t) && managed(t) && desk.isMaximized(bodyOf(r)), noTitle = tiled(t),
+                tabs = desk.groupTabs(t.id),
+                overflow = desk.letterboxOf(t.id),
+            )
+        }
+        stage?.setScene(scene)
+        wallpaperView?.setScene(scene.map { it.rect }, drawWallpaper = desk.helper)
     }
 
     private fun remove(v: View) = try { wm.removeViewImmediate(v) } catch (_: Exception) {}
@@ -728,9 +753,9 @@ class BarPainter(private val d: Float) {
 }
 
 /**
- * Full-screen, click-through layer above the apps. It paints everything that makes the monitor look like a
- * desktop: wallpaper wherever no window is, shadows, borders and title bars for the windows (clipped by
- * whatever is stacked above them), and every window transition.
+ * Full-screen, click-through chrome layer above the apps. It paints the desktop window frames: shadows,
+ * borders and title bars (clipped by whatever is stacked above them), drag/resize proxies and every window
+ * transition. The wallpaper itself is painted by the sibling [StageWallpaperView] beneath it.
  */
 class StageView(ctx: Context, private val painter: BarPainter, private val barH: Int, private val area: Rect) : View(ctx) {
     /** [plain] windows are not managed by us yet: keep the wallpaper off them but draw no chrome. */
@@ -744,7 +769,6 @@ class StageView(ctx: Context, private val painter: BarPainter, private val barH:
 
     private val d = ctx.resources.displayMetrics.density
     private var wins: List<Win> = emptyList()
-    private var showWallpaper = true
 
     // The open animation: a window's chrome fades and grows in once, right after the helper placed it.
     private val opens = HashMap<Int, ValueAnimator>()
@@ -766,7 +790,6 @@ class StageView(ctx: Context, private val painter: BarPainter, private val barH:
     private var snap: Rect? = null
     private var outline: Rect? = null
 
-    private var wallpaper: Bitmap = Wallpaper.render(area.width(), area.height(), Prefs.wallpaper)
     private val body = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF16181C.toInt() }
     private val shadow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF000000.toInt(); setShadowLayer(30 * d, 0f, 10 * d, 0x8C000000.toInt()) }
     private val lift = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF000000.toInt(); setShadowLayer(48 * d, 0f, 18 * d, 0xB3000000.toInt()) }
@@ -785,9 +808,6 @@ class StageView(ctx: Context, private val painter: BarPainter, private val barH:
     fun reloadWallpaper() {
         ghostFill.color = (C.accent.toArgb() and 0x00FFFFFF) or 0x24000000
         ghostLine.color = C.accent.toArgb()
-        val prev = wallpaper
-        wallpaper = Wallpaper.render(area.width(), area.height(), Prefs.wallpaper)
-        if (!prev.isRecycled && prev !== wallpaper) prev.recycle()
         invalidate()
     }
 
@@ -797,13 +817,11 @@ class StageView(ctx: Context, private val painter: BarPainter, private val barH:
         opens.values.toList().forEach { it.cancel() }
         opens.clear()
         shot = null
-        if (!wallpaper.isRecycled) wallpaper.recycle()
     }
 
-    fun setScene(w: List<Win>, drawWallpaper: Boolean = true) {
-        if (showWallpaper == drawWallpaper && wins == w) return
+    fun setScene(w: List<Win>) {
+        if (wins == w) return
         wins = w
-        showWallpaper = drawWallpaper
         invalidate()
     }
 
@@ -892,14 +910,6 @@ class StageView(ctx: Context, private val painter: BarPainter, private val barH:
         body.color = C.surface.toArgb()
         border.color = C.stroke.toArgb()
         sizeText.color = C.text.toArgb()
-        // Wallpaper everywhere outside open windows — skipped while helper is offline so apps are never hidden.
-        if (showWallpaper) {
-            c.save()
-            c.clipRect(area)
-            for (w in wins) c.clipOutRect(w.rect)
-            c.drawBitmap(wallpaper, area.left.toFloat(), area.top.toFloat(), null)
-            c.restore()
-        }
 
         // Chrome for each window, bottom-most first, never painting over a window stacked above it.
         for ((i, w) in wins.withIndex()) {
@@ -988,12 +998,16 @@ object Wallpaper {
         while (bounds.outWidth / (sample * 2) >= w && bounds.outHeight / (sample * 2) >= h) sample *= 2
         val src = android.graphics.BitmapFactory.decodeFile(photo.path, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val scale = maxOf(w / src.width.toFloat(), h / src.height.toFloat())
-        val dw = src.width * scale
-        val dh = src.height * scale
-        val c = Canvas(out)
-        c.drawBitmap(src, null, RectF((w - dw) / 2, (h - dh) / 2, (w + dw) / 2, (h + dh) / 2), Paint(Paint.FILTER_BITMAP_FLAG))
-        c.drawColor(if (C.dark) 0x33000000 else 0x26FFFFFF)
+        try {
+            val scale = maxOf(w / src.width.toFloat(), h / src.height.toFloat())
+            val dw = src.width * scale
+            val dh = src.height * scale
+            val c = Canvas(out)
+            c.drawBitmap(src, null, RectF((w - dw) / 2, (h - dh) / 2, (w + dw) / 2, (h + dh) / 2), Paint(Paint.FILTER_BITMAP_FLAG))
+            c.drawColor(if (C.dark) 0x33000000 else 0x26FFFFFF)
+        } finally {
+            if (!src.isRecycled) src.recycle()
+        }
         out
     } catch (t: Throwable) { null }
 
@@ -1019,6 +1033,8 @@ object Wallpaper {
         glow(0.2f, 0.9f, 0.55f, tint(C.accent.toArgb(), 0x2E))
         glow(0.85f, 0.1f, 0.5f, tint(C.ok.toArgb(), 0x1F))
         glow(0.55f, 0.5f, 0.4f, tint(C.accent.toArgb(), 0x14))
-        return Bitmap.createScaledBitmap(small, w, h, true)
+        val scaled = Bitmap.createScaledBitmap(small, w, h, true)
+        if (scaled !== small && !small.isRecycled) small.recycle()
+        return scaled
     }
 }

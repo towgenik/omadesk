@@ -8,6 +8,7 @@ Omadesk (`dev.omadesk`) is a rootless tiling desktop for external monitors on Xi
 - **`DeskService` (`AccessibilityService`):** owns display detection, `Desk` overlay windows (bar, dock,
   launcher, window frames, capture), and `Super` keyboard interception (`onKeyEvent`). On Android 17+
   (`SDK >= 37`), `Bridge` hosts a full-screen `SurfaceView` displaying a virtual desktop display.
+- **`OmadeskWallpaperService` (`WallpaperService`):** optional system live wallpaper for the phone's Home/lock screen (`BIND_WALLPAPER`, `supportsMultipleDisplays=false`, always animates while visible using the selected Omadesk style/theme/photo); shares `dev.omadesk.wallpaper` scene/renderer with the desktop's `StageWallpaperView` under-chrome child of `Decor`'s single overlay window.
 - **`ShellServer` (`omadesk_shell`):** runs as `uid 2000` via `app_process`, sending its `IBinder` to
   `HelperProvider` (`dev.omadesk.helper`) to move/resize/hide tasks, capture frames, and expose the
   `uinput` `"Omadesk Touchpad"` pointer.
@@ -22,7 +23,7 @@ For multi-agent work, use `scripts/swarm-room.py` (guide: [agents/swarm-chat-roo
 
 Read the matching guide in `agents/skills/` **before** editing files in that area:
 
-- [Desktop & Window Manager](agents/skills/desk-wm.md) — `Desk` state/controllers, `LayoutEngine`, `Decor`, `OverlayWindow`, `BarLayout`, `Overview`
+- [Desktop & Window Manager](agents/skills/desk-wm.md) — `Desk` state/controllers, `LayoutEngine`, `Decor`, `OverlayWindow`, `BarLayout`, `Overview`, live wallpaper desktop layer
 - [Shell Helper & Virtual Display](agents/skills/shell-helper.md) — `ShellServer`/`ShellClient`, `app_process`, `dev.omadesk.helper`, Android 17 `Bridge`, `uinput` touchpad
 - [ADB & Shizuku Bridge](agents/skills/adb-shizuku.md) — `Adb`, `AdbSupport`, `WirelessPortFinder`, `PairingService`, `ShizukuBridge`, `moe.shizuku.*` AIDL
 - [UI & Themes](agents/skills/ui-themes.md) — `UiTheme`/`C`/`DeskTheme`, taskbar/dock/launcher/panels/capture/feedback UI, `Themes.kt`, `SettingsScreen`
@@ -50,7 +51,7 @@ export JAVA_HOME=/usr/lib/jvm/java-17-openjdk   # JDK 17 required by AGP
 
 Pure Kotlin modules are covered by JVM unit tests in `app/src/test/java/dev/omadesk/` (`AdbSupportTest`,
 `ConfigTest`, `KeymapTest`, `RulesTest`, `LandscapeKeyboardTest`, `TouchpadMathTest`, `TouchpadDefaultsTest`, `TouchpadOrientationTest`, `GamepadMathTest`, `GamepadHidTest`, `ThemesTest`,
-`BarLayoutTest`, `LayoutEngineTest`, `DeskGuardPolicyTest`, `LaunchPolicyTest`). Keep those models free of Android framework state.
+`BarLayoutTest`, `LayoutEngineTest`, `DeskGuardPolicyTest`, `LaunchPolicyTest`, `WallpaperModelTest`, `WallpaperScenesTest`, `WallpaperPlaybackTest`, `WallpaperCoverageTest`). Keep those models free of Android framework state.
 
 ## Package Map
 
@@ -59,6 +60,7 @@ Pure Kotlin modules are covered by JVM unit tests in `app/src/test/java/dev/omad
 | `app/src/main/java/dev/omadesk/` | Thin Android entrypoints: `MainActivity`, `DeskService`, `TouchpadActivity`, `Bridge`, `PairingService`, `DeskTileService`, `Notifs`, `BootReceiver` |
 | `app/src/main/java/dev/omadesk/wm/` | Window manager & overlays: `Desk`, `DeskWorkspaces`, `DeskGroups`, `DeskWindows`, `DeskGuard`, `DeskGuardPolicy`, `DeskDisplays`, `DeskMenus`, `DeskOverlays`, `DeskCapture`, `DeskModels`, `LayoutEngine`, `Decor`, `Overlay`, `Bar`, `Overview` |
 | `app/src/main/java/dev/omadesk/ui/` | Compose shell & themes: `UiTheme` (`C`, `DeskTheme`), `TaskbarUi`, `DockUi`, `LauncherUi`, `CaptureUi`, `FeedbackUi`, `PanelsUi`, `Themes` |
+| `app/src/main/java/dev/omadesk/wallpaper/` | Live wallpaper: pure scene/playback/coverage model, Canvas `LiveWallpaperRenderer`, under-chrome desktop `StageWallpaperView`, optional system `OmadeskWallpaperService` |
 | `app/src/main/java/dev/omadesk/settings/` | Phone settings & 2-step onboarding UI: `SettingsScreen`, `SetupGuide`, `KeymapScreen`, `SettingsComponents` |
 | `app/src/main/java/dev/omadesk/touchpad/` | Phone trackpad, keyboard & gamepad: `PadView`, `TouchpadDecks`, `TouchpadTuningOverlay`, `TouchpadMath`, `TouchpadDefaults` (startup orientation/default decks), `LandscapeKeyboard`, `GamepadMath`, `GamepadView` |
 | `app/src/main/java/dev/omadesk/adb/` | On-device provisioning: `Adb`, `AdbSupport`, `WirelessPortFinder`, `ShizukuBridge` |

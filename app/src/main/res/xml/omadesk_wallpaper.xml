@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<wallpaper xmlns:android="http://schemas.android.com/apk/res/android"
+    android:label="@string/wallpaper_label"
+    android:description="@string/wallpaper_description"
+    android:thumbnail="@drawable/omadesk_wallpaper_thumb"
+    android:supportsAmbientMode="false"
+    android:showMetadataInPreview="true"
+    android:supportsMultipleDisplays="false" />

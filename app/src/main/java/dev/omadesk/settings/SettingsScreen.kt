@@ -2,9 +2,16 @@ package dev.omadesk.settings
 
 import dev.omadesk.wm.*
 
+import android.app.Activity
+import android.app.WallpaperManager
+import android.content.ComponentName
+import android.content.SharedPreferences
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import android.widget.Toast
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -26,6 +34,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,10 +42,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -66,6 +87,8 @@ import dev.omadesk.ui.Label
 import dev.omadesk.ui.Pill
 import dev.omadesk.ui.ThemePicker
 import dev.omadesk.ui.mouseClick
+import dev.omadesk.wallpaper.LiveStyle
+import dev.omadesk.wallpaper.OmadeskWallpaperService
 import dev.omadesk.wm.BarEdge
 import dev.omadesk.wm.Wallpaper
 import kotlinx.coroutines.Dispatchers
@@ -97,10 +120,36 @@ fun SettingsScreen(
     var autoMouse by remember(configVersion) { mutableStateOf(Prefs.autoMouse) }
     var panelOff by remember(configVersion) { mutableStateOf(Prefs.panelOff) }
     var wallpaper by remember(configVersion, photoVersion) { mutableStateOf(Prefs.wallpaper) }
+    var liveWallpaper by remember(configVersion) { mutableStateOf(Prefs.liveWallpaper) }
+    var liveStyle by remember(configVersion) { mutableStateOf(Prefs.liveStyle) }
     var iconMode by remember(configVersion) { mutableStateOf(Prefs.iconMode) }
     var themeId by remember(configVersion) { mutableStateOf(Prefs.themeName) }
     var tiling by remember(configVersion) { mutableStateOf(Prefs.tiling) }
     var reduceMotion by remember(configVersion) { mutableStateOf(Prefs.reduceMotion) }
+    var resumeTick by remember { mutableStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) resumeTick++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    // Keep the Look controls in sync if the desktop menu changes these prefs while Settings stays open.
+    DisposableEffect(ctx) {
+        val prefs = ctx.getSharedPreferences("omadesk", Context.MODE_PRIVATE)
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            when (key) {
+                "wallpaper" -> wallpaper = Prefs.wallpaper
+                "liveWallpaper" -> liveWallpaper = Prefs.liveWallpaper
+                "liveStyle" -> liveStyle = Prefs.liveStyle
+                "reduceMotion" -> reduceMotion = Prefs.reduceMotion
+                "themeName" -> themeId = Prefs.themeName
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
     var dockMode by remember(configVersion) { mutableStateOf(Prefs.dockMode) }
     var barEdge by remember(configVersion) { mutableStateOf(Prefs.barEdge) }
     var scale by remember(configVersion) { mutableStateOf(Prefs.scale) }
@@ -312,9 +361,10 @@ fun SettingsScreen(
                     Prefs.tiling = it
                     DeskService.instance?.desk?.setTiling(it)
                 }
-                Toggle("Reduce motion", "No window animations on the monitor: new windows and maximize or minimize changes appear at once.", reduceMotion) {
+                Toggle("Reduce motion", "No window animations or desktop live wallpaper motion on the monitor: new windows and maximize or minimize changes appear at once.", reduceMotion) {
                     reduceMotion = it
                     Prefs.reduceMotion = it
+                    DeskService.instance?.desk?.decor?.reloadWallpaper()
                 }
                 Label("Dock", 15.sp, C.text)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -655,26 +705,168 @@ fun SettingsScreen(
                         }
                     }
                 }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Box(
-                        Modifier.width(150.dp).aspectRatio(2.4f).background(C.field).border(if (wallpaper == -1) 2.dp else 1.dp, if (wallpaper == -1) C.accent else C.stroke)
-                            .mouseClick {
-                                if (photoPreview != null && wallpaper != -1) {
-                                    wallpaper = -1
-                                    Prefs.wallpaper = -1
-                                    DeskService.instance?.desk?.decor?.reloadWallpaper()
-                                } else {
-                                    onPickWallpaper()
+                SubSection("Wallpaper")
+                val phoneWallpaperStatus = remember(foreground, configVersion, resumeTick) { readPhoneWallpaperStatus(ctx) }
+                val photoSelected = wallpaper == -1 && photoPreview != null
+                val themePreview = remember(configVersion, themeId, C.dark) {
+                    Wallpaper.render(360, 150, 0).asImageBitmap()
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val selected = !photoSelected
+                        val chooseTheme = {
+                            wallpaper = 0
+                            Prefs.wallpaper = 0
+                            DeskService.instance?.desk?.decor?.reloadWallpaper()
+                        }
+                        Box(
+                            Modifier.fillMaxWidth().aspectRatio(2.4f).background(C.field)
+                                .border(if (selected) 2.dp else 1.dp, if (selected) C.accent else C.stroke)
+                                .semantics {
+                                    contentDescription = "Theme wallpaper"
+                                    role = Role.RadioButton
+                                    this.selected = selected
+                                    onClick(label = "Choose Theme") { chooseTheme(); true }
                                 }
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (photoPreview != null) Image(photoPreview, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                        else Label("Your photo", 12.sp, C.dim)
+                                .mouseClick { chooseTheme() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Image(themePreview, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                        }
+                        Label("Theme", 12.sp, if (selected) C.text else C.dim, mono = true)
                     }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Label("Use your own picture as the wallpaper", 15.sp, C.text, maxLines = 2)
-                        Pill(if (photoPreview != null) "Choose another photo" else "Choose a photo") { onPickWallpaper() }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val selected = photoSelected
+                        val choosePhoto = {
+                            if (photoPreview != null) {
+                                wallpaper = -1
+                                Prefs.wallpaper = -1
+                                DeskService.instance?.desk?.decor?.reloadWallpaper()
+                            } else {
+                                onPickWallpaper()
+                            }
+                        }
+                        Box(
+                            Modifier.fillMaxWidth().aspectRatio(2.4f).background(C.field)
+                                .border(if (selected) 2.dp else 1.dp, if (selected) C.accent else C.stroke)
+                                .semantics {
+                                    contentDescription = "Your photo wallpaper"
+                                    role = Role.RadioButton
+                                    this.selected = selected
+                                    onClick(label = if (photoPreview != null) "Choose your photo" else "Choose a photo") {
+                                        choosePhoto(); true
+                                    }
+                                }
+                                .mouseClick { choosePhoto() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (photoPreview != null) Image(photoPreview, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                            else Label("No photo", 12.sp, C.dim)
+                        }
+                        Label("Your photo", 12.sp, if (selected) C.text else C.dim, mono = true)
+                    }
+                }
+                Pill(if (photoPreview != null) "Choose another photo" else "Choose a photo") { onPickWallpaper() }
+                Toggle(
+                    "Live wallpaper",
+                    "Gentle motion on the desktop wallpaper. Pauses when the monitor sleeps, windows cover it, or Reduce motion is on.",
+                    liveWallpaper,
+                ) { on ->
+                    liveWallpaper = on
+                    Prefs.liveWallpaper = on
+                    DeskService.instance?.desk?.decor?.reloadWallpaper()
+                }
+                if (liveWallpaper || phoneWallpaperStatus.ours) {
+                    if (!photoSelected) {
+                        Label("Style", 15.sp, C.text)
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            for (style in LiveStyle.entries) {
+                                val selected = LiveStyle.parse(liveStyle) == style
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    val chooseStyle = {
+                                        liveStyle = style.id
+                                        Prefs.liveStyle = style.id
+                                        DeskService.instance?.desk?.decor?.reloadWallpaper()
+                                    }
+                                    Box(
+                                        Modifier.fillMaxWidth().aspectRatio(2.4f).background(C.field)
+                                            .border(if (selected) 2.dp else 1.dp, if (selected) C.accent else C.stroke)
+                                            .semantics {
+                                                contentDescription = "${style.label} live wallpaper style"
+                                                role = Role.RadioButton
+                                                this.selected = selected
+                                                onClick(label = "Choose ${style.label}") { chooseStyle(); true }
+                                            }
+                                            .mouseClick { chooseStyle() },
+                                    ) {
+                                        LiveStylePreview(style, Modifier.fillMaxSize())
+                                    }
+                                    Label(style.label, 12.sp, if (selected) C.text else C.dim, mono = true, maxLines = 1)
+                                }
+                            }
+                        }
+                        val desc = when (LiveStyle.parse(liveStyle)) {
+                            LiveStyle.DRIFT -> "Soft theme-coloured glows circle the background slowly."
+                            LiveStyle.SHEEN -> "A faint band of accent light sweeps across every 24 seconds."
+                            LiveStyle.GRID -> "A faint dot grid breathes in a slow diagonal wave."
+                        }
+                        Label(desc, 13.sp, C.dim, maxLines = 2)
+                    } else {
+                        Label("Photo drift — your photo zooms and drifts very slowly.", 13.sp, C.dim, maxLines = 2)
+                    }
+                    if (liveWallpaper && reduceMotion) {
+                        Label("Paused on desktop: Reduce motion is on in Display.", 12.sp, C.accent, maxLines = 2)
+                    }
+                }
+                SubSection("Phone home screen")
+                val phoneWallpaperLabel = if (phoneWallpaperStatus.ours) {
+                    val style = if (photoSelected) " · Photo drift" else " · ${LiveStyle.parse(liveStyle).label}"
+                    "Phone wallpaper: Omadesk$style"
+                } else {
+                    phoneWallpaperStatus.label
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(Modifier.size(7.dp).background(if (phoneWallpaperStatus.ours) C.ok else C.dim))
+                    Label(
+                        phoneWallpaperLabel,
+                        14.sp,
+                        if (phoneWallpaperStatus.ours) C.text else C.dim,
+                        mono = true,
+                        maxLines = 2,
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Label(
+                        "Changes your phone's system wallpaper using the theme, photo and style above. Android will ask you to confirm; the desktop keeps its own wallpaper.",
+                        13.sp, C.dim, modifier = Modifier.weight(1f), maxLines = 5,
+                    )
+                    Pill("Use on phone…") {
+                        val intent = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER).putExtra(
+                            WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
+                            ComponentName(ctx, OmadeskWallpaperService::class.java),
+                        )
+                        if (ctx !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        try {
+                            ctx.startActivity(intent)
+                        } catch (_: Exception) {
+                            val chooser = Intent(WallpaperManager.ACTION_LIVE_WALLPAPER_CHOOSER)
+                            if (ctx !is Activity) chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            try {
+                                ctx.startActivity(chooser)
+                            } catch (_: Exception) {
+                                Toast.makeText(ctx, "No live wallpaper picker found", Toast.LENGTH_SHORT).show()
+                            }
+                        }
                     }
                 }
             }
@@ -706,9 +898,9 @@ fun SettingsScreen(
             Card("Configuration") {
                 Label("Save every desktop setting to one JSON file, or load one from another phone or an older install.", 13.sp, C.dim, maxLines = 3)
                 Label(
-                    "Included: theme, wallpaper (with your photo), interface size, dock, tiling, window gaps, bar background, " +
-                        "workspace count with its layouts and splits, pinned apps, night light, notifications, mouse binding, " +
-                        "touchpad, keyboard, phone screen, do not disturb and full-size windows.",
+                    "Included: theme, wallpaper (with your photo), live wallpaper (on/off and style), interface size, dock, tiling, " +
+                        "window gaps, bar background, workspace count with its layouts and splits, pinned apps, night light, " +
+                        "notifications, mouse binding, touchpad, keyboard, phone screen, do not disturb and full-size windows.",
                     13.sp, C.dim, maxLines = 8,
                 )
                 Label("Never included: the Wireless debugging pairing and its key, window positions, the clipboard and the shell history.", 13.sp, C.dim, maxLines = 4)
@@ -749,6 +941,78 @@ fun SettingsScreen(
                         ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/${BuildConfig.REPO}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     } catch (_: Exception) {}
                 }) { Label("github.com/${BuildConfig.REPO}", 12.sp, C.dim, modifier = Modifier.padding(horizontal = 8.dp)) }
+            }
+        }
+    }
+}
+
+private data class PhoneWallpaperStatus(val label: String, val ours: Boolean)
+
+private fun readPhoneWallpaperStatus(ctx: Context): PhoneWallpaperStatus {
+    val ours = ComponentName(ctx.packageName, OmadeskWallpaperService::class.java.name)
+    return try {
+        val info = WallpaperManager.getInstance(ctx).getWallpaperInfo()
+        when {
+            info == null -> PhoneWallpaperStatus("Phone wallpaper: static", false)
+            info.component == ours -> PhoneWallpaperStatus("Phone wallpaper: Omadesk", true)
+            else -> PhoneWallpaperStatus("Phone wallpaper: another app", false)
+        }
+    } catch (_: SecurityException) {
+        PhoneWallpaperStatus("Phone wallpaper: unavailable", false)
+    } catch (_: Exception) {
+        PhoneWallpaperStatus("Phone wallpaper: unavailable", false)
+    }
+}
+
+/** Static representative sample of each live wallpaper style, drawn from the active theme palette. */
+@Composable
+private fun LiveStylePreview(style: LiveStyle, modifier: Modifier = Modifier) {
+    val bg = C.bg
+    val code = C.code
+    val accent = C.accent
+    val ok = C.ok
+    val text = C.text
+    Canvas(modifier.clipToBounds()) {
+        val w = size.width
+        val h = size.height
+        drawRect(Brush.linearGradient(listOf(bg, code), start = Offset(0f, 0f), end = Offset(w, h)))
+        drawRect(
+            Brush.radialGradient(
+                listOf(accent.copy(alpha = 0.42f), accent.copy(alpha = 0f)),
+                center = Offset(w * 0.22f, h * 0.3f),
+                radius = w * 0.48f,
+            ),
+        )
+        drawRect(
+            Brush.radialGradient(
+                listOf(ok.copy(alpha = 0.26f), ok.copy(alpha = 0f)),
+                center = Offset(w * 0.8f, h * 0.72f),
+                radius = w * 0.44f,
+            ),
+        )
+        when (style) {
+            LiveStyle.DRIFT -> Unit
+            LiveStyle.SHEEN -> drawLine(
+                brush = Brush.linearGradient(
+                    listOf(accent.copy(alpha = 0f), accent.copy(alpha = 0.20f), accent.copy(alpha = 0f)),
+                    start = Offset(0f, 0f),
+                    end = Offset(w, 0f),
+                ),
+                start = Offset(w * 0.4f, h * 1.1f),
+                end = Offset(w * 0.72f, -h * 0.1f),
+                strokeWidth = h * 0.26f,
+            )
+            LiveStyle.GRID -> {
+                val cols = 4
+                val rows = 2
+                for (r in 0..rows) for (c in 0..cols) {
+                    val wave = 0.5f + 0.5f * kotlin.math.sin((c / (cols + 1f) + r / (rows + 1f)) * 9.4f)
+                    drawCircle(
+                        text.copy(alpha = 0.10f + 0.22f * wave),
+                        radius = w * 0.011f,
+                        center = Offset(w * (c + 1) / (cols + 2), h * (r + 1) / (rows + 2)),
+                    )
+                }
             }
         }
     }

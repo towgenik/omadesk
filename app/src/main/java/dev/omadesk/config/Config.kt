@@ -9,6 +9,7 @@ import dev.omadesk.touchpad.TouchpadDefaults
 import dev.omadesk.touchpad.TouchpadMath
 import dev.omadesk.ui.Theme
 import dev.omadesk.ui.Themes
+import dev.omadesk.wallpaper.LiveStyle
 import dev.omadesk.wm.BarEdge
 import dev.omadesk.wm.BarLayout
 import dev.omadesk.wm.LayoutKind
@@ -25,6 +26,8 @@ data class ConfigSnapshot(
     val wallpaper: Int = 0,
     /** The user's wallpaper picture, base64, when one is set. */
     val wallpaperPhoto: String? = null,
+    val liveWallpaper: Boolean = false,
+    val liveStyle: String = LiveStyle.DRIFT.id,
     val scale: Int = 100,
     val dockMode: Int = Prefs.DOCK_AUTO,
     val tiling: Boolean = true,
@@ -116,6 +119,8 @@ object Config {
             "wallpaper" to c.wallpaper,
         )
         if (c.wallpaperPhoto != null) fields["wallpaperPhoto"] = c.wallpaperPhoto
+        fields["liveWallpaper"] = c.liveWallpaper
+        fields["liveStyle"] = LiveStyle.parse(c.liveStyle).id
         fields["scale"] = c.scale
         fields["dockMode"] = c.dockMode
         fields["tiling"] = c.tiling
@@ -238,6 +243,8 @@ object Config {
             } else {
                 base.wallpaperPhoto
             },
+            liveWallpaper = bool("liveWallpaper", base.liveWallpaper),
+            liveStyle = if ("liveStyle" in f) LiveStyle.parse(string("liveStyle", base.liveStyle)).id else LiveStyle.parse(base.liveStyle).id,
             scale = int("scale", base.scale).coerceIn(70, 200),
             dockMode = dock,
             tiling = bool("tiling", base.tiling),

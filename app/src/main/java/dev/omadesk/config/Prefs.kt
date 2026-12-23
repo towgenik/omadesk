@@ -13,6 +13,7 @@ import dev.omadesk.ui.Themes
 import dev.omadesk.wm.BarEdge
 import dev.omadesk.wm.BarLayout
 import dev.omadesk.wm.LayoutKind
+import dev.omadesk.wallpaper.LiveStyle
 
 import android.content.Context
 import android.content.SharedPreferences
@@ -610,6 +611,21 @@ object Prefs {
     var wallpaper: Int
         get() = sp.getInt("wallpaper", 0)
         set(v) = persist { putInt("wallpaper", v) }
+
+    /** Bumped whenever the custom wallpaper photo is written or removed so hosts reload it. */
+    var wallpaperRevision: Long
+        get() = sp.getLong("wallpaperRevision", 0L)
+        set(v) = persist { putLong("wallpaperRevision", v) }
+
+    /** Gentle motion on the monitor wallpaper; pauses on sleep, covered windows or reduce motion. */
+    var liveWallpaper: Boolean
+        get() = sp.getBoolean("liveWallpaper", false)
+        set(v) = persist { putBoolean("liveWallpaper", v) }
+
+    /** Live style id: [LiveStyle.DRIFT], [LiveStyle.SHEEN], or [LiveStyle.GRID]. */
+    var liveStyle: String
+        get() = LiveStyle.parse(sp.getString("liveStyle", LiveStyle.DRIFT.id)).id
+        set(v) = persist { putString("liveStyle", LiveStyle.parse(v).id) }
 
     /** Launcher icon variant: [ICON_AUTO], [ICON_LIGHT], or [ICON_DARK]. */
     var iconMode: Int

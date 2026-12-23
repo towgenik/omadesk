@@ -104,6 +104,7 @@ class MainActivity : ComponentActivity() {
             }
             runOnUiThread {
                 if (ok) {
+                    Prefs.wallpaperRevision = Prefs.wallpaperRevision + 1
                     Prefs.wallpaper = -1
                     DeskService.instance?.desk?.decor?.reloadWallpaper()
                     photoVersion++

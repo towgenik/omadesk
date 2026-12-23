@@ -12,6 +12,8 @@ class ConfigTest {
         theme = "tokyo-night",
         wallpaper = -1,
         wallpaperPhoto = "aGVsbG8=",
+        liveWallpaper = true,
+        liveStyle = "sheen",
         scale = 115,
         dockMode = Prefs.DOCK_ALWAYS,
         tiling = false,
@@ -78,6 +80,8 @@ class ConfigTest {
 
     @Test fun absentNewKeysKeepTheBase() {
         val base = ConfigSnapshot(
+            liveWallpaper = true,
+            liveStyle = "grid",
             gamepadMiniPad = false,
             gamepadMiniPadMode = 1,
             gamepadPadButton = false,
@@ -93,6 +97,8 @@ class ConfigTest {
         assertEquals(base, Config.decode("""{"version":1}""", base))
         // A build that predates motion controls decodes with both features off and defaults.
         val defaults = Config.decode("""{"version":1}""")
+        assertEquals(false, defaults.liveWallpaper)
+        assertEquals("drift", defaults.liveStyle)
         assertEquals(false, defaults.gamepadGyroAim)
         assertEquals(100, defaults.gamepadGyroSensitivity)
         assertEquals(false, defaults.gamepadGyroInvertY)
@@ -139,6 +145,28 @@ class ConfigTest {
             "gamepadTiltSensitivity",
             "gamepadTiltDeadzone",
         )) assertTrue(key in encoded)
+    }
+
+    @Test fun liveWallpaperRoundTripsEncodesAndCoercesUnknownStyle() {
+        val encoded = Config.encode(snapshot)
+        assertTrue("\"liveWallpaper\"" in encoded)
+        assertTrue("\"liveStyle\"" in encoded)
+        val back = Config.decode(encoded)
+        assertEquals(true, back.liveWallpaper)
+        assertEquals("sheen", back.liveStyle)
+
+        for (raw in listOf("drift", "sheen", "grid")) {
+            assertEquals(raw, Config.decode("""{"version":1,"liveStyle":"$raw"}""").liveStyle)
+        }
+        for (raw in listOf("", "  ", "neon", "DRIFT-ish")) {
+            assertEquals("drift", Config.decode("""{"version":1,"liveStyle":"$raw"}""").liveStyle)
+        }
+        // An explicit value wins over the base; a missing key keeps the base.
+        val base = ConfigSnapshot(liveWallpaper = false, liveStyle = "grid")
+        assertEquals("sheen", Config.decode("""{"version":1,"liveStyle":"sheen"}""", base).liveStyle)
+        assertEquals("grid", Config.decode("""{"version":1}""", base).liveStyle)
+        val baseUnknown = ConfigSnapshot(liveStyle = "unknown")
+        assertEquals("drift", Config.decode("""{"version":1}""", baseUnknown).liveStyle)
     }
 
     @Test fun legacyGamepadRumbleFallsBackToImportedTouchpadHaptics() {
@@ -256,6 +284,10 @@ class ConfigTest {
             """{"version":1,"gamepadTiltSteer":0}""",                  // wrong type
             """{"version":1,"gamepadTiltSensitivity":"fast"}""",       // wrong type
             """{"version":1,"gamepadTiltDeadzone":"wide"}""",          // wrong type
+            """{"version":1,"liveWallpaper":"yes"}""",                 // wrong type
+            """{"version":1,"liveWallpaper":1}""",                     // wrong type
+            """{"version":1,"liveStyle":1}""",                         // wrong type
+            """{"version":1,"liveStyle":true}""",                      // wrong type
             """{"version":1,}""",                      // trailing comma
         )) {
             assertThrows(bad, IllegalArgumentException::class.java) { Config.decode(bad) }

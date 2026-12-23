@@ -43,7 +43,7 @@ Combine multiple windows into one tabbed tile on a workspace:
 - **Auto-Hide Dock:** Sits at the bottom edge with the Apps button, pinned apps, and running apps (`Super+Shift+D` cycles **Auto-hide**, **Always**, **Off**). In Auto-hide, the dock hides whenever the active workspace has windows and reveals on bottom-edge hover or tap. Hovering shows labels and live window previews; drag pinned icons to reorder; right-click for window/pin actions; middle-click to close an app's windows.
 - **App Launcher (`Super+Space`):** Search installed apps, phone settings, math expressions, and web searches.
 - **Omarchy Menu (`Super+Alt+Space` or tapping `Super`):** Compact categorized menu for apps, layouts, appearance, bar/dock options, capture, and settings.
-- **Desktop Menu (`Super+Alt+D` or right-click empty wallpaper):** Access desktop actions and left-column pinned desktop icons.
+- **Desktop Menu (`Super+Alt+D` or right-click empty wallpaper):** Access desktop actions and left-column pinned desktop icons, including the **Live wallpaper** toggle for the desktop background.
 - **Quick Settings (`Super+Ctrl+A`) & Notifications (`Super+,`):** Wi-Fi, Bluetooth, volume, media controls, phone screen toggle, capture, night light, and mirrored phone notifications.
 
 ## Quake Console & Clipboard

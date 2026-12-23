@@ -19,6 +19,7 @@ import dev.omadesk.ui.Icon
 import dev.omadesk.ui.MenuRow
 import dev.omadesk.ui.PopupContent
 import dev.omadesk.ui.Themes
+import dev.omadesk.wallpaper.LiveStyle
 import kotlin.math.abs
 
 fun Desk.toggleMenu() = if (menuOpen) hideMenu() else showMenu()
@@ -162,6 +163,7 @@ private fun Desk.rootMenuRows(): List<MenuRow> = listOf(
 private fun Desk.styleMenuRows(): List<MenuRow> = listOf(
     MenuRow("Theme: ${C.theme.name}") { showThemePicker() },
     MenuRow("Wallpaper") { cycleWallpaper() },
+    MenuRow(liveWallpaperMenuLabel()) { toggleLiveWallpaper() },
     MenuRow("Bar background") { cycleBarBackground() },
     MenuRow("Bar position: ${barEdgeLabel()}") { cycleBarEdge() },
     MenuRow(if (barHidden) "Show the bar" else "Hide the bar") { toggleBar() },
@@ -514,6 +516,7 @@ fun Desk.showDesktopMenu(x: Int, y: Int) {
         MenuItem("All apps") { toggleApps() },
         MenuItem("Theme: ${C.theme.name}") { cycleTheme() },
         MenuItem("Wallpaper") { cycleWallpaper() },
+        MenuItem(liveWallpaperMenuLabel()) { toggleLiveWallpaper() },
         MenuItem(if (gapsEnabled) "Turn window gaps off" else "Turn window gaps on") { toggleGaps() },
         MenuItem("Dock: ${dockLabel()}") { cycleDock() },
         MenuItem(if (tilingEnabled) "Turn tiling off" else "Turn tiling on") {
@@ -572,6 +575,22 @@ fun Desk.cycleWallpaper() {
     Prefs.wallpaper = if (Prefs.wallpaper == -1) 0 else -1
     decor.reloadWallpaper()
     toast(if (Prefs.wallpaper == -1) "Wallpaper: your photo" else "Wallpaper: the theme")
+}
+
+private fun liveWallpaperStyleLabel(photo: Boolean): String =
+    if (photo) "Photo drift" else LiveStyle.parse(Prefs.liveStyle).label
+
+private fun Desk.liveWallpaperMenuLabel(): String =
+    if (!Prefs.liveWallpaper) "Live wallpaper: off"
+    else if (Prefs.reduceMotion) "Live wallpaper: paused (Reduce motion)"
+    else "Live wallpaper: ${liveWallpaperStyleLabel(Prefs.wallpaper == -1 && Wallpaper.photo.exists())}"
+
+fun Desk.toggleLiveWallpaper() {
+    Prefs.liveWallpaper = !Prefs.liveWallpaper
+    decor.reloadWallpaper()
+    val on = Prefs.liveWallpaper
+    val label = if (!on) "Live wallpaper: off" else if (Prefs.reduceMotion) "Live wallpaper: paused (Reduce motion)" else "Live wallpaper: ${liveWallpaperStyleLabel(Prefs.wallpaper == -1 && Wallpaper.photo.exists())}"
+    toast(label)
 }
 
 fun Desk.stepScale(dir: Int) {
