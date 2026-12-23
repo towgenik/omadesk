@@ -454,10 +454,13 @@ data class GamepadLayout(
             val h = (safeHeight - y0 - inB).coerceAtLeast(1f)
             val s = minOf(h, w / 1.95f)
 
-            val outerL = Rect2(x0 + 0.04f * s, y0 + 0.03f * s, x0 + 0.30f * s, y0 + 0.20f * s)
-            val innerL = Rect2(x0 + 0.325f * s, y0 + 0.03f * s, x0 + 0.54f * s, y0 + 0.18f * s)
-            val outerR = Rect2(x0 + w - 0.30f * s, y0 + 0.03f * s, x0 + w - 0.04f * s, y0 + 0.20f * s)
-            val innerR = Rect2(x0 + w - 0.54f * s, y0 + 0.03f * s, x0 + w - 0.325f * s, y0 + 0.18f * s)
+            // Corner-safe shoulders with zero mask insets: outer top-left (0.055s, 0.04s) at the
+            // reference 2608x1200 viewport (s=1200 -> 66,48) sits ~22 px inside the R=138 rounded
+            // corner arc; the bay still starts 0.03s after the inner shoulder.
+            val outerL = Rect2(x0 + 0.055f * s, y0 + 0.04f * s, x0 + 0.315f * s, y0 + 0.205f * s)
+            val innerL = Rect2(x0 + 0.34f * s, y0 + 0.04f * s, x0 + 0.555f * s, y0 + 0.195f * s)
+            val outerR = Rect2(x0 + w - 0.315f * s, y0 + 0.04f * s, x0 + w - 0.055f * s, y0 + 0.205f * s)
+            val innerR = Rect2(x0 + w - 0.555f * s, y0 + 0.04f * s, x0 + w - 0.34f * s, y0 + 0.195f * s)
 
             val l2Rect = if (swapShoulders) innerL else outerL
             val l1Rect = if (swapShoulders) outerL else innerL

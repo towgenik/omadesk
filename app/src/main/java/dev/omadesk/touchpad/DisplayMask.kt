@@ -118,6 +118,82 @@ data class DisplayMask(
     }
 
     /**
+     * True when [hole] is a mid-edge side punch-hole that should be avoided locally by the
+     * surface that crosses it (gamepad hole punch, keyboard per-row shift) instead of turning a
+     * whole side of the root chrome into a blank gutter.
+     *
+     * Criteria: hole center vertically within the middle half of the stage (`[0.25H, 0.75H]`)
+     * and horizontally near the left or right edge (left edge <= 15% W or right edge >= 85% W).
+     * The SVG reference at turns 1 (rect 27..83 x 572..628 on 2608x1200) and turns 3 (mirrored
+     * 2525..2581) qualify; a top/bottom corner punch or wide top notch does not.
+     */
+    fun isSideCenterHole(hole: Hole): Boolean {
+        if (!isFinitePositive(width) || !isFinitePositive(height)) return false
+        val r = hole.rect
+        if (!isFiniteRect(r) || r.w <= 0f || r.h <= 0f) return false
+        if (r.cy < height * SIDE_CENTER_MIN_CENTER_Y_FRAC || r.cy > height * SIDE_CENTER_MAX_CENTER_Y_FRAC) {
+            return false
+        }
+        // Only small local punch-holes are handled locally; tall/full-height synthesized edge
+        // bands (e.g. a platform reporting waterfall edge insets without boundingRects) must
+        // still reserve their edge inset.
+        if (r.h > height * SIDE_CENTER_MAX_HEIGHT_FRAC || r.w > width * SIDE_CENTER_MAX_WIDTH_FRAC) {
+            return false
+        }
+        return r.l <= width * SIDE_CENTER_EDGE_FRAC || r.r >= width * (1f - SIDE_CENTER_EDGE_FRAC)
+    }
+
+    /**
+     * Per-side stage insets for root chrome that must not reserve global side gutters for
+     * punch-holes which are handled locally by the surface crossing them.
+     *
+     * Starts all four sides at [cornerClearance]. Skips:
+     * - narrow top-center holes (handled by the portrait top bar gap, see [topCenterGap]);
+     * - mid-edge side-center holes (see [isSideCenterHole]), handled locally by the gamepad
+     *   hole punch and the landscape keyboard's per-row hole avoidance.
+     *
+     * Every other hole uses the same cheapest-side exclusion as [edgeInsets] (wide top notches,
+     * tall top+bottom cutouts, corner punch-holes, upside-down bottom holes, and synthesized
+     * full-height edge bands); holes large enough to be edge bands are never skipped as
+     * side-center. For the SVG reference this yields corner clearance only on all four sides at
+     * turns 0, 1 and 3, and bottom = 83 + gap at turns 2.
+     */
+    fun contentEdgeInsets(cornerMarginPx: Float, holeGapPx: Float): InsetsF {
+        val corner = cornerClearance(cornerMarginPx)
+        if (!isFinitePositive(width) || !isFinitePositive(height)) {
+            return InsetsF(corner, corner, corner, corner)
+        }
+        val gap = if (holeGapPx.isFinite()) holeGapPx.coerceAtLeast(0f) else 0f
+        var left = corner
+        var top = corner
+        var right = corner
+        var bottom = corner
+        for (hole in holes) {
+            val r = hole.rect
+            if (!isFiniteRect(r) || r.w <= 0f || r.h <= 0f) continue
+            if (isNarrowTopCenterHole(hole, gap)) continue
+            if (isSideCenterHole(hole)) continue
+            val costLeft = r.r + gap
+            val costRight = width - r.l + gap
+            val costTop = r.b + gap
+            val costBottom = height - r.t + gap
+            val minLR = min(costLeft, costRight)
+            val minTB = min(costTop, costBottom)
+            if (minLR <= minTB + EDGE_SIDE_PREFERENCE_PX) {
+                if (costLeft <= costRight) left = max(left, costLeft) else right = max(right, costRight)
+            } else {
+                if (costTop <= costBottom) top = max(top, costTop) else bottom = max(bottom, costBottom)
+            }
+        }
+        return InsetsF(
+            left = if (left.isFinite()) left else 0f,
+            top = if (top.isFinite()) top else 0f,
+            right = if (right.isFinite()) right else 0f,
+            bottom = if (bottom.isFinite()) bottom else 0f,
+        )
+    }
+
+    /**
      * Rect (stage coordinates) spanning the first narrow top-center hole expanded by [gapPx] on
      * all sides: horizontal `[hole.l - gap, hole.r + gap]`, vertical `[hole.t - gap, hole.b +
      * gap]`. Returns null when there is no narrow top-center hole (e.g. rotated stage).
@@ -176,6 +252,11 @@ data class DisplayMask(
         private const val TOP_CENTER_MAX_CENTER_Y_FRAC = 0.15f
         private const val TOP_CENTER_CENTER_TOL_FRAC = 0.08f
         private const val TOP_CENTER_MAX_WIDTH_FRAC = 0.18f
+        private const val SIDE_CENTER_MIN_CENTER_Y_FRAC = 0.25f
+        private const val SIDE_CENTER_MAX_CENTER_Y_FRAC = 0.75f
+        private const val SIDE_CENTER_EDGE_FRAC = 0.15f
+        private const val SIDE_CENTER_MAX_HEIGHT_FRAC = 0.25f
+        private const val SIDE_CENTER_MAX_WIDTH_FRAC = 0.25f
         private const val EDGE_SIDE_PREFERENCE_PX = 4f
 
         private fun normalizeTurns(turns: Int): Int = ((turns % 4) + 4) % 4

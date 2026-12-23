@@ -567,9 +567,12 @@ class TouchpadActivity : Activity(), PadHost {
     private fun applyLayoutInsets() {
         if (!::rootLayout.isInitialized) return
         val mask = screenMask ?: DisplayMask(0f, 0f, 0f, emptyList())
-        // Corner radius + actual hole rects in stage px (no status-bar/gesture bands). In
+        // Root chrome stays inside the rounded corners only; narrow top-center holes are handled
+        // by the portrait top bar gap and side-center punch-holes are handled locally by the
+        // gamepad punch / keyboard per-row shift (contentEdgeInsets skips both, no side gutters).
+        // Wide notches, corner punch-holes and upside-down bottom holes still inset the root. In
         // multi-window, system bar insets stay as a per-side floor.
-        val maskRoot = mask.edgeInsets(dpf(3f), dpf(8f))
+        val maskRoot = mask.contentEdgeInsets(dpf(3f), dpf(8f))
         val floor = if (baseInsetMulti) {
             val m = TouchpadOrientation.mapInsets(baseSafeL, baseSafeT, baseSafeR, baseSafeB, stageTurns)
             InsetsF(m.left.toFloat(), m.top.toFloat(), m.right.toFloat(), m.bottom.toFloat())
@@ -596,30 +599,37 @@ class TouchpadActivity : Activity(), PadHost {
             )
         }
         updatePortraitTopBarMask()
+        landscapeKeyboard?.let { kb ->
+            // Row bounds depend on the keyboard's stage offset (available after layout) and the
+            // stage mask; refresh now and once more after the padding/layout pass settles.
+            kb.onStageMaskChanged()
+            kb.post {
+                landscapeKeyboard?.onStageMaskChanged()
+            }
+        }
         if (::gamepadView.isInitialized) {
-            // Preserve the full-size gamepad scale: clear the hole side and keep the outer
-            // shoulders inside the rounded top corners (left/right side-corner inset only).
-            val gMask = mask.gamepadInsets(sideCornerPx = maxOf(24f, dpf(8f)), holeGapPx = dpf(8f))
-            val g = InsetsF(
-                left = maxOf(gMask.left, floor.left),
-                top = maxOf(gMask.top, floor.top),
-                right = maxOf(gMask.right, floor.right),
-                // Bottom system bar/IME is handled by outerFrame padding (no double inset).
-                bottom = gMask.bottom,
-            )
+            // Gamepad keeps full-edge original hand positions: no global hole-side strip. In
+            // fullscreen safe insets are zero; multi-window keeps mapped system bars on L/T/R
+            // (bottom is handled by outerFrame padding), and the physical hole is punched out
+            // and touch-excluded locally in GamepadView.
+            val gFloor = if (baseInsetMulti) floor else InsetsF(0f, 0f, 0f, 0f)
             gamepadView.setSafeInsets(
-                g.left.roundToInt(),
-                g.top.roundToInt(),
-                g.right.roundToInt(),
-                g.bottom.roundToInt(),
+                gFloor.left.roundToInt(),
+                gFloor.top.roundToInt(),
+                gFloor.right.roundToInt(),
+                0,
             )
+            gamepadView.setMaskHoles(screenMask?.holes.orEmpty())
         }
         if (::tuningOverlay.isInitialized) {
+            // The tuning sheet uses full edge insets (safe for wide notches/corner punch-holes);
+            // its own card margins clear narrow top-center/side punch-holes. Scrim stays full-screen.
+            val tuningMask = mask.edgeInsets(dpf(3f), dpf(8f))
             tuningOverlay.view.setPadding(
-                root.left.roundToInt(),
-                root.top.roundToInt(),
-                root.right.roundToInt(),
-                root.bottom.roundToInt(),
+                tuningMask.left.roundToInt(),
+                tuningMask.top.roundToInt(),
+                tuningMask.right.roundToInt(),
+                tuningMask.bottom.roundToInt(),
             )
         }
         applyRootBackground()
@@ -1466,6 +1476,8 @@ class TouchpadActivity : Activity(), PadHost {
                 onActivity = ::resetIdleTimer,
             )
             landscapeKeyboard = kb
+            kb.maskHolesProvider = { screenMask?.holes.orEmpty() }
+            kb.stageOffsetProvider = { offsetInStage(kb) }
             keyPopupOverlay?.let { overlay -> kb.popupHostInvalidator = { overlay.invalidate() } }
             deck.addView(kb, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 

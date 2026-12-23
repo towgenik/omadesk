@@ -121,6 +121,11 @@ class GamepadView(
     private var insetR = 0f
     private var insetB = 0f
 
+    // Local physical-hole regions in stage/view coordinates (gamepad fills the stage). They are
+    // punched out of the drawn surface and cannot start a control; the layout itself stays
+    // full-edge with zero side gutters.
+    private var maskHoles: List<DisplayMask.Hole> = emptyList()
+
     private var oledStage = 1
     private var hidReady = false
     private var locked = false
@@ -503,6 +508,43 @@ class GamepadView(
         }
     }
 
+    /**
+     * Set the physical hole regions (stage coordinates == view-local coordinates because the
+     * gamepad fills the stage). Stored as a defensive copy; a change only invalidates because
+     * holes are punched at draw time over the chassis bitmap rather than changing the layout.
+     */
+    fun setMaskHoles(holes: List<DisplayMask.Hole>) {
+        val copy = holes.toList()
+        if (copy != maskHoles) {
+            maskHoles = copy
+            invalidate()
+        }
+    }
+
+    /** True when (x, y) is inside (or within [pad] of) any physical hole. Finite-safe. */
+    private fun inMaskHole(x: Float, y: Float, pad: Float): Boolean {
+        if (!x.isFinite() || !y.isFinite()) return false
+        val extra = if (pad.isFinite()) pad.coerceAtLeast(0f) else 0f
+        for (hole in maskHoles) {
+            val circle = hole.circle
+            if (circle != null) {
+                if (circle.cx.isFinite() && circle.cy.isFinite() && circle.r.isFinite() && circle.r >= 0f &&
+                    circle.contains(x, y, extra)
+                ) {
+                    return true
+                }
+            } else {
+                val r = hole.rect
+                if (r.l.isFinite() && r.t.isFinite() && r.r.isFinite() && r.b.isFinite() &&
+                    r.contains(x, y, extra)
+                ) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     fun setOledStage(stage: Int) {
         if (oledStage != stage) {
             oledStage = stage
@@ -875,6 +917,9 @@ class GamepadView(
     }
 
     private fun hitTestRole(x: Float, y: Float, l: GamepadLayout): Int {
+        // Never start a new control on or immediately around the physical punch-hole. Existing
+        // held gestures keep tracking (hitTestRole is only used for new pointer downs / re-hits).
+        if (inMaskHole(x, y, dp(4f))) return ROLE_NONE
         // 1. Top control row: Back/KB (tap exit, hold 450ms lock) + Settings/SET
         // (exact bounds; ignore a second finger on an already-held button)
         if (l.backBtn.contains(x, y, dp(3f))) return if (isRoleHeld(ROLE_TOP_BACK)) ROLE_NONE else ROLE_TOP_BACK
@@ -1683,6 +1728,29 @@ class GamepadView(
                 strokePaint.color = danger
                 strokePaint.strokeWidth = dp(2f)
                 canvas.drawRect(rectF, strokePaint)
+            }
+        }
+
+        // 8. Local physical-hole punch: draw the background color over the final frame so the
+        // actual punch-hole visually notches the trackpad/stick well/border/dots/overlays beneath
+        // it (e.g. left trackpad with the hole on the left edge). No clipping, no side gutters.
+        if (maskHoles.isNotEmpty()) {
+            fillPaint.color = if (stealth) Color.BLACK else C.bg.toArgb()
+            for (hole in maskHoles) {
+                val circle = hole.circle
+                if (circle != null) {
+                    if (circle.cx.isFinite() && circle.cy.isFinite() && circle.r.isFinite() && circle.r > 0f) {
+                        canvas.drawCircle(circle.cx, circle.cy, circle.r, fillPaint)
+                    }
+                } else {
+                    val r = hole.rect
+                    if (r.l.isFinite() && r.t.isFinite() && r.r.isFinite() && r.b.isFinite() &&
+                        r.w > 0f && r.h > 0f
+                    ) {
+                        rectF.set(r.l, r.t, r.r, r.b)
+                        canvas.drawRect(rectF, fillPaint)
+                    }
+                }
             }
         }
     }

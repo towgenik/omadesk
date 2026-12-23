@@ -262,6 +262,152 @@ class DisplayMaskTest {
     }
 
     @Test
+    fun contentEdgeInsetsSkipsNarrowTopCenterAndSideCenterHoles() {
+        val gap = 21f
+        val margin = 7.875f
+
+        // turns 0: narrow top-center hole is skipped (portrait top bar gap handles it).
+        val m0 = DisplayMask.reference(1200f, 2608f, 0)
+        val c0 = m0.cornerClearance(0f)
+        val i0 = m0.contentEdgeInsets(0f, gap)
+        assertClose("t0 content left corner", c0, i0.left)
+        assertClose("t0 content top corner", c0, i0.top)
+        assertClose("t0 content right corner", c0, i0.right)
+        assertClose("t0 content bottom corner", c0, i0.bottom)
+        assertFalse("t0 hole not side-center", m0.isSideCenterHole(m0.holes[0]))
+
+        // turns 1: left mid-edge punch-hole is skipped: no 104px side gutter.
+        val m1 = DisplayMask.reference(1200f, 2608f, 1)
+        assertTrue("t1 hole is side-center", m1.isSideCenterHole(m1.holes[0]))
+        val i1 = m1.contentEdgeInsets(0f, gap)
+        assertClose("t1 content left corner only", c0, i1.left)
+        assertClose("t1 content top corner", c0, i1.top)
+        assertClose("t1 content right corner", c0, i1.right)
+        assertClose("t1 content bottom corner", c0, i1.bottom)
+        assertTrue("t1 no hole-side strip", i1.left < 83f)
+        val i1m = m1.contentEdgeInsets(margin, gap)
+        val c1m = m1.cornerClearance(margin)
+        assertClose("t1 margin left corner only", c1m, i1m.left)
+        assertClose("t1 margin top corner only", c1m, i1m.top)
+        assertClose("t1 margin right corner only", c1m, i1m.right)
+        assertClose("t1 margin bottom corner only", c1m, i1m.bottom)
+
+        // turns 3: mirrored right mid-edge punch-hole is skipped too.
+        val m3 = DisplayMask.reference(1200f, 2608f, 3)
+        assertTrue("t3 hole is side-center", m3.isSideCenterHole(m3.holes[0]))
+        val i3 = m3.contentEdgeInsets(0f, gap)
+        assertClose("t3 content left corner", c0, i3.left)
+        assertClose("t3 content top corner", c0, i3.top)
+        assertClose("t3 content right corner only", c0, i3.right)
+        assertClose("t3 content bottom corner", c0, i3.bottom)
+        assertTrue("t3 no hole-side strip", i3.right < 83f)
+    }
+
+    @Test
+    fun contentEdgeInsetsKeepsOtherHoleInsets() {
+        val gap = 21f
+        // turns 2: upside-down bottom-center hole still gets bottom = 83 + gap.
+        val m2 = DisplayMask.reference(1200f, 2608f, 2)
+        val c2 = m2.cornerClearance(0f)
+        val i2 = m2.contentEdgeInsets(0f, gap)
+        assertClose("t2 bottom hole", 83f + gap, i2.bottom)
+        assertClose("t2 left corner", c2, i2.left)
+        assertClose("t2 top corner", c2, i2.top)
+        assertClose("t2 right corner", c2, i2.right)
+        assertFalse("t2 bottom hole not side-center", m2.isSideCenterHole(m2.holes[0]))
+
+        // Wide top notch (emulator waterfall 252x126 at 1080x2400): top = 126 + gap.
+        val wide = DisplayMask.fromWindow(1080f, 2400f, 0, 0f, listOf(Rect2(414f, 0f, 666f, 126f)))
+        assertFalse("wide notch not side-center", wide.isSideCenterHole(wide.holes[0]))
+        val wi = wide.contentEdgeInsets(0f, gap)
+        val wc = wide.cornerClearance(0f)
+        assertClose("wide notch top", 126f + gap, wi.top)
+        assertClose("wide notch left corner", wc, wi.left)
+        assertClose("wide notch right corner", wc, wi.right)
+        assertClose("wide notch bottom corner", wc, wi.bottom)
+
+        // Tall top+bottom cutout still reserves both edges.
+        val tall = DisplayMask.fromWindow(
+            1080f, 2400f, 0, 0f,
+            listOf(Rect2(351f, 0f, 729f, 84f), Rect2(351f, 2316f, 729f, 2400f)),
+        )
+        val ti = tall.contentEdgeInsets(0f, gap)
+        assertClose("tall top", 84f + gap, ti.top)
+        assertClose("tall bottom", 84f + gap, ti.bottom)
+
+        // Corner punch-hole pushes sideways instead of using a top band.
+        val tl = DisplayMask.fromWindow(1080f, 2400f, 0, 0f, listOf(Rect2(0f, 0f, 136f, 136f)))
+        assertFalse("top-left punch not side-center", tl.isSideCenterHole(tl.holes[0]))
+        val tli = tl.contentEdgeInsets(0f, gap)
+        assertClose("corner punch left", 136f + gap, tli.left)
+        assertClose("corner punch top corner", tl.cornerClearance(0f), tli.top)
+        val tr = DisplayMask.fromWindow(1080f, 2400f, 0, 0f, listOf(Rect2(944f, 0f, 1080f, 136f)))
+        val tri = tr.contentEdgeInsets(0f, gap)
+        assertClose("corner punch right", 136f + gap, tri.right)
+        assertClose("corner punch top corner", tr.cornerClearance(0f), tri.top)
+    }
+
+    @Test
+    fun contentEdgeInsetsSideCenterCriteriaAndDegenerateInputs() {
+        val w = 2608f
+        val h = 1200f
+        val gap = 21f
+        fun maskWith(hole: DisplayMask.Hole) = DisplayMask(w, h, 138f, listOf(hole))
+        fun rectHole(r: Rect2) = DisplayMask.Hole(r, null)
+        val corner = DisplayMask.cornerClearance(138f, 0f)
+
+        // Mid-height near left edge: skipped.
+        val side = maskWith(rectHole(Rect2(27f, 572f, 83f, 628f)))
+        assertTrue("side hole skipped", side.isSideCenterHole(side.holes[0]))
+        assertClose("side skip", corner, side.contentEdgeInsets(0f, gap).left)
+        // Mirrored near right edge: skipped.
+        val sideR = maskWith(rectHole(Rect2(w - 83f, 572f, w - 27f, 628f)))
+        assertTrue("right side hole skipped", sideR.isSideCenterHole(sideR.holes[0]))
+        assertClose("right side skip", corner, sideR.contentEdgeInsets(0f, gap).right)
+        // Vertical range boundaries are inclusive: cy == 0.25H and 0.75H are skipped.
+        val atQuarter = maskWith(rectHole(Rect2(27f, h * 0.25f - 28f, 83f, h * 0.25f + 28f)))
+        assertTrue("cy at 0.25H skipped", atQuarter.isSideCenterHole(atQuarter.holes[0]))
+        assertClose("cy at 0.25H left corner", corner, atQuarter.contentEdgeInsets(0f, gap).left)
+        val atThreeQuarter = maskWith(rectHole(Rect2(27f, h * 0.75f - 28f, 83f, h * 0.75f + 28f)))
+        assertTrue("cy at 0.75H skipped", atThreeQuarter.isSideCenterHole(atThreeQuarter.holes[0]))
+        assertClose("cy at 0.75H left corner", corner, atThreeQuarter.contentEdgeInsets(0f, gap).left)
+        // Just above 0.25H near left edge is NOT side-center: keeps the left exclusion.
+        val above = maskWith(rectHole(Rect2(27f, 260f, 83f, 316f)))
+        assertFalse("cy 288 not side-center", above.isSideCenterHole(above.holes[0]))
+        assertClose("cy 288 left inset", 83f + gap, above.contentEdgeInsets(0f, gap).left)
+        // Just below 0.75H near left edge is NOT side-center.
+        val below = maskWith(rectHole(Rect2(27f, 877f, 83f, 933f)))
+        assertFalse("cy 905 not side-center", below.isSideCenterHole(below.holes[0]))
+        assertClose("cy 905 left inset", 83f + gap, below.contentEdgeInsets(0f, gap).left)
+        // Mid-height hole away from both side edges is NOT skipped (ordinary exclusion).
+        val center = maskWith(rectHole(Rect2(1250f, 572f, 1306f, 628f)))
+        assertFalse("center mid-height hole not side-center", center.isSideCenterHole(center.holes[0]))
+        val ci = center.contentEdgeInsets(0f, gap)
+        assertClose("center hole top", 628f + gap, ci.top)
+        assertClose("center hole left corner", corner, ci.left)
+
+        // A full-height synthesized edge band (waterfall fallback) is NOT a local side-center
+        // punch-hole: it must keep its left/right inset.
+        val band = DisplayMask(1080f, 2400f, 0f, listOf(rectHole(Rect2(0f, 0f, 53f, 2400f))))
+        assertFalse("full-height edge band not side-center", band.isSideCenterHole(band.holes[0]))
+        assertClose("full-height edge band left inset", 53f + gap, band.contentEdgeInsets(0f, gap).left)
+
+        // Non-finite/degenerate holes ignored.
+        val bad = DisplayMask(w, h, 138f, listOf(
+            DisplayMask.Hole(Rect2(Float.NaN, 0f, 10f, 10f), null),
+            DisplayMask.Hole(Rect2(0f, 0f, 0f, 0f), null),
+        ))
+        assertFalse(bad.isSideCenterHole(bad.holes[0]))
+        val bi = bad.contentEdgeInsets(0f, gap)
+        assertClose("bad hole ignored", corner, bi.left)
+        val zero = DisplayMask(0f, 0f, 0f, emptyList())
+        val zi = zero.contentEdgeInsets(5f, 5f)
+        assertClose("zero content inset", 0f, zi.left)
+        assertClose("zero content inset top", 0f, zi.top)
+        assertTrue(zi.right.isFinite() && zi.bottom.isFinite())
+    }
+
+    @Test
     fun referenceScalesAt1080x2400AndFromWindowClassifiesSquareHoles() {
         val ref = DisplayMask.reference(1080f, 2400f, 0)
         assertClose("scaled width", 1080f, ref.width)
