@@ -1,6 +1,13 @@
 # Omadesk
 
-A rootless tiling desktop for an external monitor on Xiaomi HyperOS phones (HyperOS 3 / Android 16 and HyperOS 4 / Android 17). Plug into a USB-C dock or monitor to turn video output into a Hyprland/Omarchy-inspired workspace with real resizable windows, an arrangeable bar, an auto-hiding dock, and your phone as a precision trackpad, split keyboard, and virtual Xbox 360 gamepad.
+A rootless tiling desktop for an external monitor on Xiaomi HyperOS phones (HyperOS 3 / Android 16 and HyperOS 4 / Android 17). Plug into a USB-C dock or monitor to turn video output into a Hyprland/Omarchy-inspired workspace with real resizable windows, an arrangeable bar, an auto-hiding dock, and your phone as a precision trackpad, split keyboard, and virtual Xbox 360 gamepad — and invite friends to play from their browser with [Remote Play](manual/07-remote-play.md) on trusted Wi-Fi or the optional HTTPS Internet link.
+
+## Features
+
+- **Desktop & tiling:** Dwindle / Master-Stack / Grid / Monocle layouts across 9 workspaces with window groups, scratchpad, an arrangeable bar, and an auto-hiding dock on the external monitor.
+- **Phone as input:** precision trackpad, split landscape keyboard, and a full-screen virtual Xbox 360 gamepad with motion controls and rumble.
+- **Themes & wallpaper:** Dynamic Material You plus 24 Omarchy themes, animated live wallpapers, Wallpaper Engine project import, and optional Steam Workshop sync.
+- **Remote Play:** browser-based gamepads for friends on your Wi-Fi, with host approval, encrypted frames, and an optional HTTPS Internet link.
 
 ## Install
 
@@ -20,6 +27,7 @@ A rootless tiling desktop for an external monitor on Xiaomi HyperOS phones (Hype
 - **[Touchpad, Keyboard & Gamepad](manual/04-touchpad-and-keyboard.md)** — precision trackpad gestures, ANSI-65 landscape split keyboard, virtual Xbox 360 gamepad with center trackpad, tuning overlay, OLED blackout
 - **[Themes & Customization](manual/05-themes-and-customization.md)** — Dynamic Material You default, 24 Omarchy themes, live wallpaper (desktop Drift/Sheen/Grid/Photo drift + optional phone live wallpaper), Wallpaper Engine local import (video/web/native scenes) + optional Steam Workshop sync, window rules, JSON config export/import
 - **[Privacy & Troubleshooting](manual/06-privacy-and-troubleshooting.md)** — exact system settings toggled, zero telemetry, common fixes
+- **[Remote Play](manual/07-remote-play.md)** — host a browser-based virtual Xbox 360 gamepad for friends on the same Wi-Fi or the optional HTTPS Internet link (QR/link, host approval, multi-player slots, optional pointer/view roles, encrypted frames)
 
 ## Build
 

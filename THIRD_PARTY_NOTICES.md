@@ -1,6 +1,6 @@
 # Third-party notices
 
-Omadesk bundles the following third-party component:
+Omadesk bundles the following third-party components:
 
 ## apolline-scene
 
@@ -17,6 +17,16 @@ respective crates (see `third_party/apolline-scene/Cargo.lock` for the exact ver
 No Wallpaper Engine application files, shared `assets` or Workshop content are included in the
 repository or APK. Users import their own locally owned copies.
 
+## @noble crypto (Remote Play browser client)
+
+- Source: `@noble/curves` 2.5.2, `@noble/ciphers` 2.5.0, `@noble/hashes` 2.5.1 (https://github.com/paulmillr/noble-curves,
+  https://github.com/paulmillr/noble-ciphers, https://github.com/paulmillr/noble-hashes)
+- License: MIT (see `app/src/main/assets/remote/vendor/LICENSE.txt`, also bundled in the APK)
+- Use: pure-JavaScript P-256 ECDH, HKDF-SHA256, SHA-256 and AES-256-GCM bundled into
+  `app/src/main/assets/remote/vendor.js`, served locally by the Remote Play host so the browser
+  controller also works on plain-HTTP LAN origins where WebCrypto is unavailable. No CDN or
+  external script is loaded.
+
 The full generated notice/license bundle for the statically linked Rust crates and the JVM
-libraries (JavaSteam, ZXing, Ktor, OkHttp, kotlinx, etc.) is bundled in
+libraries (JavaSteam, ZXing, Ktor client/server, OkHttp, kotlinx, etc.) is bundled in
 `app/src/main/assets/third_party_notices.txt`.

@@ -54,6 +54,10 @@ import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -271,6 +275,10 @@ fun Pill(text: String, accent: Boolean = false, onClick: () -> Unit) {
     val bg = if (accent) C.accent else if (hovered) C.active else C.field
     Box(
         Modifier.background(bg).border(1.dp, if (accent) C.accent else C.stroke).hoverable(src).mouseClick(onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                onClick(label = text) { onClick(); true }
+            }
             .padding(horizontal = 14.dp, vertical = 8.dp),
     ) { Label(text, 12.sp, if (accent) C.onAccent else C.text, FontWeight.Medium, mono = true) }
 }

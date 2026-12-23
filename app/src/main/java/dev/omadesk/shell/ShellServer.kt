@@ -52,6 +52,11 @@ object ShellServer {
             return
         }
         println("omadesk shell server v$VERSION up, serving uid $allowedUid")
+        try {
+            Runtime.getRuntime().addShutdownHook(Thread({
+                try { stopAllGamepadsForLinkLoss() } catch (_: Throwable) {}
+            }, "omadesk-gamepad-cleanup"))
+        } catch (_: Throwable) {}
         thread(isDaemon = true) {
             while (true) {
                 synchronized(linkLock) {
@@ -85,8 +90,12 @@ object ShellServer {
     const val TRANSACT_POINTER = 4
     const val TRANSACT_DISPLAY = 5
     const val TRANSACT_GAMEPAD = 6
+    /** Slot-aware gamepad input: int slot (0..7) followed by the same packed ints as [TRANSACT_GAMEPAD]. */
+    const val TRANSACT_GAMEPAD_SLOT = 7
     /** One-way server->app callback on the app's binder: packed (strong shl 16) or weak rumble (0..100 each). */
     const val CALLBACK_GAMEPAD_RUMBLE = 1
+    /** One-way server->app remote-slot rumble callback: int slot (1..7), then packed strong/weak (0..100 each). */
+    const val CALLBACK_GAMEPAD_SLOT_RUMBLE = 2
     @Volatile private var appLinked = false
     private val linkLock = Object()
     private var appClient: IBinder? = null
@@ -102,6 +111,24 @@ object ShellServer {
             val w = weak.coerceIn(0, 100)
             data.writeInt((s shl 16) or w)
             client.transact(CALLBACK_GAMEPAD_RUMBLE, data, null, IBinder.FLAG_ONEWAY)
+        } catch (_: Throwable) {
+        } finally {
+            data.recycle()
+        }
+    }
+
+    /** Send a remote slot's (1..7) force-feedback update to the app (never call while holding linkLock). */
+    internal fun sendSlotGamepadRumble(slot: Int, strong: Int, weak: Int) {
+        if (!GamepadHub.isRemoteSlot(slot)) return
+        val client = synchronized(linkLock) { appClient } ?: return
+        if (!client.isBinderAlive) return
+        val data = android.os.Parcel.obtain()
+        try {
+            val s = strong.coerceIn(0, 100)
+            val w = weak.coerceIn(0, 100)
+            data.writeInt(slot)
+            data.writeInt((s shl 16) or w)
+            client.transact(CALLBACK_GAMEPAD_SLOT_RUMBLE, data, null, IBinder.FLAG_ONEWAY)
         } catch (_: Throwable) {
         } finally {
             data.recycle()
@@ -165,6 +192,26 @@ object ShellServer {
                     )
                     return true
                 }
+                TRANSACT_GAMEPAD_SLOT -> {
+                    val slot = data.readInt()
+                    val buttons = data.readInt()
+                    val hatAndLt = data.readInt()
+                    val lxy = data.readInt()
+                    val rxy = data.readInt()
+                    val rt = data.readInt()
+                    reportGamepadSlot(
+                        slot = slot,
+                        buttons = buttons,
+                        hat = hatAndLt and 0xFF,
+                        lx = lxy and 0xFFFF,
+                        ly = (lxy ushr 16) and 0xFFFF,
+                        rx = rxy and 0xFFFF,
+                        ry = (rxy ushr 16) and 0xFFFF,
+                        lt = (hatAndLt ushr 8) and 0x7FFF,
+                        rt = rt and 0x7FFF,
+                    )
+                    return true
+                }
                 TRANSACT_DISPLAY -> {
                     var surface: android.view.Surface? = null
                     val id = try {
@@ -188,16 +235,23 @@ object ShellServer {
                             appLinked = false
                             linkLock.notifyAll()
                         }
+                        try { stopAllGamepadsForLinkLoss() } catch (_: Throwable) {}
                         return true
                     }
                     val recipient = IBinder.DeathRecipient {
+                        var cleared = false
                         synchronized(linkLock) {
                             if (appClient === client) {
                                 appClient = null
                                 appDeath = null
                                 appLinked = false
                                 linkLock.notifyAll()
+                                cleared = true
                             }
+                        }
+                        // App process died: release every uinput pad (local + remote) so none linger.
+                        if (cleared) {
+                            try { stopAllGamepadsForLinkLoss() } catch (_: Throwable) {}
                         }
                     }
                     var linked = false
@@ -323,6 +377,17 @@ object ShellServer {
         "gamepad_stop" -> { Gamepad.stop(); "" }
         "gamepad_disassociate" -> { Gamepad.disassociate(); "" }
         "gamepad_status" -> Gamepad.status()
+        "gamepad_slot_start" -> {
+            val slot = a.getOrNull(1)?.toIntOrNull() ?: throw IllegalArgumentException("no gamepad slot")
+            startGamepadSlot(slot, a.getOrNull(2)?.toIntOrNull() ?: -1)
+        }
+        "gamepad_slot_stop" -> {
+            val slot = a.getOrNull(1)?.toIntOrNull() ?: throw IllegalArgumentException("no gamepad slot")
+            stopGamepadSlot(slot)
+            ""
+        }
+        "gamepad_slot_stop_all" -> { stopAllRemoteGamepads(); "" }
+        "gamepad_slot_status" -> gamepadSlotStatus(a)
         "text" -> typeText(a[1].toInt(), a.drop(2).joinToString("\t"))
         "key" -> { key(a[1].toInt(), a[2].toInt(), a.getOrNull(3)?.toIntOrNull() ?: 0); "" }
         "clip" -> clip(a.getOrNull(1) ?: "get")
@@ -1429,10 +1494,15 @@ object ShellServer {
         }
     }
 
-    // ---- virtual USB gamepad via stock uinput JSON tool + FF_RUMBLE (Xbox 360 identity, zero JNI) ----
+    // ---- virtual USB gamepads via stock uinput JSON tool + FF_RUMBLE (Xbox 360 identity, zero JNI) ----
 
-    object Gamepad {
-        private const val RUMBLE_LEVEL = 80
+    /**
+     * One slot's uinput gamepad process. Slot 0 is the legacy local pad (exact [GamepadHid] identity);
+     * remote slots 1..7 get distinct uinput ids/names via [GamepadHub]. Each slot owns its process,
+     * stdout FF reader, device descriptor/display association, last injected state and rumble gate.
+     */
+    private class GamepadSlot(val slot: Int) {
+        private val padName = GamepadHub.nameForSlot(slot)
         private val lifecycleLock = Any()
         private val ioLock = Any()
         private var proc: Process? = null
@@ -1454,6 +1524,8 @@ object ShellServer {
         private var lastLt = 0
         private var lastRt = 0
 
+        fun isRunning(): Boolean = synchronized(lifecycleLock) { proc?.isAlive == true && out != null }
+
         private fun publishRumble(on: Boolean, force: Boolean = false) {
             val changed = synchronized(rumbleLock) {
                 if (!force && lastRumbleOn == on) false else {
@@ -1463,8 +1535,14 @@ object ShellServer {
             }
             if (changed) {
                 val mag = if (on) RUMBLE_LEVEL else 0
-                ShellServer.sendGamepadRumble(mag, mag)
+                if (slot == GamepadHub.LOCAL_SLOT) ShellServer.sendGamepadRumble(mag, mag)
+                else ShellServer.sendSlotGamepadRumble(slot, mag, mag)
             }
+        }
+
+        private fun publishRumbleIfCurrent(owner: Process, on: Boolean) {
+            val current = synchronized(lifecycleLock) { proc === owner }
+            if (current) publishRumble(on)
         }
 
         private fun onVibrating(on: Boolean) = publishRumble(on)
@@ -1481,7 +1559,7 @@ object ShellServer {
                 for (id in ids) {
                     if (id in actualBefore) continue
                     val dev = getDev.invoke(im, id) as? InputDevice ?: continue
-                    if (dev.name == GamepadHid.NAME && dev.vendorId == GamepadHid.VID && dev.productId == GamepadHid.PID) {
+                    if (dev.name == padName && dev.vendorId == GamepadHid.VID && dev.productId == GamepadHid.PID) {
                         return dev
                     }
                 }
@@ -1515,7 +1593,7 @@ object ShellServer {
                 proc = p
                 out = newOut
                 readerRunning = true
-                thread(isDaemon = true, name = "uinput-gamepad-out") {
+                thread(isDaemon = true, name = "uinput-gamepad-$slot-out") {
                     try {
                         val reader = p.inputStream.bufferedReader(Charsets.UTF_8)
                         val sb = StringBuilder()
@@ -1559,14 +1637,15 @@ object ShellServer {
                         }
                     } catch (_: Throwable) {
                     } finally {
-                        publishRumble(false)
+                        // Ignore a stale reader from a stopped/restarted process so it cannot clear new rumble.
+                        publishRumbleIfCurrent(p, false)
                     }
                 }
-                thread(isDaemon = true, name = "uinput-gamepad-err") {
+                thread(isDaemon = true, name = "uinput-gamepad-$slot-err") {
                     try { p.errorStream.copyTo(java.io.OutputStream.nullOutputStream()) } catch (_: Throwable) {}
                 }
                 try {
-                    if (!writeLineLocked(GamepadHid.buildUinputRegisterJson())) {
+                    if (!writeLineLocked(GamepadHub.buildUinputRegisterJson(slot))) {
                         throw IllegalStateException("uinput register write failed")
                     }
                     var dev: InputDevice? = null
@@ -1611,14 +1690,15 @@ object ShellServer {
         }
 
         fun report(buttons: Int, hat: Int, lx: Int, ly: Int, rx: Int, ry: Int, lt: Int, rt: Int) {
-            val cleanButtons = buttons and GamepadHid.VALID_BUTTON_MASK
-            val cleanHat = hat and 0x0F
-            val clx = lx.coerceIn(0, GamepadHid.STICK_MAX)
-            val cly = ly.coerceIn(0, GamepadHid.STICK_MAX)
-            val crx = rx.coerceIn(0, GamepadHid.STICK_MAX)
-            val cry = ry.coerceIn(0, GamepadHid.STICK_MAX)
-            val clt = lt.coerceIn(0, GamepadHid.TRIGGER_MAX)
-            val crt = rt.coerceIn(0, GamepadHid.TRIGGER_MAX)
+            val clean = GamepadHub.sanitize(buttons, hat, lx, ly, rx, ry, lt, rt)
+            val cleanButtons = clean.buttons
+            val cleanHat = clean.hat
+            val clx = clean.lx
+            val cly = clean.ly
+            val crx = clean.rx
+            val cry = clean.ry
+            val clt = clean.lt
+            val crt = clean.rt
             var failed = false
             synchronized(ioLock) {
                 val events = ArrayList<Int>(33)
@@ -1646,7 +1726,7 @@ object ShellServer {
                 if (crt != lastRt) { events += GamepadHid.EV_ABS; events += GamepadHid.ABS_RZ; events += crt }
                 if (events.isNotEmpty()) {
                     events += GamepadHid.EV_SYN; events += 0; events += 0
-                    val line = GamepadHid.buildInjectJson(events)
+                    val line = GamepadHub.buildInjectJson(slot, events)
                     if (!writeLineLocked(line)) {
                         failed = true
                     } else {
@@ -1720,6 +1800,97 @@ object ShellServer {
                 associatedUnique = unique
             } catch (_: Throwable) {}
         }
+
+        private companion object {
+            const val RUMBLE_LEVEL = 80
+        }
+    }
+
+    private val remoteSlotsLock = Any()
+    private val remoteSlots = HashMap<Int, GamepadSlot>()
+
+    private fun startGamepadSlot(slot: Int, displayId: Int): String {
+        require(GamepadHub.isValidSlot(slot)) { "bad gamepad slot $slot" }
+        if (slot == GamepadHub.LOCAL_SLOT) return Gamepad.start(displayId)
+        val pad = synchronized(remoteSlotsLock) {
+            remoteSlots.getOrPut(slot) { GamepadSlot(slot) }
+        }
+        return pad.start(displayId)
+    }
+
+    private fun stopGamepadSlot(slot: Int) {
+        if (slot == GamepadHub.LOCAL_SLOT) {
+            Gamepad.stop()
+            return
+        }
+        if (!GamepadHub.isRemoteSlot(slot)) return
+        val pad = synchronized(remoteSlotsLock) { remoteSlots[slot] } ?: return
+        pad.stop()
+    }
+
+    /** Stops remote slots 1..7 only; the local phone pad (slot 0) is untouched. */
+    private fun stopAllRemoteGamepads() {
+        val pads = synchronized(remoteSlotsLock) { remoteSlots.values.toList() }
+        for (pad in pads) {
+            try { pad.stop() } catch (_: Throwable) {}
+        }
+    }
+
+    /** Link loss / helper shutdown: release every uinput pad, local and remote. */
+    private fun stopAllGamepadsForLinkLoss() {
+        try { Gamepad.stop() } catch (_: Throwable) {}
+        stopAllRemoteGamepads()
+    }
+
+    private fun reportGamepadSlot(
+        slot: Int, buttons: Int, hat: Int, lx: Int, ly: Int, rx: Int, ry: Int, lt: Int, rt: Int,
+    ) {
+        when {
+            slot == GamepadHub.LOCAL_SLOT -> Gamepad.report(buttons, hat, lx, ly, rx, ry, lt, rt)
+            GamepadHub.isRemoteSlot(slot) -> {
+                val pad = synchronized(remoteSlotsLock) { remoteSlots[slot] } ?: return
+                if (!pad.isRunning()) return
+                pad.report(buttons, hat, lx, ly, rx, ry, lt, rt)
+            }
+            else -> return
+        }
+    }
+
+    /**
+     * `gamepad_slot_status` -> JSON map of all slots ("0".."7") to their status ("stopped" or "ok:<unique|default>").
+     * `gamepad_slot_status <slot>` -> that slot's raw status string.
+     */
+    private fun gamepadSlotStatus(args: List<String>): String {
+        val raw = args.getOrNull(1)
+        if (raw == null) {
+            val arr = JSONObject()
+            for (slot in 0..GamepadHub.MAX_SLOT) {
+                val status = if (slot == GamepadHub.LOCAL_SLOT) Gamepad.status()
+                else synchronized(remoteSlotsLock) { remoteSlots[slot] }?.status() ?: "stopped"
+                arr.put(slot.toString(), status)
+            }
+            return arr.toString()
+        }
+        val slot = raw.toIntOrNull() ?: throw IllegalArgumentException("bad gamepad slot")
+        require(GamepadHub.isValidSlot(slot)) { "bad gamepad slot $slot" }
+        return if (slot == GamepadHub.LOCAL_SLOT) Gamepad.status()
+        else synchronized(remoteSlotsLock) { remoteSlots[slot] }?.status() ?: "stopped"
+    }
+
+    /** Legacy local slot 0 API wrapper (TouchpadActivity/ShellClient local gamepad path unchanged). */
+    object Gamepad {
+        private val local = GamepadSlot(GamepadHub.LOCAL_SLOT)
+
+        fun start(displayId: Int): String = local.start(displayId)
+
+        fun status(): String = local.status()
+
+        fun report(buttons: Int, hat: Int, lx: Int, ly: Int, rx: Int, ry: Int, lt: Int, rt: Int) =
+            local.report(buttons, hat, lx, ly, rx, ry, lt, rt)
+
+        fun stop() = local.stop()
+
+        fun disassociate() = local.disassociate()
     }
 
     // ---- keys and text for a specific display ----

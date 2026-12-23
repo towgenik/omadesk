@@ -113,6 +113,10 @@ dependencies {
     implementation("io.ktor:ktor-client-core:3.2.2")
     implementation("io.ktor:ktor-client-cio:3.2.2")
     implementation("io.ktor:ktor-client-websockets:3.2.2")
+    // Remote Play host: LAN HTTP + WebSocket server in the app process
+    implementation("io.ktor:ktor-server-core:3.2.2")
+    implementation("io.ktor:ktor-server-cio:3.2.2")
+    implementation("io.ktor:ktor-server-websockets:3.2.2")
     implementation("org.apache.commons:commons-lang3:3.18.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
     implementation("org.slf4j:slf4j-nop:2.0.17")

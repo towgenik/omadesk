@@ -1,8 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Ktor CIO's TLS stack uses the legacy 2-argument trust check, which Android's
      NetworkSecurityConfig rejects when per-domain entries exist. No per-domain config is
-     declared; the app itself only ever talks to Steam endpoints during the optional sync
-     (and loopback Wireless debugging). -->
+     declared; the app itself only ever talks to loopback Wireless debugging, Steam endpoints
+     during the optional sync, and — only while the user starts Remote Play — the LAN
+     controller server (plain HTTP on the local network) and, only after enabling the
+     optional Internet link, the hosted opentunnel service (HTTPS API, WSS bridge and relay).
+     Base cleartext is allowed for the LAN Remote Play controller page. -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="true" />
 </network-security-config>

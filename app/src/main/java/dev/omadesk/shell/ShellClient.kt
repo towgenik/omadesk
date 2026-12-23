@@ -68,6 +68,12 @@ object ShellClient {
                 postRumble((packed ushr 16) and 0xFFFF, packed and 0xFFFF)
                 return true
             }
+            if (code == ShellServer.CALLBACK_GAMEPAD_SLOT_RUMBLE) {
+                val slot = try { data.readInt() } catch (_: Throwable) { -1 }
+                val packed = try { data.readInt() } catch (_: Throwable) { 0 }
+                postSlotRumble(slot, (packed ushr 16) and 0xFFFF, packed and 0xFFFF)
+                return true
+            }
             return super.onTransact(code, data, reply, flags)
         }
     }
@@ -75,13 +81,27 @@ object ShellClient {
     val connected get() = remote?.isBinderAlive == true
 
     /** Listeners told (on the main thread) when the helper appears. */
-    val onConnected = ArrayList<() -> Unit>()
+    val onConnected = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
 
     /** Listeners told (on the main thread) when the helper binder goes away. */
-    val onDisconnected = ArrayList<() -> Unit>()
+    val onDisconnected = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
 
-    /** Listeners told (on the main thread) when the virtual gamepad receives force-feedback (strong, weak 0..100). */
+    /** Listeners told (on the main thread) when the local gamepad receives force-feedback (strong, weak 0..100). */
     val onRumble = ArrayList<(Int, Int) -> Unit>()
+
+    /**
+     * Listeners told (on the main thread) when any virtual pad slot receives force-feedback:
+     * (slot, strong, weak), magnitudes 0..100. Slot 0 is the local phone pad (also delivered to
+     * [onRumble]); remote player pads use slots 1..7.
+     */
+    val onSlotRumble = java.util.concurrent.CopyOnWriteArrayList<(slot: Int, strong: Int, weak: Int) -> Unit>()
+
+    private fun postSlotRumble(slot: Int, strong: Int, weak: Int) {
+        if (!GamepadHub.isValidSlot(slot)) return
+        val s = strong.coerceIn(0, 100)
+        val w = weak.coerceIn(0, 100)
+        main.post { onSlotRumble.toList().forEach { it(slot, s, w) } }
+    }
 
     private fun postRumble(strong: Int, weak: Int) {
         val s = strong.coerceIn(0, 100)
@@ -100,7 +120,9 @@ object ShellClient {
                         pendingRumbleStrong to pendingRumbleWeak
                     }
                 } ?: break
-                onRumble.toList().forEach { it(next.first, next.second) }
+                val (rs, rw) = next
+                onRumble.toList().forEach { it(rs, rw) }
+                onSlotRumble.toList().forEach { it(GamepadHub.LOCAL_SLOT, rs, rw) }
             }
         }
     }
@@ -122,6 +144,7 @@ object ShellClient {
             }
         }
         if (changed) {
+            resetRemoteSlotCaches()
             postRumble(0, 0)
             main.post { onDisconnected.toList().forEach { it() } }
         }
@@ -130,6 +153,7 @@ object ShellClient {
     fun attach(binder: IBinder) {
         resetPointerCache()
         resetGamepadCache()
+        resetRemoteSlotCaches()
         postRumble(0, 0)
         synchronized(remoteLock) { remote = binder }
         val data = Parcel.obtain()
@@ -575,6 +599,277 @@ object ShellClient {
         request("gamepad_start", displayId, cb = cb)
 
     fun stopGamepad() = request("gamepad_stop")
+
+    // ---- remote player slots 1..7 (slot 0 maps to the legacy local gamepad above) ----
+
+    private val remoteSenders: Array<RemoteSlotSender?> = Array(GamepadHub.SLOT_COUNT) { slot ->
+        if (slot == GamepadHub.LOCAL_SLOT) null else RemoteSlotSender(slot)
+    }
+
+    private fun remoteSender(slot: Int): RemoteSlotSender? = remoteSenders.getOrNull(slot)
+
+    /** Clears per-slot client caches after helper link loss/reattach and zeroes rumble for slots that were active. */
+    private fun resetRemoteSlotCaches() {
+        val active = ArrayList<Int>()
+        for (slot in GamepadHub.FIRST_REMOTE_SLOT..GamepadHub.MAX_SLOT) {
+            if (remoteSenders[slot]?.cancel() == true) active += slot
+        }
+        if (active.isNotEmpty()) {
+            main.post {
+                val ls = onSlotRumble.toList()
+                for (activeSlot in active) for (l in ls) l(activeSlot, 0, 0)
+            }
+        }
+    }
+
+    /** Per-slot sender: same immediate-edge / 16ms analog coalescing as the local pad, fully isolated per slot. */
+    private class RemoteSlotSender(val slot: Int) {
+        private val sendLock = Any()
+        private val stateLock = Any()
+        private var started = false
+        private var epoch = 0L
+        private var last = GamepadHub.NEUTRAL
+        private var queued = GamepadHub.NEUTRAL
+        private var flushPending = false
+        private val flushRunnable = Runnable { flush() }
+
+        private fun resetStateLocked() {
+            if (flushPending) {
+                main.removeCallbacks(flushRunnable)
+                flushPending = false
+            }
+            queued = GamepadHub.NEUTRAL
+            last = GamepadHub.NEUTRAL
+        }
+
+        fun beginStart(): Long = synchronized(sendLock) {
+            synchronized(stateLock) {
+                epoch++
+                epoch
+            }
+        }
+
+        fun completeStart(token: Long, ok: Boolean): Boolean {
+            synchronized(sendLock) {
+                synchronized(stateLock) {
+                    if (epoch != token) return false
+                    if (ok) {
+                        if (!started) {
+                            started = true
+                            resetStateLocked()
+                        }
+                        return true
+                    }
+                    started = false
+                    resetStateLocked()
+                    return false
+                }
+            }
+        }
+
+        /** Stops local sending immediately (cancels any queued flush, invalidates an in-flight start). */
+        fun cancel(): Boolean = synchronized(sendLock) {
+            synchronized(stateLock) {
+                epoch++
+                val was = started
+                started = false
+                resetStateLocked()
+                was
+            }
+        }
+
+        fun reset() {
+            synchronized(sendLock) {
+                var wasStarted = false
+                synchronized(stateLock) {
+                    wasStarted = started
+                    if (flushPending) {
+                        main.removeCallbacks(flushRunnable)
+                        flushPending = false
+                    }
+                    last = GamepadHub.NEUTRAL
+                    queued = GamepadHub.NEUTRAL
+                }
+                if (wasStarted) sendSlotNow(GamepadHub.NEUTRAL)
+            }
+        }
+
+        fun report(clean: GamepadHub.PadState) {
+            var sendNow = false
+            var immediate = GamepadHub.NEUTRAL
+            synchronized(sendLock) {
+                synchronized(stateLock) {
+                    if (!started) return
+                    val digitalChanged = clean.buttons != last.buttons || clean.hat != last.hat
+                    val triggerEdge = (clean.lt == 0) != (last.lt == 0) || (clean.rt == 0) != (last.rt == 0)
+                    val leftCenter = clean.lx == GamepadHid.STICK_CENTER && clean.ly == GamepadHid.STICK_CENTER
+                    val lastLeftCenter = last.lx == GamepadHid.STICK_CENTER && last.ly == GamepadHid.STICK_CENTER
+                    val rightCenter = clean.rx == GamepadHid.STICK_CENTER && clean.ry == GamepadHid.STICK_CENTER
+                    val lastRightCenter = last.rx == GamepadHid.STICK_CENTER && last.ry == GamepadHid.STICK_CENTER
+                    val centerEdge = leftCenter != lastLeftCenter || rightCenter != lastRightCenter
+                    val sameAsLast = !digitalChanged &&
+                        clean.lx == last.lx && clean.ly == last.ly &&
+                        clean.rx == last.rx && clean.ry == last.ry &&
+                        clean.lt == last.lt && clean.rt == last.rt
+                    if (sameAsLast) {
+                        // A sub-16ms deflection returned to the last sent state: cancel the stale queued flush.
+                        if (flushPending) {
+                            main.removeCallbacks(flushRunnable)
+                            flushPending = false
+                        }
+                        queued = last
+                        return
+                    }
+                    val sameAsQueued = clean == queued
+                    if (sameAsQueued && flushPending) return
+                    if (digitalChanged || triggerEdge || centerEdge) {
+                        if (flushPending) {
+                            main.removeCallbacks(flushRunnable)
+                            flushPending = false
+                        }
+                        queued = clean
+                        immediate = clean
+                        sendNow = true
+                    } else {
+                        queued = clean
+                        if (!flushPending) {
+                            flushPending = true
+                            main.postDelayed(flushRunnable, 16L)
+                        }
+                        return
+                    }
+                }
+                if (sendNow && sendSlotNow(immediate)) {
+                    synchronized(stateLock) { last = immediate }
+                }
+            }
+        }
+
+        private fun flush() {
+            synchronized(sendLock) {
+                var state: GamepadHub.PadState? = null
+                synchronized(stateLock) {
+                    flushPending = false
+                    if (!started) return
+                    if (queued != last) state = queued
+                }
+                val s = state ?: return
+                if (sendSlotNow(s)) {
+                    synchronized(stateLock) { last = s }
+                }
+            }
+        }
+
+        private fun sendSlotNow(state: GamepadHub.PadState): Boolean {
+            val r = remote ?: return false
+            if (!r.isBinderAlive) {
+                clearRemoteIfSame(r)
+                return false
+            }
+            val data = Parcel.obtain()
+            return try {
+                data.writeInt(slot)
+                data.writeInt(state.buttons)
+                data.writeInt((state.hat and 0xFF) or ((state.lt and 0x7FFF) shl 8))
+                data.writeInt((state.lx and 0xFFFF) or ((state.ly and 0xFFFF) shl 16))
+                data.writeInt((state.rx and 0xFFFF) or ((state.ry and 0xFFFF) shl 16))
+                data.writeInt(state.rt and 0x7FFF)
+                val ok = r.transact(ShellServer.TRANSACT_GAMEPAD_SLOT, data, null, IBinder.FLAG_ONEWAY)
+                if (!ok && !r.isBinderAlive) clearRemoteIfSame(r)
+                ok
+            } catch (e: Exception) {
+                if (e is android.os.DeadObjectException || !r.isBinderAlive) clearRemoteIfSame(r)
+                false
+            } finally {
+                data.recycle()
+            }
+        }
+    }
+
+    /**
+     * Starts (or re-associates) remote slot [slot]. Slots 1..7 map to dedicated uinput pads; slot 0
+     * delegates to [startGamepad]. The callback runs on the main thread with the helper payload
+     * (e.g. "ok:default") or null on failure, invalid slot or offline helper.
+     */
+    fun startRemoteSlot(slot: Int, displayId: Int = -1, cb: ((String?) -> Unit)? = null) {
+        if (slot == GamepadHub.LOCAL_SLOT) {
+            startGamepad(displayId, cb)
+            return
+        }
+        val sender = remoteSender(slot)
+        if (sender == null || !GamepadHub.isRemoteSlot(slot)) {
+            main.post { cb?.invoke(null) }
+            return
+        }
+        val token = sender.beginStart()
+        request("gamepad_slot_start", slot, displayId) { r ->
+            val ok = r != null && r.startsWith("ok")
+            val applied = sender.completeStart(token, ok)
+            cb?.invoke(if (ok && applied) r else null)
+        }
+    }
+
+    /** Stops remote slot [slot] and releases its uinput pad. Slot 0 delegates to [stopGamepad]. */
+    fun stopRemoteSlot(slot: Int) {
+        if (slot == GamepadHub.LOCAL_SLOT) {
+            stopGamepad()
+            return
+        }
+        val sender = remoteSender(slot) ?: return
+        if (!GamepadHub.isRemoteSlot(slot)) return
+        sender.cancel()
+        request("gamepad_slot_stop", slot)
+    }
+
+    /** Stops all remote slots (1..7) and clears their local caches; the local slot 0 pad is untouched. */
+    fun stopAllRemoteSlots() {
+        for (slot in GamepadHub.FIRST_REMOTE_SLOT..GamepadHub.MAX_SLOT) {
+            remoteSenders[slot]?.cancel()
+        }
+        // Always notify the helper too: it may still hold slots from an earlier app process.
+        request("gamepad_slot_stop_all")
+    }
+
+    /**
+     * Sends a remote slot snapshot with the same immediate digital-edge / 16ms analog coalescing as
+     * [gamepad]. Ignores out-of-range slots and remote slots that are not started; slot 0 delegates
+     * to [gamepad] and never touches remote slot caches.
+     */
+    fun remoteSlotGamepad(slot: Int, buttons: Int, hat: Int, lx: Int, ly: Int, rx: Int, ry: Int, lt: Int, rt: Int) {
+        if (slot == GamepadHub.LOCAL_SLOT) {
+            gamepad(buttons, hat, lx, ly, rx, ry, lt, rt)
+            return
+        }
+        val sender = remoteSender(slot) ?: return
+        if (!GamepadHub.isRemoteSlot(slot)) return
+        sender.report(GamepadHub.sanitize(buttons, hat, lx, ly, rx, ry, lt, rt))
+    }
+
+    /** Immediately neutralizes remote slot [slot] (cancels queued deltas, sends center/neutral). Slot 0 -> [gamepadReset]. */
+    fun remoteSlotReset(slot: Int) {
+        if (slot == GamepadHub.LOCAL_SLOT) {
+            gamepadReset()
+            return
+        }
+        val sender = remoteSender(slot) ?: return
+        if (!GamepadHub.isRemoteSlot(slot)) return
+        sender.reset()
+    }
+
+    /**
+     * Synchronous helper diagnostic: "ok" while the slot's uinput pad is running, "stopped" when it
+     * is not, or null for an invalid slot / offline helper / error. Blocks for one binder call, so
+     * call it from a background thread rather than the main thread.
+     */
+    fun remoteSlotStatus(slot: Int): String? {
+        if (!GamepadHub.isValidSlot(slot)) return null
+        val r = requestSync("gamepad_slot_status\t$slot") ?: return null
+        return when {
+            r == "stopped" -> "stopped"
+            r.startsWith("ok") -> "ok"
+            else -> null
+        }
+    }
 
     private val pending = HashMap<String, String>()
 

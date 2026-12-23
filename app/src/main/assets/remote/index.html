@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1a1b26">
+<meta name="color-scheme" content="dark">
+<meta name="robots" content="noindex, nofollow">
+<title>Omadesk Remote</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+<link id="theme-css" rel="stylesheet" href="/theme.css">
+<script src="/vendor.js" defer></script>
+<script src="/app.js" defer></script>
+</head>
+<body data-screen="loading">
+<main id="app">
+
+  <section id="screen-error" class="screen center" hidden>
+    <div class="card">
+      <div class="brand"><img src="/icon.svg" alt="" class="brand-icon"><span>Omadesk Remote</span></div>
+      <h1 id="error-title">Can't open link</h1>
+      <p id="error-msg" class="msg" role="alert"></p>
+      <p class="hint">Open the link/QR from the Omadesk host again.</p>
+    </div>
+  </section>
+
+  <section id="screen-join" class="screen center" hidden>
+    <div class="card">
+      <div class="brand"><img src="/icon.svg" alt="" class="brand-icon"><span>Omadesk Remote</span></div>
+      <h1>Join remote play</h1>
+      <p class="sub">Control a game on the host phone from this browser. The host must approve your join.</p>
+      <form id="join-form" novalidate>
+        <label class="field-label" for="name-input">Your name</label>
+        <input id="name-input" class="input" type="text" name="name" maxlength="32" autocomplete="off" autocapitalize="words" spellcheck="false" enterkeyhint="go" placeholder="Player">
+        <fieldset class="roles">
+          <legend class="field-label">Join as</legend>
+          <label class="role-opt">
+            <input type="radio" name="role" value="gamepad" checked>
+            <span class="role-body"><strong>Gamepad (Player 2)</strong><small>Sticks, D-pad, triggers, bumpers and face buttons.</small></span>
+          </label>
+          <label class="role-opt">
+            <input type="radio" name="role" value="pointer">
+            <span class="role-body"><strong>Touchpad pointer</strong><small>Gives full mouse control of the host device. Only join if you trust the host.</small></span>
+          </label>
+          <label class="role-opt">
+            <input type="radio" name="role" value="view">
+            <span class="role-body"><strong>View only</strong><small>See session status; no controller input is sent.</small></span>
+          </label>
+        </fieldset>
+        <p id="role-hint" class="role-hint"></p>
+        <p class="notice">Same Wi-Fi links use plain HTTP — use only on a network you trust. Prefer the Internet (HTTPS) link on untrusted Wi-Fi.</p>
+        <p id="join-status" class="status-msg" role="alert" hidden></p>
+        <button id="join-btn" type="submit" class="btn primary">Join session</button>
+      </form>
+      <p class="hint">Keep this tab open and your screen on while playing. No account or app install needed.</p>
+    </div>
+  </section>
+
+  <section id="screen-pending" class="screen center" hidden>
+    <div class="card pending-card">
+      <div class="brand"><img src="/icon.svg" alt="" class="brand-icon"><span>Omadesk Remote</span></div>
+      <div class="pill conn-pill warn" data-conn><i class="dot"></i><span class="conn-text">Connecting…</span></div>
+      <div class="spinner" aria-hidden="true"></div>
+      <h1 id="pending-title">Connecting…</h1>
+      <p id="pending-sub" class="msg" aria-live="polite">Setting up a secure, encrypted connection.</p>
+      <div id="sas-wrap" class="sas-wrap" aria-live="polite" hidden>
+        <div class="sas-label">Security code</div>
+        <div id="sas-code" class="sas-code">----</div>
+        <div class="sas-hint">It must match the code shown on the Omadesk host screen. Only approve if they match.</div>
+      </div>
+      <div class="kv"><span>Joining as</span><strong id="pending-role">Gamepad (Player 2)</strong></div>
+      <button id="pending-cancel" type="button" class="btn secondary">Cancel</button>
+    </div>
+  </section>
+
+  <section id="screen-pad" class="screen pad-screen" hidden>
+    <div id="pad-area" class="pad-area" role="group" aria-label="Gamepad controls">
+      <div id="pad-field" class="pad-field">
+        <div id="gp" class="gp" data-preset="xbox" data-swap="0">
+          <div class="gp-hud" aria-live="polite">
+            <span id="pad-badge" class="slot-badge gp-badge">P2</span>
+            <span id="pad-name" class="who-name gp-who">Player</span>
+            <span id="pad-sub" class="gp-sub" hidden></span>
+            <span class="gp-hud-gap"></span>
+            <span id="rumble-dot" class="rumble-dot" aria-hidden="true"></span>
+            <span class="pill conn-pill" data-conn><i class="dot"></i><span class="conn-text">Connected</span></span>
+          </div>
+
+          <!-- Top row: L2 outer, L1 inner, center trackpad bay, R1 inner, R2 outer. -->
+          <button id="btn-lt" type="button" class="gp-trigger gp-pos-l2" data-trigger="lt" aria-label="Left trigger (L2)">
+            <span class="gp-trigger-inner" aria-hidden="true"></span>
+            <span class="gp-trigger-gauge" aria-hidden="true"><i></i><i></i></span>
+            <span class="gp-label">L2</span>
+            <span class="fill" aria-hidden="true"><i></i></span>
+          </button>
+          <button id="btn-lb" type="button" class="gp-pill gp-bumper gp-pos-l1" data-bit="16" aria-label="Left bumper">L1</button>
+
+          <div id="center-bay" class="gp-bay" role="application" tabindex="0" aria-label="Center trackpad. Drag to aim the right stick; arrow keys also work.">
+            <span id="bay-touch" class="gp-bay-touch" aria-hidden="true"></span>
+          </div>
+
+          <button id="btn-rb" type="button" class="gp-pill gp-bumper gp-pos-r1" data-bit="32" aria-label="Right bumper">R1</button>
+          <button id="btn-rt" type="button" class="gp-trigger gp-pos-r2" data-trigger="rt" aria-label="Right trigger (R2)">
+            <span class="gp-trigger-inner" aria-hidden="true"></span>
+            <span class="gp-trigger-gauge" aria-hidden="true"><i></i><i></i></span>
+            <span class="gp-label">R2</span>
+            <span class="fill" aria-hidden="true"><i></i></span>
+          </button>
+
+          <!-- Control row under the bay: L3, Back/KB, SET, Select, Guide, Start, R3. -->
+          <div class="gp-row">
+            <button id="btn-l3" type="button" class="gp-key" data-bit="256" aria-label="Left stick click (L3)">L3</button>
+            <button id="btn-back" type="button" class="gp-key gp-back" aria-label="Leave controller, back to join">
+              <i id="hid-pip" class="gp-hid-pip" aria-hidden="true"></i><span id="back-label">Leave</span>
+            </button>
+            <button id="btn-set" type="button" class="gp-key gp-set" aria-haspopup="dialog" aria-expanded="false" aria-controls="pad-settings">SET</button>
+            <button id="btn-select" type="button" class="gp-key" data-bit="64" aria-label="Select">⧉</button>
+            <button id="btn-guide" type="button" class="gp-key gp-guide" data-bit="1024" aria-label="Guide">◈</button>
+            <button id="btn-start" type="button" class="gp-key" data-bit="128" aria-label="Start">≡</button>
+            <button id="btn-r3" type="button" class="gp-key" data-bit="512" aria-label="Right stick click (R3)">R3</button>
+          </div>
+
+          <!-- Primary/secondary circle slots; preset changes move the widgets below. -->
+          <div class="gp-slot slot-pri-l" data-slot="pri-l">
+            <div id="stick-l" class="gp-widget stick gp-stick" data-stick="l" role="application" tabindex="0" aria-label="Left analog stick. Drag or use the arrow keys.">
+              <span class="gp-tick t" aria-hidden="true"></span>
+              <span class="gp-tick r" aria-hidden="true"></span>
+              <span class="gp-tick b" aria-hidden="true"></span>
+              <span class="gp-tick l" aria-hidden="true"></span>
+              <span class="gp-stick-dz" aria-hidden="true"></span>
+              <div class="stick-knob"><span class="gp-stick-label">L</span><span class="gp-stick-dish" aria-hidden="true"></span></div>
+            </div>
+          </div>
+
+          <div class="gp-slot slot-sec-l" data-slot="sec-l">
+            <div id="dpad" class="gp-widget dpad gp-dpad" data-hat="0" role="application" tabindex="0" aria-label="Directional pad. Drag or use the arrow keys.">
+              <svg class="gp-dpad-svg" viewBox="-1 -1 2 2" preserveAspectRatio="none" aria-hidden="true">
+                <path class="dpad-plus" d="M-0.3 -0.92 H0.3 V-0.3 H0.92 V0.3 H0.3 V0.92 H-0.3 V0.3 H-0.92 V-0.3 H-0.3 Z"/>
+                <rect class="dpad-arm" data-dir="up" x="-0.3" y="-0.92" width="0.6" height="0.62"/>
+                <rect class="dpad-arm" data-dir="down" x="-0.3" y="0.3" width="0.6" height="0.62"/>
+                <rect class="dpad-arm" data-dir="left" x="-0.92" y="-0.3" width="0.62" height="0.6"/>
+                <rect class="dpad-arm" data-dir="right" x="0.3" y="-0.3" width="0.62" height="0.6"/>
+                <circle class="dpad-hub" cx="0" cy="0" r="0.22"/>
+                <path class="up dpad-arrow" d="M0 -0.8 L-0.16 -0.48 L0.16 -0.48 Z"/>
+                <path class="down dpad-arrow" d="M0 0.8 L-0.16 0.48 L0.16 0.48 Z"/>
+                <path class="left dpad-arrow" d="M-0.8 0 L-0.48 -0.16 L-0.48 0.16 Z"/>
+                <path class="right dpad-arrow" d="M0.8 0 L0.48 -0.16 L0.48 0.16 Z"/>
+              </svg>
+            </div>
+          </div>
+
+          <div class="gp-slot slot-pri-r" data-slot="pri-r">
+            <div id="face" class="gp-widget face-cluster gp-face" role="group" aria-label="Face buttons">
+              <svg class="gp-face-chords" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                <line class="face-chord" x1="54.21" y1="79.95" x2="79.95" y2="45.79"/>
+                <line class="face-chord" x1="79.95" y1="45.79" x2="45.79" y2="20.04"/>
+                <line class="face-chord" x1="45.79" y1="20.04" x2="20.04" y2="54.21"/>
+                <line class="face-chord" x1="20.04" y1="54.21" x2="54.21" y2="79.95"/>
+              </svg>
+              <span class="gp-face-orbit" aria-hidden="true"></span>
+              <button type="button" class="face face-y" data-bit="8" aria-label="Y button">Y</button>
+              <button type="button" class="face face-x" data-bit="4" aria-label="X button">X</button>
+              <button type="button" class="face face-b" data-bit="2" aria-label="B button">B</button>
+              <button type="button" class="face face-a" data-bit="1" aria-label="A button">A</button>
+            </div>
+          </div>
+
+          <div class="gp-slot slot-sec-r" data-slot="sec-r">
+            <div id="stick-r" class="gp-widget stick gp-stick" data-stick="r" role="application" tabindex="0" aria-label="Right analog stick. Drag or use the arrow keys.">
+              <span class="gp-tick t" aria-hidden="true"></span>
+              <span class="gp-tick r" aria-hidden="true"></span>
+              <span class="gp-tick b" aria-hidden="true"></span>
+              <span class="gp-tick l" aria-hidden="true"></span>
+              <span class="gp-stick-dz" aria-hidden="true"></span>
+              <div class="stick-knob"><span class="gp-stick-label">R</span><span class="gp-stick-dish" aria-hidden="true"></span></div>
+            </div>
+          </div>
+
+          <!-- Subtle palm-guard hatch marks at the bottom corners. -->
+          <svg class="gp-palm gp-palm-l" viewBox="0 0 14 18" aria-hidden="true"><path d="M0 18 L14 4 M0 13 L9 4 M0 8 L4 4"/></svg>
+          <svg class="gp-palm gp-palm-r" viewBox="0 0 14 18" aria-hidden="true"><path d="M14 18 L0 4 M14 13 L5 4 M14 8 L10 4"/></svg>
+        </div>
+      </div>
+
+      <!-- SET opens this compact controller sheet. -->
+      <section id="pad-settings" class="gp-settings" hidden>
+        <div class="gp-settings-card" role="dialog" aria-modal="true" aria-labelledby="pad-settings-title">
+          <header class="gp-settings-head">
+            <h2 id="pad-settings-title">Controller</h2>
+            <button id="pad-settings-x" type="button" class="gp-x" aria-label="Close settings">×</button>
+          </header>
+          <p class="gp-settings-kicker">Omadesk gamepad deck</p>
+          <div class="gp-setting">
+            <span class="gp-setting-label">Layout</span>
+            <div class="gp-seg" role="group" aria-label="Layout preset">
+              <button type="button" class="gp-seg-btn" data-preset="xbox" aria-pressed="true">Xbox</button>
+              <button type="button" class="gp-seg-btn" data-preset="retro" aria-pressed="false">Retro</button>
+              <button type="button" class="gp-seg-btn" data-preset="dual" aria-pressed="false">Dual-stick</button>
+            </div>
+          </div>
+          <div class="gp-setting">
+            <span class="gp-setting-label">Trigger</span>
+            <div class="gp-seg" role="group" aria-label="Trigger mode">
+              <button type="button" class="gp-seg-btn" data-triggermode="0" aria-pressed="true">Quick</button>
+              <button type="button" class="gp-seg-btn" data-triggermode="1" aria-pressed="false">Slide</button>
+            </div>
+          </div>
+          <div class="gp-setting">
+            <span class="gp-setting-label">Center pad</span>
+            <div class="gp-seg" role="group" aria-label="Center trackpad">
+              <button type="button" class="gp-seg-btn" data-minipad="1" aria-pressed="true">On</button>
+              <button type="button" class="gp-seg-btn" data-minipad="0" aria-pressed="false">Off</button>
+            </div>
+          </div>
+          <label class="gp-toggle">
+            <input id="opt-swap" type="checkbox">
+            <span class="gp-toggle-box" aria-hidden="true"></span>
+            <span>Swap shoulders (L2/R2 inside)</span>
+          </label>
+          <label class="gp-toggle">
+            <input id="opt-floating" type="checkbox" checked>
+            <span class="gp-toggle-box" aria-hidden="true"></span>
+            <span>Floating stick origin</span>
+          </label>
+          <label class="gp-toggle">
+            <input id="opt-l3latch" type="checkbox">
+            <span class="gp-toggle-box" aria-hidden="true"></span>
+            <span>L3 sprint latch</span>
+          </label>
+          <label class="gp-toggle">
+            <input id="opt-vibrate" type="checkbox" checked>
+            <span class="gp-toggle-box" aria-hidden="true"></span>
+            <span>Rumble to phone vibration</span>
+          </label>
+          <p class="gp-settings-note">Center pad drives the right stick. Pointer control is available in the Touchpad role. Presets mirror the in-app touchpad Gamepad deck.</p>
+          <button id="pad-settings-close" class="btn secondary" type="button">Done</button>
+        </div>
+      </section>
+    </div>
+  </section>
+
+  <section id="screen-pointer" class="screen pad-screen" hidden>
+    <div class="pointer-area">
+      <div class="ptr-hud" aria-live="polite">
+        <span id="ptr-badge" class="slot-badge gp-badge">PTR</span>
+        <span id="ptr-name" class="who-name gp-who">Player</span>
+        <span id="ptr-sub" class="gp-sub" hidden></span>
+        <span class="gp-hud-gap"></span>
+        <span class="pill conn-pill" data-conn><i class="dot"></i><span class="conn-text">Connected</span></span>
+      </div>
+      <div class="pad-deck">
+        <div id="touchpad" class="touchpad" role="application" tabindex="0" aria-label="Touchpad. Drag to move the pointer, tap for left click, two-finger drag to scroll, two-finger tap for right click, three-finger tap for middle click. With a keyboard, arrow keys move the pointer, Enter clicks and Shift+Enter right-clicks.">
+          <span class="touchpad-corner tl" aria-hidden="true"></span>
+          <span class="touchpad-corner tr" aria-hidden="true"></span>
+          <span class="touchpad-corner bl" aria-hidden="true"></span>
+          <span class="touchpad-corner br" aria-hidden="true"></span>
+          <div class="touchpad-inner" aria-hidden="true">
+            <div class="touchpad-title">Touchpad</div>
+            <div class="touchpad-hint"><span>Drag to move · tap = left click</span><span>Two-finger drag = scroll · two-finger tap = right click</span><span>Three-finger tap = middle click</span></div>
+          </div>
+        </div>
+        <div class="pointer-actions">
+          <button id="ptr-left" type="button" class="pointer-btn" data-ptrbit="1" aria-label="Left click"><span class="ptr-key">L</span><span class="ptr-cap">Left</span></button>
+          <button id="ptr-mid" type="button" class="pointer-btn" data-ptrbit="4" aria-label="Middle click"><span class="ptr-key">M</span><span class="ptr-cap">Mid</span></button>
+          <button id="ptr-right" type="button" class="pointer-btn" data-ptrbit="2" aria-label="Right click"><span class="ptr-key">R</span><span class="ptr-cap">Right</span></button>
+          <button id="ptr-leave" type="button" class="pointer-btn ptr-leave-btn" aria-label="Leave controller"><span class="ptr-key">Exit</span><span class="ptr-cap">Leave</span></button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="screen-view" class="screen center" hidden>
+    <div class="card">
+      <div class="brand"><img src="/icon.svg" alt="" class="brand-icon"><span>Omadesk Remote</span></div>
+      <h1>View only</h1>
+      <p id="view-sub" class="msg">You're connected to the session.</p>
+      <div class="kv"><span>Slot</span><strong id="view-player">Viewer</strong></div>
+      <div class="kv"><span>Host</span><strong id="view-host">Omadesk host</strong></div>
+      <div class="kv"><span>Connection</span><span class="pill conn-pill" data-conn><i class="dot"></i><span class="conn-text">Connected</span></span></div>
+      <p class="hint">View-only mode shows session status and sends no controller input.</p>
+      <button id="view-leave" type="button" class="btn secondary">Leave</button>
+    </div>
+  </section>
+
+</main>
+</body>
+</html>

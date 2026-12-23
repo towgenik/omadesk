@@ -4533,7 +4533,8 @@ Other bundled libraries
 
 - JavaSteam & JavaSteam DepotDownloader (MIT, Copyright (c) 2018 Long Tran) — full MIT text above.
 - ZXing core (Apache License 2.0, Copyright ZXing authors) — full Apache License 2.0 text above.
-- Ktor client (Apache License 2.0, Copyright JetBrains s.r.o.) — Apache License 2.0 text above.
+- Ktor client and server (CIO, WebSockets; Apache License 2.0, Copyright JetBrains s.r.o.) — Apache License 2.0 text above.
+- @noble/curves 2.5.2, @noble/ciphers 2.5.0, @noble/hashes 2.5.1 (MIT, Copyright Paul Miller and contributors) — license text below; also bundled at assets/remote/vendor/LICENSE.txt.
 - OkHttp / Okio (Apache License 2.0, Copyright Square, Inc.) — Apache License 2.0 text above.
 - kotlinx.coroutines / kotlinx.serialization (Apache License 2.0, Copyright JetBrains s.r.o.) — Apache License 2.0 text above.
 - Kotlin standard library (Apache License 2.0, Copyright JetBrains s.r.o.) — Apache License 2.0 text above.
@@ -4544,3 +4545,74 @@ Other bundled libraries
 - Bouncy Castle (MIT-style license, Copyright The Legion of the Bouncy Castle Inc.) — https://www.bouncycastle.org/licence.html
 - SLF4J API / NOP (MIT, Copyright QOS.ch) — https://www.slf4j.org/license.html
 - AndroidX / Jetpack Compose / Conscrypt / libadb / Spake2 / sun-security (Apache License 2.0 or MIT as declared by their POM metadata).
+
+
+==============================================================================
+@noble/curves, @noble/ciphers, @noble/hashes (bundled at assets/remote/vendor/LICENSE.txt)
+==============================================================================
+
+===== @noble/curves =====
+The MIT License (MIT)
+
+Copyright (c) 2022 Paul Miller (https://paulmillr.com)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the “Software”), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.===== @noble/ciphers =====
+The MIT License (MIT)
+
+Copyright (c) 2022 Paul Miller (https://paulmillr.com)
+Copyright (c) 2016 Thomas Pornin <pornin@bolet.org>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the “Software”), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.===== @noble/hashes =====
+The MIT License (MIT)
+
+Copyright (c) 2022 Paul Miller (https://paulmillr.com)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the “Software”), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
