@@ -1,6 +1,6 @@
 # Device & Emulator Testing
 
-Unit tests cover pure Kotlin logic (`LayoutEngine`, `BarLayout`, `Rules`, `Config`, `Keymap`, `AdbSupport`, `TouchpadMath`, `TouchpadDefaults`, `Ansi65Layout`/`KeyboardGeometry`, `GamepadMath`, `GamepadTrackpad`, `HapticsPolicy`, `MotionControls`, `GamepadHid`, `Themes`). Desktop rendering, key routing, and `ShellServer` behavior are verified on a device or emulator with a `scrcpy` virtual display. Touchpad/keyboard/gamepad overhaul QA in this workspace was emulator verification on the x86_64 AVD; label it as emulator evidence, not real-device verification.
+Unit tests cover pure Kotlin logic (`LayoutEngine`, `BarLayout`, `Rules`, `Config`, `Keymap`, `AdbSupport`, `TouchpadOrientation`, `DisplayMask`, `TouchpadMath`, `TouchpadDefaults`, `Ansi65Layout`/`KeyboardGeometry`, `GamepadMath`, `GamepadTrackpad`, `HapticsPolicy`, `MotionControls`, `GamepadHid`, `Themes`). Desktop rendering, key routing, and `ShellServer` behavior are verified on a device or emulator with a `scrcpy` virtual display. Touchpad/keyboard/gamepad overhaul QA in this workspace was emulator verification on the x86_64 AVD; label it as emulator evidence, not real-device verification.
 
 ## Build for Emulator (`x86_64`)
 
@@ -50,14 +50,14 @@ Manual checks:
 
 ## Touchpad/Keyboard/Gamepad Overhaul (emulator checks)
 
-Use emulator visual/input evidence for these (not real-device claims). Enable camera-cutout emulation on the AVD when checking full-bleed PAD and cutout-safe chrome:
+Use emulator visual/input evidence for these (not real-device claims). Enable camera-cutout emulation on the AVD when checking full-bleed PAD and mask-aware chrome:
 
 ```bash
 adb shell cmd overlay enable-exclusive --category com.android.internal.display.cutout.emulation.hole
 ```
 
 Checks:
-- **Full-bleed PAD:** PAD surface draws edge-to-edge under the cutout and behind overlay chrome; status/HUD/mouse dock and other chrome remain cutout/IME-safe; no PAD help text on success (errors only).
+- **Full-bleed PAD:** PAD surface draws edge-to-edge under the cutout/rounded corners and behind overlay chrome; status/HUD/mouse dock and other chrome stay inside mask-safe padding (no status-bar/gesture band); no PAD help text on success (errors only).
 - **Chrome:** portrait and landscape each use one deck dropdown (landscape includes KB; portrait excludes KB); landscape Left/Mid/Right mouse buttons are larger, Back/Home/Overview are icon buttons (triangle/circle/rounded square) in both orientations, portrait Kb stays text.
 - **Keyboard popups:** no reserved top band/gap; popups overlap the top-bar area if needed, clamp inside the stage/top-bar area, never cover the pressed key, and top-bar buttons still receive taps.
 - **Gamepad controls:** middle trackpad is top-center between the shoulders (x .585s..w-.585s, y .04-.375s) with a clean dot-grid and no text/pill; a single centered control row directly beneath it (y .40-.50s) carries `L3 · ← KB · SET · Select · Guide/Home · Start · R3` (widths .09/.14/.115/.09/.09/.09/.09s, gap .028s, total .873s); analog trackpads are equal `.48s × .39s` rounded rects centered on the replaced stick (518×421 at 1080p; old left 365×292 / right 312×250); play circles r=.215s (D-pad diameter 464px vs old 378px); no canvas Dim/preset pills, no SYS telemetry/PAD text. Center trackpad: 1-finger move (accel), tap=left click, double-tap-drag with lift grace, 2-finger scroll 14dp steps (natural/inertia), 2-finger tap=right click, no click after scroll; Right stick mode; Center trackpad off hides bay completely/no pointer motion; bay is just a clean dot-grid trackpad with no on-pad PAD button/pill/text (`gamepadPadButton` remains only as ignored legacy config key; not in Settings/tuning UI); Analog as trackpad (Off/Left/Right/Both, `gamepadAnalogTrackpad` default 0) turns the selected analog stick area into an actual rectangular Steam Deck-style trackpad surface with gestures, not a shoulder remap and not analog-to-mouse; no analog HID for that stick region.
@@ -74,6 +74,41 @@ Checks:
   adb shell getevent -l   # observe Omadesk virtual pad ABS_X/Y/RX/RY move from motion only
   ```
   Inject right-turn gyro `-1:0:0` at contentTurns=1 and `+1:0:0` at contentTurns=3: both must increase ABS_RX (gyro right aim); pitch gyro `0:1:0` shifts ABS_RY (invertible via Invert Gyro Y); pure twist `0:0:1` gives no aim. Tilt neutral `9.81:0:0` (t=1) then `9.22:3.36:0` (t=1) must increase ABS_X (steer right); flat `0:0:9.81` decays tilt to zero and does not recalibrate; Recenter Tilt / leaving+re-entering Game re-captures neutral from the current hold. With auto-rotate ON, injected acceleration also feeds `OrientationEventListener` and may flip `contentTurns` mid-test; turn auto-rotate off for tilt injection or expect a recenter on flip. Verify sensors unregister (active-count 0) after pause/home, leaving Game, opening SET tuning overlay, OLED blackout, hardware-pad pause, helper disconnect, and destroy; zero motion must be emitted on those transitions (no stuck stick), and a 300 ms stalled stream resets motion via watchdog. Missing/failed sensors must not crash (toggles simply have no effect). Remember helper/HID must be running (`scripts/od gamepad_status` -> `ok ok:<device>`) for sensors to register.
+
+### Display mask QA (cutout + rounded corners)
+
+Pure-JVM coverage: `DisplayMaskTest` pins the SVG reference (1200×2608, corner R=138, punch-hole (600,55) r=28) at turns 0..3, window→stage mapping, corner clearance `R·(1−1/√2)`, narrow top-center hole skipping/top gap, wide/tall/corner cutouts, `gamepadInsets` (turns 1 `(104,0,24,0)`, turns 3 `(24,0,104,0)`, no-hole `(24,0,24,0)`), scaling and degenerate inputs. `GamepadMathTest.deviceMaskInsetsKeepFullScaleGamepadClearOfHoleAndRoundedCorners` verifies 2608×1200 full-scale gamepad controls/hole clearance/shoulders ≥10 px inside R=138 arcs across presets/swap/analog; `LandscapeKeyboardTest` pins popup horizontal clamp and keyboard deck/topbar clear of hole + corners at root insets.
+
+Exact SVG mask on emulator (DEBUG build only):
+```bash
+# Use exact user canvas; density stays 420 so dp math matches the phone (2.625).
+adb -s emulator-5556 shell wm size 1200x2608
+# singleTask activity: --ez qaMask true applies live via onNewIntent; persists across recreate.
+adb -s emulator-5556 shell am start -n dev.omadesk/.TouchpadActivity --ez qaMask true
+# Release builds ignore the extra; to turn off:
+adb -s emulator-5556 shell am start -n dev.omadesk/.TouchpadActivity --ez qaMask false
+```
+With `qaMask=true` the app ignores real insets and renders `DisplayMask.reference(windowW, windowH, stageTurns)`; verify via raw `screencap`: portrait top bar starts at root corner pad ~48 px (no ~99 px status band), workspace pills end left of hole gap [551..649], right tools clear of it and corners; rotate to both landscape sides -> hole moves left/right (keyboard/decks/topbar left/right root inset ~104 px on hole side, ~48 px other side; gamepad insets hole side 104 / other side 24, full scale); upside-down portrait -> hole bottom, bottom bar above it. Tuning overlay and key popups inside mask; PAD stays full-bleed through corners/hole. Flip `qaMask=false` to compare against real inset-derived mask.
+
+Real cutout + rounded-corner code paths on AVD (emulator-5556, 1080×2400 default): stock cutout RROs exist (`hole`, `waterfall`, `tall`, `corner`; `double`/`emu01` no-op on this display) and `pixel_7_pro` sets `getRoundedCorner()` (50/49 px) unlike default (`mRoundedCorners radius=0`, no corner RRO exists; custom RRO is signature-blocked). `wm size` overrides scale cutouts by physical panel ratio (hole 136 -> 148 at 1200×2608, -> 61 at 2400×1080); landscape rotation of display 0 is blocked by the activity's `screenOrientation="locked"`, so use in-app rotate for logical landscape or `wm size 2400x1080`.
+```bash
+adb -s emulator-5556 shell cmd overlay enable com.android.internal.display.cutout.emulation.hole      # top-left corner square cutout
+adb -s emulator-5556 shell cmd overlay enable com.android.internal.display.cutout.emulation.waterfall # wide top-center notch (not narrow -> real top span)
+adb -s emulator-5556 shell cmd overlay enable com.android.internal.display.cutout.emulation.tall
+adb -s emulator-5556 shell cmd overlay enable com.android.internal.display.cutout.emulation.corner
+adb -s emulator-5556 shell cmd overlay enable com.android.internal.emulation.pixel_7_pro             # getRoundedCorner() path
+adb -s emulator-5556 shell dumpsys window displays | grep -E 'mDisplayCutout=|mRoundedCorners='
+adb -s emulator-5556 exec-out screencap -p > /tmp/opencode/mask-shot.png
+# Restore:
+adb -s emulator-5556 shell wm size reset
+adb -s emulator-5556 shell cmd overlay disable com.android.internal.display.cutout.emulation.hole
+adb -s emulator-5556 shell cmd overlay disable com.android.internal.display.cutout.emulation.waterfall
+adb -s emulator-5556 shell cmd overlay disable com.android.internal.display.cutout.emulation.tall
+adb -s emulator-5556 shell cmd overlay disable com.android.internal.display.cutout.emulation.corner
+adb -s emulator-5556 shell cmd overlay disable com.android.internal.emulation.pixel_7_pro
+adb -s emulator-5556 shell am start -n dev.omadesk/.TouchpadActivity --ez qaMask false
+```
+Overlay state persists across reboots until disabled. Expected with real hole overlay (top-left 136×136 at 1080×2400): falls back to corner radius 124.2, treats square cutout as circle, pushes content right by 136+8dp (~157 px), no top band; waterfall (252×126) uses top inset 126+8dp and is not narrow; pixel_7_pro exercises reported corner radius. Also verify screenshot overlay of the exact SVG arcs/hole against app pixels for all decks.
 
 ## Driving Input & Helper Commands
 

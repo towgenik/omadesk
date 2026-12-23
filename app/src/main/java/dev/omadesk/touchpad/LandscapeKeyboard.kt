@@ -214,14 +214,16 @@ object KeyboardGeometry {
         density: Float,
         popupHeight: Float,
         minTop: Float = POPUP_MARGIN_DP * density,
+        minLeft: Float = POPUP_MARGIN_DP * density,
+        maxRight: Float = viewWidth - POPUP_MARGIN_DP * density,
     ): Popup {
         val margin = POPUP_MARGIN_DP * density
         val gap = POPUP_GAP_DP * density
-        val maxWidth = (viewWidth - 2f * margin).coerceAtLeast(0f)
+        val maxWidth = (maxRight - minLeft).coerceAtLeast(0f)
         val pw = (keyWidth * POPUP_WIDTH_SCALE).coerceAtLeast(POPUP_MIN_WIDTH_DP * density).coerceAtMost(maxWidth)
         val cx = keyLeft + keyWidth / 2f
-        val maxLeft = (viewWidth - pw - margin).coerceAtLeast(margin)
-        val left = (cx - pw / 2f).coerceIn(margin, maxLeft)
+        val maxLeft = (maxRight - pw).coerceAtLeast(minLeft)
+        val left = (cx - pw / 2f).coerceIn(minLeft, maxLeft)
         val ph = popupHeight.coerceAtLeast(0f)
         val maxTop = (viewHeight - margin - ph).coerceAtLeast(margin)
         val lo = minTop.coerceAtMost(maxTop)
@@ -775,7 +777,12 @@ class LandscapeKeyboard(
      * top never goes above [minTop] in this view's coordinates. Called by [onDraw] in fallback mode
      * and by [KeyPopupOverlay] (with a canvas translated to this view's top-left) when hosted.
      */
-    internal fun drawPopups(c: Canvas, minTop: Float) {
+    internal fun drawPopups(
+        c: Canvas,
+        minTop: Float,
+        minLeft: Float = KeyboardGeometry.POPUP_MARGIN_DP * density,
+        maxRight: Float = width.toFloat() - KeyboardGeometry.POPUP_MARGIN_DP * density,
+    ) {
         if (popupHeight <= 0f || keyBoxes.isEmpty() || width <= 0 || height <= 0) return
         pressedBoxes(popupBoxes)
         if (popupBoxes.isEmpty()) return
@@ -795,6 +802,8 @@ class LandscapeKeyboard(
                 density = density,
                 popupHeight = popupHeight,
                 minTop = minTop,
+                minLeft = minLeft,
+                maxRight = maxRight,
             )
             if (popup.width <= 0f || popup.height <= 0f) continue
             popupRect.set(popup.left, popup.top, popup.right, popup.bottom)
@@ -824,6 +833,8 @@ internal class KeyPopupOverlay(
     ctx: Context,
     private val keyboard: () -> LandscapeKeyboard?,
     private val safeTop: () -> Int,
+    private val safeLeft: () -> Int,
+    private val safeRight: () -> Int,
 ) : View(ctx) {
     private val density = resources.displayMetrics.density
     private val kbRect = Rect()
@@ -845,10 +856,12 @@ internal class KeyPopupOverlay(
         kbRect.set(0, 0, kb.width, kb.height)
         hostParent.offsetDescendantRectToMyCoords(kb, kbRect)
         val minTop = safeTop() + POPUP_SAFE_GAP_DP * density - kbRect.top
+        val minLeft = (safeLeft() - kbRect.left).toFloat()
+        val maxRight = (safeRight() - kbRect.left).toFloat()
         val save = c.save()
         c.clipRect(0f, 0f, width.toFloat(), height.toFloat())
         c.translate(kbRect.left.toFloat(), kbRect.top.toFloat())
-        kb.drawPopups(c, minTop)
+        kb.drawPopups(c, minTop, minLeft, maxRight)
         c.restoreToCount(save)
     }
 

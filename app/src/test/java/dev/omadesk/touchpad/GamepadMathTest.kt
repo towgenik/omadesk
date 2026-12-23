@@ -1322,4 +1322,170 @@ class GamepadMathTest {
         assertTrue(GamepadMath.isHardwareGamepad(isVirtual = false, isExternal = true, controllerNumber = 1, name = "Xbox Wireless Controller", sources = gamepadSrc or joySrc))
         assertTrue(GamepadMath.isHardwareGamepad(isVirtual = false, isExternal = true, controllerNumber = 2, name = "DualSense Wireless Controller", sources = joySrc))
     }
+
+    @Test
+    fun deviceMaskInsetsKeepFullScaleGamepadClearOfHoleAndRoundedCorners() {
+        val sw = 2608f
+        val sh = 1200f
+        val cornerR = DisplayMask.REF_CORNER
+        val holeGap = 21f
+        val sideCorner = 24f
+
+        fun rectHoleClearance(r: Rect2, hole: Circle2): Float {
+            val nx = hole.cx.coerceIn(r.l, r.r)
+            val ny = hole.cy.coerceIn(r.t, r.b)
+            return hypot(hole.cx - nx, hole.cy - ny) - hole.r
+        }
+        fun circleHoleClearance(c: Circle2, hole: Circle2): Float =
+            hypot(c.cx - hole.cx, c.cy - hole.cy) - c.r - hole.r
+        fun pointCornerClearance(x: Float, y: Float): Float = when {
+            x < cornerR && y < cornerR -> cornerR - hypot(x - cornerR, y - cornerR)
+            x > sw - cornerR && y < cornerR -> cornerR - hypot(x - (sw - cornerR), y - cornerR)
+            x < cornerR && y > sh - cornerR -> cornerR - hypot(x - cornerR, y - (sh - cornerR))
+            x > sw - cornerR && y > sh - cornerR -> cornerR - hypot(x - (sw - cornerR), y - (sh - cornerR))
+            else -> minOf(x, y, sw - x, sh - y)
+        }
+        fun rectCornerClearance(r: Rect2): Float = minOf(
+            pointCornerClearance(r.l, r.t),
+            pointCornerClearance(r.r, r.t),
+            pointCornerClearance(r.l, r.b),
+            pointCornerClearance(r.r, r.b),
+        )
+        fun circleCornerClearance(c: Circle2): Float = minOf(
+            pointCornerClearance(c.cx - c.r, c.cy - c.r),
+            pointCornerClearance(c.cx + c.r, c.cy - c.r),
+            pointCornerClearance(c.cx - c.r, c.cy + c.r),
+            pointCornerClearance(c.cx + c.r, c.cy + c.r),
+        )
+
+        for (turns in listOf(1, 3)) {
+            val mask = DisplayMask.reference(1200f, 2608f, turns)
+            val insets = mask.gamepadInsets(sideCornerPx = sideCorner, holeGapPx = holeGap)
+            val hole = mask.holes[0].circle!!
+            if (turns == 1) {
+                assertEquals(104f, insets.left, 0.01f)
+                assertEquals(0f, insets.top, 0.01f)
+                assertEquals(24f, insets.right, 0.01f)
+                assertEquals(0f, insets.bottom, 0.01f)
+            } else {
+                assertEquals(24f, insets.left, 0.01f)
+                assertEquals(0f, insets.top, 0.01f)
+                assertEquals(104f, insets.right, 0.01f)
+                assertEquals(0f, insets.bottom, 0.01f)
+            }
+            val expectedHole = if (turns == 1) Circle2(55f, 600f, 28f) else Circle2(2553f, 600f, 28f)
+            assertEquals(expectedHole.cx, hole.cx, 0.01f)
+            assertEquals(expectedHole.cy, hole.cy, 0.01f)
+            assertEquals(28f, hole.r, 0.01f)
+            val holeRect = mask.holes[0].rect
+            val expectedRect = if (turns == 1) Rect2(27f, 572f, 83f, 628f) else Rect2(2525f, 572f, 2581f, 628f)
+            assertEquals(expectedRect.l, holeRect.l, 0.01f)
+            assertEquals(expectedRect.t, holeRect.t, 0.01f)
+            assertEquals(expectedRect.r, holeRect.r, 0.01f)
+            assertEquals(expectedRect.b, holeRect.b, 0.01f)
+
+            for (preset in GamepadPreset.entries) {
+                for (swap in listOf(false, true)) {
+                    for (analog in 0..3) {
+                        val l = GamepadLayout.compute(
+                            width = sw,
+                            height = sh,
+                            insetL = insets.left,
+                            insetT = insets.top,
+                            insetR = insets.right,
+                            insetB = insets.bottom,
+                            preset = preset,
+                            swapShoulders = swap,
+                            trackpadEnabled = true,
+                            padButton = false,
+                            analogTrackpad = analog,
+                        )
+                        val label = "turns=$turns $preset swap=$swap analog=$analog"
+                        assertEquals("$label full scale s", 1200f, l.s, 0.01f)
+                        assertEquals("$label x0", insets.left, l.x0, 0.01f)
+                        assertEquals("$label y0", insets.top, l.y0, 0.01f)
+                        assertEquals("$label width", sw - insets.left - insets.right, l.w, 0.01f)
+
+                        val rects = listOf(
+                            "l2" to l.l2Rect,
+                            "l1" to l.l1Rect,
+                            "r1" to l.r1Rect,
+                            "r2" to l.r2Rect,
+                            "l3" to l.l3Rect,
+                            "r3" to l.r3Rect,
+                            "select" to l.selectRect,
+                            "guide" to l.guideRect,
+                            "start" to l.startRect,
+                            "back" to l.backBtn,
+                            "settings" to l.settingsBtn,
+                        ) + listOfNotNull(
+                            l.centerBay?.let { "bay" to it },
+                            l.leftTrackpadRect?.let { "leftTrackpad" to it },
+                            l.rightTrackpadRect?.let { "rightTrackpad" to it },
+                        )
+                        val circles = listOf(
+                            "ls" to l.leftStick,
+                            "rs" to l.rightStick,
+                            "dpad" to l.dpad,
+                            "face" to l.faceCluster,
+                        )
+
+                        for ((name, r) in rects) {
+                            assertTrue("$label $name in bounds: $r",
+                                r.l >= -0.01f && r.t >= -0.01f && r.r <= sw + 0.01f && r.b <= sh + 0.01f)
+                            assertTrue("$label $name hole clear: ${rectHoleClearance(r, hole)}",
+                                rectHoleClearance(r, hole) >= holeGap - 0.5f)
+                            assertTrue("$label $name corner clear: ${rectCornerClearance(r)}",
+                                rectCornerClearance(r) >= -0.01f)
+                            if (name in setOf("l2", "l1", "r1", "r2")) {
+                                // Outer shoulders in particular must sit safely inside R=138 arcs.
+                                assertTrue("$label $name shoulder corner clearance",
+                                    rectCornerClearance(r) >= 10f)
+                            }
+                        }
+                        for ((name, c) in circles) {
+                            assertTrue("$label $name in bounds",
+                                c.cx - c.r >= -0.01f && c.cy - c.r >= -0.01f &&
+                                    c.cx + c.r <= sw + 0.01f && c.cy + c.r <= sh + 0.01f)
+                            assertTrue("$label $name hole clear: ${circleHoleClearance(c, hole)}",
+                                circleHoleClearance(c, hole) >= holeGap - 0.5f)
+                            assertTrue("$label $name corner clear: ${circleCornerClearance(c)}",
+                                circleCornerClearance(c) >= -0.01f)
+                        }
+                        // Face cluster buttons (inside faceCluster) also clear hole and bounds.
+                        for (fb in l.faceButtons) {
+                            val c = Circle2(fb.cx, fb.cy, l.faceBtnRadius)
+                            assertTrue("$label face ${fb.label} in bounds",
+                                c.cx - c.r >= -0.01f && c.cy - c.r >= -0.01f &&
+                                    c.cx + c.r <= sw + 0.01f && c.cy + c.r <= sh + 0.01f)
+                            assertTrue("$label face ${fb.label} hole clear",
+                                circleHoleClearance(c, hole) >= holeGap - 0.5f)
+                        }
+
+                        // No rect-rect overlaps.
+                        for (i in rects.indices) {
+                            for (j in i + 1 until rects.size) {
+                                assertFalse("$label rect overlap ${rects[i].first} vs ${rects[j].first}",
+                                    rects[i].second.overlaps(rects[j].second))
+                            }
+                        }
+                        // No circle-circle or circle-rect overlaps.
+                        for (i in circles.indices) {
+                            for (j in i + 1 until circles.size) {
+                                assertFalse("$label circle overlap ${circles[i].first} vs ${circles[j].first}",
+                                    circles[i].second.overlaps(circles[j].second))
+                            }
+                        }
+                        for ((cn, c) in circles) {
+                            for ((rn, r) in rects) {
+                                if (cn == "ls" && l.leftTrackpadRect != null) continue // replaced stick
+                                if (cn == "rs" && l.rightTrackpadRect != null) continue
+                                assertFalse("$label circle-rect overlap $cn vs $rn", c.overlaps(r))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

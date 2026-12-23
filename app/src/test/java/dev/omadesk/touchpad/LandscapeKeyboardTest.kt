@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.roundToInt
 
 class LandscapeKeyboardTest {
     @Test
@@ -244,5 +245,163 @@ class LandscapeKeyboardTest {
         assertFalse(small <= 0f)
         assertTrue(small <= 10f * 0.6f)
         assertTrue(large <= 20f * density + 0.01f)
+    }
+
+    @Test
+    fun popupRectClampsHorizontallyToMaskSafeBoundsAndKeepsDefaults() {
+        val density = 2.625f
+        val margin = KeyboardGeometry.POPUP_MARGIN_DP * density
+        val viewW = 500f
+        val viewH = 400f
+        val keyW = 60f
+        val gap = KeyboardGeometry.POPUP_GAP_DP * density
+
+        // Default clamp equals explicit margin bounds exactly.
+        val dKeyLeft = 20f
+        val dKeyTop = 200f
+        val default = KeyboardGeometry.popupRect(
+            keyLeft = dKeyLeft, keyTop = dKeyTop, keyWidth = keyW,
+            viewWidth = viewW, viewHeight = viewH, density = density, popupHeight = 80f,
+        )
+        val explicitDefault = KeyboardGeometry.popupRect(
+            keyLeft = dKeyLeft, keyTop = dKeyTop, keyWidth = keyW,
+            viewWidth = viewW, viewHeight = viewH, density = density, popupHeight = 80f,
+            minLeft = margin, maxRight = viewW - margin,
+        )
+        assertEquals(default.left, explicitDefault.left, 0.001f)
+        assertEquals(default.right, explicitDefault.right, 0.001f)
+        assertEquals(default.top, explicitDefault.top, 0.001f)
+        assertEquals(default.bottom, explicitDefault.bottom, 0.001f)
+        assertTrue(default.left >= margin - 0.01f)
+        assertTrue(default.right <= viewW - margin + 0.01f)
+        assertTrue(default.width >= KeyboardGeometry.POPUP_MIN_WIDTH_DP * density - 0.01f)
+
+        // Left clamp: key near x=0 would sit under a mask/root inset of 104px in stage coords.
+        val leftClamped = KeyboardGeometry.popupRect(
+            keyLeft = 0f, keyTop = 200f, keyWidth = 100f,
+            viewWidth = 400f, viewHeight = viewH, density = density, popupHeight = 80f,
+            minLeft = 40f, maxRight = 380f,
+        )
+        assertEquals(40f, leftClamped.left, 0.01f)
+        assertEquals(40f + 100f * KeyboardGeometry.POPUP_WIDTH_SCALE, leftClamped.right, 0.01f)
+        assertTrue(leftClamped.right <= 380f)
+
+        // Right clamp: key near right edge is pulled left to maxRight.
+        val rightClamped = KeyboardGeometry.popupRect(
+            keyLeft = 400f, keyTop = 200f, keyWidth = keyW,
+            viewWidth = viewW, viewHeight = viewH, density = density, popupHeight = 80f,
+            minLeft = 40f, maxRight = 460f,
+        )
+        assertEquals(460f, rightClamped.right, 0.01f)
+        assertTrue(rightClamped.left >= 40f - 0.01f)
+        assertTrue(rightClamped.width >= KeyboardGeometry.POPUP_MIN_WIDTH_DP * density - 0.01f)
+
+        // Vertical clamp (top) still works together with mask minTop.
+        val topClamped = KeyboardGeometry.popupRect(
+            keyLeft = 100f, keyTop = 40f, keyWidth = keyW,
+            viewWidth = viewW, viewHeight = viewH, density = density, popupHeight = 80f,
+            minTop = 12f, minLeft = 0f, maxRight = viewW,
+        )
+        assertEquals(12f, topClamped.top, 0.01f)
+        assertTrue(topClamped.bottom <= 40f - gap + 0.01f)
+
+        // Degenerate horizontal safe bounds do not crash and produce zero-width popup (skipped).
+        val degenerate = KeyboardGeometry.popupRect(
+            keyLeft = 100f, keyTop = 200f, keyWidth = keyW,
+            viewWidth = viewW, viewHeight = viewH, density = density, popupHeight = 80f,
+            minLeft = 300f, maxRight = 200f,
+        )
+        assertEquals(0f, degenerate.width, 0.01f)
+    }
+
+    @Test
+    fun maskRootInsetsKeepKeyboardDeckAndTopBarClearOfHoleAndCorners() {
+        val density = 2.625f
+        val sw = 2608f
+        val sh = 1200f
+        val cornerR = DisplayMask.REF_CORNER
+        val holeGap = 8f * density
+        val cornerMargin = 3f * density
+        val topBarH = 48f * density + 8f * density
+        val sideMargin = 8f * density
+
+        fun pointCornerClearance(x: Float, y: Float): Float = when {
+            x < cornerR && y < cornerR -> cornerR - kotlin.math.hypot(x - cornerR, y - cornerR)
+            x > sw - cornerR && y < cornerR -> cornerR - kotlin.math.hypot(x - (sw - cornerR), y - cornerR)
+            x < cornerR && y > sh - cornerR -> cornerR - kotlin.math.hypot(x - cornerR, y - (sh - cornerR))
+            x > sw - cornerR && y > sh - cornerR -> cornerR - kotlin.math.hypot(x - (sw - cornerR), y - (sh - cornerR))
+            else -> minOf(x, y, sw - x, sh - y)
+        }
+
+        for (turns in listOf(1, 3)) {
+            val mask = DisplayMask.reference(1200f, 2608f, turns)
+            val rootF = mask.edgeInsets(cornerMargin, holeGap)
+            val left = rootF.left.roundToInt().toFloat()
+            val top = rootF.top.roundToInt().toFloat()
+            val right = rootF.right.roundToInt().toFloat()
+            val bottom = rootF.bottom.roundToInt().toFloat()
+            if (turns == 1) {
+                assertEquals("t1 root left", 104f, left, 0.01f)
+                assertEquals("t1 root right", 48f, right, 0.01f)
+            } else {
+                assertEquals("t3 root left", 48f, left, 0.01f)
+                assertEquals("t3 root right", 104f, right, 0.01f)
+            }
+            assertEquals("t$turns root top", 48f, top, 0.01f)
+            assertEquals("t$turns root bottom", 48f, bottom, 0.01f)
+
+            val hole = mask.holes[0].rect
+            val bodyW = sw - left - right
+            val deckW = (bodyW - sideMargin) * 2.35f / 3.35f
+            val deckLeft = left
+            val deckRight = deckLeft + deckW
+            val kbTop = top + topBarH
+            val kbH = sh - top - topBarH - bottom
+            assertTrue("t$turns keyboard positive", deckW > 0f && kbH > 0f)
+            // Whole deck rect clears the punch-hole bbox by at least the hole gap.
+            if (turns == 1) {
+                assertTrue("t1 deck left clears hole", deckLeft >= hole.r + holeGap - 0.01f)
+            } else {
+                assertTrue("t3 deck right clears hole", hole.l - deckRight >= holeGap - 0.01f)
+            }
+            // Top bar / body corners sit inside the rounded display corners with margin.
+            for ((x, y) in listOf(
+                left to top, (sw - right) to top, left to (sh - bottom), (sw - right) to (sh - bottom),
+            )) {
+                assertTrue("t$turns root corner ($x,$y) inside arc: ${pointCornerClearance(x, y)}",
+                    pointCornerClearance(x, y) >= 5f)
+            }
+            // Deck rectangle corners inside the rounded corners.
+            for ((x, y) in listOf(deckLeft to kbTop, deckRight to kbTop, deckLeft to (kbTop + kbH), deckRight to (kbTop + kbH))) {
+                assertTrue("t$turns keyboard corner ($x,$y) inside arc: ${pointCornerClearance(x, y)}",
+                    pointCornerClearance(x, y) >= 5f)
+            }
+
+            // Simulate all ANSI-65 key boxes (the keys/media/123 decks share the same deck rect).
+            val grid = KeyboardGeometry.grid(kbH, density, Ansi65Layout.rows.size)
+            assertEquals("t$turns rows fill deck height", kbH, grid.rowHeight * Ansi65Layout.rows.size, 0.1f)
+            val rowH = grid.rowHeight
+            val u = deckW / 16f
+            for (r in Ansi65Layout.rows.indices) {
+                val spans = Ansi65Layout.unitSpans(r)
+                val rowTop = kbTop + r * rowH
+                val rowBottom = rowTop + rowH
+                for ((i, spec) in Ansi65Layout.rows[r].withIndex()) {
+                    val (startU, endU) = spans[i]
+                    val kl = deckLeft + startU * u
+                    val kr = deckLeft + endU * u
+                    val label = "t$turns row$r ${spec.label}"
+                    assertTrue("$label in deck bounds", kl >= deckLeft - 0.1f && kr <= deckRight + 0.1f)
+                    // No key intersects the punch-hole bounding box (expanded by the gap) or leaves the glass.
+                    val expandedHole = Rect2(hole.l - holeGap, hole.t - holeGap, hole.r + holeGap, hole.b + holeGap)
+                    val keyRect = Rect2(kl, rowTop, kr, rowBottom)
+                    assertFalse("$label overlaps hole: $keyRect vs $expandedHole", keyRect.overlaps(expandedHole))
+                    for ((x, y) in listOf(kl to rowTop, kr to rowTop, kl to rowBottom, kr to rowBottom)) {
+                        assertTrue("$label corner ($x,$y) inside arc: ${pointCornerClearance(x, y)}",
+                            pointCornerClearance(x, y) >= 5f)
+                    }
+                }
+            }
+        }
     }
 }

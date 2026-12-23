@@ -28,6 +28,7 @@ import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.OrientationEventListener
+import android.view.RoundedCorner
 import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
@@ -53,9 +54,11 @@ import dev.omadesk.touchpad.BTN_LEFT
 import dev.omadesk.touchpad.BTN_MIDDLE
 import dev.omadesk.touchpad.BTN_RIGHT
 import dev.omadesk.touchpad.DeckMode
+import dev.omadesk.touchpad.DisplayMask
 import dev.omadesk.touchpad.GamepadMath
 import dev.omadesk.touchpad.GamepadView
 import dev.omadesk.touchpad.HapticKind
+import dev.omadesk.touchpad.InsetsF
 import dev.omadesk.touchpad.KeyPopupOverlay
 import dev.omadesk.touchpad.LandscapeKeyboard
 import dev.omadesk.touchpad.MotionConfig
@@ -63,6 +66,7 @@ import dev.omadesk.touchpad.MotionController
 import dev.omadesk.touchpad.NavIcon
 import dev.omadesk.touchpad.PadHost
 import dev.omadesk.touchpad.PadView
+import dev.omadesk.touchpad.Rect2
 import dev.omadesk.touchpad.TouchpadDecks
 import dev.omadesk.touchpad.TouchpadDefaults
 import dev.omadesk.touchpad.TouchpadMath
@@ -76,6 +80,7 @@ import dev.omadesk.ui.Theme
 import dev.omadesk.wm.Desk
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import kotlin.math.roundToInt
 
 /**
  * Turns the phone's OLED screen into a Precision Trackpad, Touch Bar, Media Deck, Shortcut Deck,
@@ -190,11 +195,17 @@ class TouchpadActivity : Activity(), PadHost {
     private var baseInsetMulti = false
     private var baseImeBottom = 0
     private var baseImeVisible = false
-    private var cutoutL = 0
-    private var cutoutT = 0
-    private var cutoutR = 0
-    private var cutoutB = 0
-    private var outerBottomPad = 0
+    // Physical-window mask inputs captured from WindowInsets; DisplayMask maps them into the stage.
+    private var rawMaskWindowW = 0f
+    private var rawMaskWindowH = 0f
+    private val rawCutoutRects = ArrayList<Rect2>()
+    private var rawCornerRadius = 0f
+    private var screenMask: DisplayMask? = null
+    private var rootMaskInsets = InsetsF(0f, 0f, 0f, 0f)
+    // DEBUG-only QA hook (intent extra "qaMask"): forces the reference SVG mask on emulators.
+    private var qaReferenceMask = false
+    private var topBarWsScroll: HorizontalScrollView? = null
+    private var topBarHoleSpacer: View? = null
     private var imeWasVisible = false
     private var lastActivityAt = 0L
     private var cachedSysBrightness: Float? = null
@@ -361,6 +372,17 @@ class TouchpadActivity : Activity(), PadHost {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        // TouchpadActivity is singleTask: allow the DEBUG qaMask extras to toggle on an existing
+        // instance without force-stopping (release builds ignore the extra entirely).
+        if (BuildConfig.DEBUG && intent.hasExtra("qaMask")) {
+            val want = intent.getBooleanExtra("qaMask", false)
+            // Update the base intent too so a recreate/process restart keeps the latest value.
+            setIntent(intent)
+            if (want != qaReferenceMask) {
+                qaReferenceMask = want
+                applyMappedInsets()
+            }
+        }
         val wantKb = intent.getBooleanExtra("keyboard", false)
         val wantGp = intent.getBooleanExtra("gamepad", false)
         intent.removeExtra("keyboard")
@@ -395,6 +417,7 @@ class TouchpadActivity : Activity(), PadHost {
         outState.putBoolean("allowPlayer2", allowPlayer2)
         outState.putInt("preBlackoutDeck", preBlackoutDeck?.ordinal ?: -1)
         outState.putBoolean("gamepadLocked", if (::gamepadView.isInitialized) gamepadView.isLocked() else false)
+        outState.putBoolean("qaMask", qaReferenceMask)
     }
 
     private fun releaseHeldMouseButtons() {
@@ -539,26 +562,109 @@ class TouchpadActivity : Activity(), PadHost {
         hideSystemBars(black)
     }
 
+    private fun dpf(v: Float): Float = v * resources.displayMetrics.density
+
     private fun applyLayoutInsets() {
         if (!::rootLayout.isInitialized) return
-        val bottomInset = if (outerBottomPad > 0) 0 else cutoutB
+        val mask = screenMask ?: DisplayMask(0f, 0f, 0f, emptyList())
+        // Corner radius + actual hole rects in stage px (no status-bar/gesture bands). In
+        // multi-window, system bar insets stay as a per-side floor.
+        val maskRoot = mask.edgeInsets(dpf(3f), dpf(8f))
+        val floor = if (baseInsetMulti) {
+            val m = TouchpadOrientation.mapInsets(baseSafeL, baseSafeT, baseSafeR, baseSafeB, stageTurns)
+            InsetsF(m.left.toFloat(), m.top.toFloat(), m.right.toFloat(), m.bottom.toFloat())
+        } else {
+            InsetsF(0f, 0f, 0f, 0f)
+        }
+        val root = InsetsF(
+            left = maxOf(maskRoot.left, floor.left),
+            top = maxOf(maskRoot.top, floor.top),
+            right = maxOf(maskRoot.right, floor.right),
+            // System-bar/IME bottom clearance is applied once on outerFrame (outerBottomPad),
+            // never again here or on the gamepad, so multi-window/IME do not double-pad.
+            bottom = maskRoot.bottom,
+        )
+        rootMaskInsets = root
         if (oledStage == 2) {
             rootLayout.setPadding(0, 0, 0, 0)
-        } else if (isLandscape) {
-            val h = dp(6)
-            val v = dp(4)
-            rootLayout.setPadding(cutoutL + h, cutoutT + v, cutoutR + h, bottomInset + dp(2))
         } else {
-            val h = dp(8)
-            rootLayout.setPadding(cutoutL + h, cutoutT + dp(6), cutoutR + h, bottomInset + dp(2))
+            rootLayout.setPadding(
+                root.left.roundToInt(),
+                root.top.roundToInt(),
+                root.right.roundToInt(),
+                root.bottom.roundToInt(),
+            )
         }
+        updatePortraitTopBarMask()
         if (::gamepadView.isInitialized) {
-            gamepadView.setSafeInsets(cutoutL, cutoutT, cutoutR, bottomInset)
+            // Preserve the full-size gamepad scale: clear the hole side and keep the outer
+            // shoulders inside the rounded top corners (left/right side-corner inset only).
+            val gMask = mask.gamepadInsets(sideCornerPx = maxOf(24f, dpf(8f)), holeGapPx = dpf(8f))
+            val g = InsetsF(
+                left = maxOf(gMask.left, floor.left),
+                top = maxOf(gMask.top, floor.top),
+                right = maxOf(gMask.right, floor.right),
+                // Bottom system bar/IME is handled by outerFrame padding (no double inset).
+                bottom = gMask.bottom,
+            )
+            gamepadView.setSafeInsets(
+                g.left.roundToInt(),
+                g.top.roundToInt(),
+                g.right.roundToInt(),
+                g.bottom.roundToInt(),
+            )
         }
         if (::tuningOverlay.isInitialized) {
-            tuningOverlay.view.setPadding(cutoutL, cutoutT, cutoutR, bottomInset)
+            tuningOverlay.view.setPadding(
+                root.left.roundToInt(),
+                root.top.roundToInt(),
+                root.right.roundToInt(),
+                root.bottom.roundToInt(),
+            )
         }
         applyRootBackground()
+    }
+
+    /**
+     * Portrait top bar hole routing: workspace pills get a fixed width ending just left of the
+     * narrow top-center hole's gap span, a flexible invisible spacer carries the row across the
+     * hole, and the right tool cluster stays anchored to the right edge. No vertical status band.
+     */
+    private fun updatePortraitTopBarMask() {
+        val scroll = topBarWsScroll ?: return
+        val spacer = topBarHoleSpacer ?: return
+        val mask = screenMask
+        val gap = if (mask != null && !isLandscape) mask.topCenterGap(dpf(8f)) else null
+        val lp = scroll.layoutParams as? LinearLayout.LayoutParams
+        if (gap != null && mask != null) {
+            val minWs = dpf(96f)
+            val desired = gap.l - rootMaskInsets.left
+            val wsWidth = maxOf(minWs, desired).roundToInt()
+            if (lp != null) {
+                lp.width = wsWidth
+                lp.height = LinearLayout.LayoutParams.WRAP_CONTENT
+                lp.weight = 0f
+                scroll.layoutParams = lp
+            }
+            spacer.visibility = View.VISIBLE
+            val slp = spacer.layoutParams as? LinearLayout.LayoutParams
+            if (slp != null) {
+                slp.width = 0
+                slp.height = 1
+                slp.weight = 1f
+                spacer.layoutParams = slp
+            } else {
+                spacer.layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+            }
+        } else {
+            if (lp != null) {
+                lp.width = 0
+                lp.height = LinearLayout.LayoutParams.WRAP_CONTENT
+                lp.weight = 1f
+                scroll.layoutParams = lp
+            }
+            spacer.visibility = View.GONE
+        }
     }
 
     /** Full-bleed PAD leaves rootLayout transparent so the stage-level padLayer shows through. */
@@ -603,10 +709,13 @@ class TouchpadActivity : Activity(), PadHost {
 
     private fun applyMappedInsets() {
         val mapped = TouchpadOrientation.mapInsets(baseSafeL, baseSafeT, baseSafeR, baseSafeB, stageTurns)
-        cutoutL = mapped.left
-        cutoutT = mapped.top
-        cutoutR = mapped.right
-        cutoutB = mapped.bottom
+        val ww = if (rawMaskWindowW > 0f) rawMaskWindowW else resources.displayMetrics.widthPixels.toFloat()
+        val wh = if (rawMaskWindowH > 0f) rawMaskWindowH else resources.displayMetrics.heightPixels.toFloat()
+        screenMask = if (qaReferenceMask) {
+            DisplayMask.reference(ww, wh, stageTurns)
+        } else {
+            DisplayMask.fromWindow(ww, wh, stageTurns, rawCornerRadius, rawCutoutRects)
+        }
         val imeVisiblePad = if (baseImeVisible) baseImeBottom else 0
         val outerPad = when {
             // A rotated stage suppresses the sideways phone IME; safe insets are mapped logically.
@@ -614,7 +723,6 @@ class TouchpadActivity : Activity(), PadHost {
             baseInsetMulti -> maxOf(mapped.bottom, imeVisiblePad)
             else -> imeVisiblePad
         }
-        outerBottomPad = outerPad
         if (::outerFrame.isInitialized && outerFrame.paddingBottom != outerPad) {
             outerFrame.setPadding(0, 0, 0, outerPad)
         }
@@ -646,6 +754,7 @@ class TouchpadActivity : Activity(), PadHost {
         stage.pivotX = sz.width / 2f
         stage.pivotY = sz.height / 2f
         stage.rotation = TouchpadOrientation.stageRotationDegrees(stageTurns)
+        applyMappedInsets()
     }
 
     private fun readAutoRotateEnabled(): Boolean = try {
@@ -782,6 +891,8 @@ class TouchpadActivity : Activity(), PadHost {
         padSlot = null
         bottomBar = null
         mouseDock = null
+        topBarWsScroll = null
+        topBarHoleSpacer = null
         statusView = null
         hudView = null
         dimBtn = null
@@ -834,6 +945,10 @@ class TouchpadActivity : Activity(), PadHost {
         instance = this
         cachedDensity = resources.displayMetrics.density
         baseRotationTurns = TouchpadOrientation.normalize(display?.rotation ?: Surface.ROTATION_0)
+        qaReferenceMask = BuildConfig.DEBUG && (
+            savedInstanceState?.getBoolean("qaMask", false) == true ||
+                intent.getBooleanExtra("qaMask", false)
+            )
         autoRotateEnabled = readAutoRotateEnabled()
         orientationListener = object : OrientationEventListener(this) {
             override fun onOrientationChanged(orientation: Int) {
@@ -964,7 +1079,16 @@ class TouchpadActivity : Activity(), PadHost {
         keyPopupOverlay = KeyPopupOverlay(
             ctx = this,
             keyboard = { landscapeKeyboard },
-            safeTop = { if (::rootLayout.isInitialized) rootLayout.paddingTop else 0 },
+            safeTop = { rootMaskInsets.top.roundToInt() },
+            safeLeft = { rootMaskInsets.left.roundToInt() },
+            safeRight = {
+                val stageW = if (::stage.isInitialized && stage.width > 0) {
+                    stage.width
+                } else {
+                    screenMask?.width?.roundToInt() ?: resources.displayMetrics.widthPixels
+                }
+                stageW - rootMaskInsets.right.roundToInt()
+            },
         ).also {
             stage.addView(it, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         }
@@ -1018,6 +1142,63 @@ class TouchpadActivity : Activity(), PadHost {
             baseSafeR = safe.right
             baseSafeB = safe.bottom
             baseInsetMulti = multi
+            // Raw physical-window mask params: cutout bounding rects in window coordinates and
+            // rounded corner radii. DisplayMask maps them into the logical stage per stageTurns.
+            val ww = if (v.width > 0) v.width.toFloat() else resources.displayMetrics.widthPixels.toFloat()
+            val wh = if (v.height > 0) v.height.toFloat() else resources.displayMetrics.heightPixels.toFloat()
+            rawMaskWindowW = ww
+            rawMaskWindowH = wh
+            val dc = insets.displayCutout
+            val rects = ArrayList<Rect2>()
+            if (dc != null) {
+                val bounds = dc.boundingRects
+                if (bounds != null) {
+                    for (r in bounds) {
+                        if (r != null && r.width() > 0 && r.height() > 0) {
+                            rects.add(Rect2(r.left.toFloat(), r.top.toFloat(), r.right.toFloat(), r.bottom.toFloat()))
+                        }
+                    }
+                }
+                if (rects.isEmpty()) {
+                    // Some platforms expose only the cutout path; use its bounds before falling
+                    // back to the coarse safe-edge bands below.
+                    try {
+                        val p = dc.cutoutPath
+                        if (p != null && !p.isEmpty) {
+                            val rf = android.graphics.RectF()
+                            p.computeBounds(rf, true)
+                            if (rf.width() > 0f && rf.height() > 0f) {
+                                rects.add(Rect2(rf.left, rf.top, rf.right, rf.bottom))
+                            }
+                        }
+                    } catch (_: Exception) {}
+                }
+            }
+            if (rects.isEmpty() && (cutout.left > 0 || cutout.top > 0 || cutout.right > 0 || cutout.bottom > 0)) {
+                // Fallback when the platform reports cutout edges without boundingRects.
+                if (cutout.top > 0) rects.add(Rect2(0f, 0f, ww, cutout.top.toFloat()))
+                if (cutout.bottom > 0) rects.add(Rect2(0f, wh - cutout.bottom, ww, wh))
+                if (cutout.left > 0) rects.add(Rect2(0f, 0f, cutout.left.toFloat(), wh))
+                if (cutout.right > 0) rects.add(Rect2(ww - cutout.right, 0f, ww, wh))
+            }
+            rawCutoutRects.clear()
+            rawCutoutRects.addAll(rects)
+            var maxRadius = 0f
+            try {
+                val positions = intArrayOf(
+                    RoundedCorner.POSITION_TOP_LEFT,
+                    RoundedCorner.POSITION_TOP_RIGHT,
+                    RoundedCorner.POSITION_BOTTOM_RIGHT,
+                    RoundedCorner.POSITION_BOTTOM_LEFT,
+                )
+                for (pos in positions) {
+                    val rc = insets.getRoundedCorner(pos)
+                    if (rc != null && rc.radius > 0 && rc.radius > maxRadius) {
+                        maxRadius = rc.radius.toFloat()
+                    }
+                }
+            } catch (_: Exception) {}
+            rawCornerRadius = maxRadius
             val imeVisible = insets.isVisible(WindowInsets.Type.ime())
             baseImeVisible = imeVisible
             baseImeBottom = if (imeVisible) ime.bottom else 0
@@ -1329,7 +1510,13 @@ class TouchpadActivity : Activity(), PadHost {
                 setFillViewport(false)
                 addView(wsRow, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL))
             }
+            topBarWsScroll = wsScroll
             topBar.addView(wsScroll, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            // Flexible spacer across a narrow top-center punch-hole (visible only when mask has
+            // one and the stage is portrait; wsScroll then gets a fixed width left of the hole).
+            val holeSpacer = View(this).apply { visibility = View.GONE }
+            topBarHoleSpacer = holeSpacer
+            topBar.addView(holeSpacer, LinearLayout.LayoutParams(0, 1, 1f))
 
             deckMenuButton = buildDeckMenuButton()
             topBar.addView(deckMenuButton, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(34)).apply { leftMargin = dp(4) })
@@ -1765,6 +1952,7 @@ class TouchpadActivity : Activity(), PadHost {
         }
         ensureHelperBindings()
         refreshStatusText()
+        if (::rootLayout.isInitialized) applyMappedInsets()
         syncMotionSensors()
     }
 
