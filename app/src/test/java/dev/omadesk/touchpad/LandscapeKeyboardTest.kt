@@ -315,85 +315,15 @@ class LandscapeKeyboardTest {
     }
 
     @Test
-    fun rowBoundsForMaskShiftsOnlyRowsCrossingLeftOrRightHoleBand() {
-        val density = 2.625f
-        val gap = 10f * density // 26.25 px
-        val width = 1762f
-        // User stage keyboard offset (48,195): hole stage rect (27..83, 572..628) becomes
-        // view-local rect (-21..35, 377..433).
-        val localLeftHole = Rect2(-21f, 377f, 35f, 433f)
-        val crossing = KeyboardGeometry.rowBoundsForMask(382.8f, 574.2f, width, listOf(localLeftHole), gap)
-        assertEquals(35f + gap, crossing.first, 0.01f)
-        assertEquals(61.25f, crossing.first, 0.01f)
-        assertEquals(width, crossing.second, 0.01f)
-        // Grazing rows with <25% hole overlap stay full width; rows clear of the hole keep full width.
-        val nearAbove = KeyboardGeometry.rowBoundsForMask(200f, 360f, width, listOf(localLeftHole), gap)
-        assertEquals(0f to width, nearAbove)
-        val grazing = KeyboardGeometry.rowBoundsForMask(191.4f, 382.8f, width, listOf(localLeftHole), gap)
-        assertEquals(0f to width, grazing)
-        val above = KeyboardGeometry.rowBoundsForMask(0f, 191.4f, width, listOf(localLeftHole), gap)
-        assertEquals(0f to width, above)
-        val below = KeyboardGeometry.rowBoundsForMask(574.2f, 765.6f, width, listOf(localLeftHole), gap)
-        assertEquals(0f to width, below)
-        // Full 957px-tall deck at stage offset 195: only the Caps row containing the hole
-        // (row2 382.8..574.2) shifts; rows 0, 1, 3 and 4 stay full width.
-        val rowH = 957f / 5f
-        val bounds = (0 until 5).map { r ->
-            KeyboardGeometry.rowBoundsForMask(r * rowH, (r + 1) * rowH, width, listOf(localLeftHole), gap)
-        }
-        assertEquals(0f to width, bounds[0])
-        assertEquals(0f to width, bounds[1])
-        assertEquals(61.25f, bounds[2].first, 0.01f)
-        assertEquals(width, bounds[2].second, 0.01f)
-        assertEquals(0f to width, bounds[3])
-        assertEquals(0f to width, bounds[4])
-
-        // Mirror hole on the right edge pulls the right bound to hole.l - gap.
-        val localRightHole = Rect2(width - 35f, 377f, width + 21f, 433f)
-        val mirrored = KeyboardGeometry.rowBoundsForMask(382.8f, 574.2f, width, listOf(localRightHole), gap)
-        assertEquals(0f, mirrored.first, 0.01f)
-        assertEquals(width - 35f - gap, mirrored.second, 0.01f)
-
-        // Wide no-intersection (vertical far from hole) returns full width.
-        val far = Rect2(-21f, 900f, 35f, 1000f)
-        assertEquals(0f to width, KeyboardGeometry.rowBoundsForMask(0f, 191.4f, width, listOf(far), gap))
-        // A hole to the right of the keyboard (turns 3 hole lies over the PAD side, not this deck)
-        // does not narrow any row.
-        val offDeckRight = Rect2(width + 697f, 377f, width + 753f, 433f)
-        assertEquals(0f to width, KeyboardGeometry.rowBoundsForMask(382.8f, 574.2f, width, listOf(offDeckRight), gap))
-
-        // Degenerate/non-finite holes are ignored.
-        val badHoles = listOf(
-            Rect2(Float.NaN, 0f, 10f, 10f),
-            Rect2(0f, 377f, 0f, 433f),
-            Rect2(-21f, 433f, 35f, 433f),
-        )
-        assertEquals(0f to width, KeyboardGeometry.rowBoundsForMask(300f, 500f, width, badHoles, gap))
-
-        // Narrowing guard: a hole spanning most of the row falls back to full width.
-        val hugeLeft = Rect2(0f, 377f, width * 0.7f, 433f)
-        assertEquals(0f to width, KeyboardGeometry.rowBoundsForMask(382.8f, 574.2f, width, listOf(hugeLeft), gap))
-        val hugeRight = Rect2(width * 0.3f, 377f, width, 433f)
-        assertEquals(0f to width, KeyboardGeometry.rowBoundsForMask(382.8f, 574.2f, width, listOf(hugeRight), gap))
-
-        // Non-finite gap treated as zero; non-finite row/width safe (hole center is in row 382.8..574.2).
-        assertEquals(35f to width, KeyboardGeometry.rowBoundsForMask(382.8f, 574.2f, width, listOf(localLeftHole), Float.NaN))
-        assertEquals(0f to width, KeyboardGeometry.rowBoundsForMask(Float.NaN, 574.2f, width, listOf(localLeftHole), gap))
-        assertEquals(0f to 0f, KeyboardGeometry.rowBoundsForMask(0f, 10f, 0f, listOf(localLeftHole), gap))
-    }
-
-    @Test
-    fun maskRootInsetsKeepKeyboardDeckAndTopBarClearOfHoleAndCorners() {
+    fun fullWidthKeyboardRowsStayAlignedBehindThePunchHole() {
         val density = 2.625f
         val sw = 2608f
         val sh = 1200f
         val cornerR = DisplayMask.REF_CORNER
         val holeGap = 8f * density
         val cornerMargin = 3f * density
-        val rowMaskGap = 10f * density
         val topBarH = 48f * density + 8f * density
         val sideMargin = 8f * density
-
         fun pointCornerClearance(x: Float, y: Float): Float = when {
             x < cornerR && y < cornerR -> cornerR - kotlin.math.hypot(x - cornerR, y - cornerR)
             x > sw - cornerR && y < cornerR -> cornerR - kotlin.math.hypot(x - (sw - cornerR), y - cornerR)
@@ -410,11 +340,10 @@ class LandscapeKeyboardTest {
             val top = rootF.top.roundToInt().toFloat()
             val right = rootF.right.roundToInt().toFloat()
             val bottom = rootF.bottom.roundToInt().toFloat()
-            // Corner clearance only (~48 px) on both sides: no global 104 px hole-side gutter.
-            assertEquals("t$turns root left corner", 48f, left, 0.01f)
-            assertEquals("t$turns root right corner", 48f, right, 0.01f)
-            assertEquals("t$turns root top corner", 48f, top, 0.01f)
-            assertEquals("t$turns root bottom corner", 48f, bottom, 0.01f)
+            assertEquals("t$turns root corner-only left", 48f, left, 0.01f)
+            assertEquals("t$turns root corner-only right", 48f, right, 0.01f)
+            assertEquals("t$turns root corner-only top", 48f, top, 0.01f)
+            assertEquals("t$turns root corner-only bottom", 48f, bottom, 0.01f)
 
             val hole = mask.holes[0].rect
             val bodyW = sw - left - right
@@ -424,57 +353,44 @@ class LandscapeKeyboardTest {
             val kbTop = top + topBarH
             val kbH = sh - top - topBarH - bottom
             assertTrue("t$turns keyboard positive", deckW > 0f && kbH > 0f)
-            // Top bar / body corners sit inside the rounded display corners with margin.
+            // Deck outer rectangle corners and top bar inside the rounded display corners.
             for ((x, y) in listOf(
                 left to top, (sw - right) to top, left to (sh - bottom), (sw - right) to (sh - bottom),
+                deckLeft to kbTop, deckRight to kbTop, deckLeft to (kbTop + kbH), deckRight to (kbTop + kbH),
             )) {
-                assertTrue("t$turns root corner ($x,$y) inside arc: ${pointCornerClearance(x, y)}",
-                    pointCornerClearance(x, y) >= 5f)
-            }
-            // Deck outer rectangle corners inside the rounded corners.
-            for ((x, y) in listOf(deckLeft to kbTop, deckRight to kbTop, deckLeft to (kbTop + kbH), deckRight to (kbTop + kbH))) {
-                assertTrue("t$turns keyboard corner ($x,$y) inside arc: ${pointCornerClearance(x, y)}",
+                assertTrue("t$turns point ($x,$y) inside arc: ${pointCornerClearance(x, y)}",
                     pointCornerClearance(x, y) >= 5f)
             }
 
-            // Simulate all ANSI-65 key boxes with per-row mask avoidance (only rows crossing the
-            // hole's vertical band shift inside the row; keyboard background stays full width).
             val grid = KeyboardGeometry.grid(kbH, density, Ansi65Layout.rows.size)
             assertEquals("t$turns rows fill deck height", kbH, grid.rowHeight * Ansi65Layout.rows.size, 0.1f)
             val rowH = grid.rowHeight
-            val localHole = Rect2(hole.l - deckLeft, hole.t - kbTop, hole.r - deckLeft, hole.b - kbTop)
-            val expandedHole = Rect2(hole.l - holeGap, hole.t - holeGap, hole.r + holeGap, hole.b + holeGap)
-            var shiftedRows = 0
+            var holeOverlappedKeys = 0
             for (r in Ansi65Layout.rows.indices) {
                 val rowTop = r * rowH
                 val rowBottom = rowTop + rowH
-                val (rowLeft, rowRight) = KeyboardGeometry.rowBoundsForMask(
-                    rowTop, rowBottom, deckW, listOf(localHole), rowMaskGap,
-                )
-                if (rowLeft != 0f || rowRight != deckW) shiftedRows++
-                assertTrue("t$turns row$r bounds", rowLeft >= 0f && rowRight <= deckW && rowRight > rowLeft)
-                val rowSpan = rowRight - rowLeft
-                val u = rowSpan / 16f
                 val spans = Ansi65Layout.unitSpans(r)
+                val u = deckW / 16f
+                // Every row spans the full deck width: no gap or indentation under the punch-hole.
+                assertEquals("t$turns row$r first key left", 0f, spans.first().first * u, 0.01f)
+                assertEquals("t$turns row$r last key right", deckW, spans.last().second * u, 0.01f)
                 for ((i, spec) in Ansi65Layout.rows[r].withIndex()) {
                     val (startU, endU) = spans[i]
-                    val kl = deckLeft + rowLeft + startU * u
-                    val kr = deckLeft + rowLeft + endU * u
+                    val kl = deckLeft + startU * u
+                    val kr = deckLeft + endU * u
                     val label = "t$turns row$r ${spec.label}"
                     assertTrue("$label in deck bounds", kl >= deckLeft - 0.1f && kr <= deckRight + 0.1f)
                     val keyRect = Rect2(kl, kbTop + rowTop, kr, kbTop + rowBottom)
-                    // No key intersects the punch-hole bounding box expanded by the 8 dp root gap,
-                    // except a grazing corner (< 8% of the hole area) where shifting the whole
-                    // row would add a larger blank strip than the physical cutout itself.
-                    if (rectOverlaps(keyRect, expandedHole)) {
-                        val ol = maxOf(keyRect.l, hole.l)
-                        val ot = maxOf(keyRect.t, hole.t)
-                        val or = minOf(keyRect.r, hole.r)
-                        val ob = minOf(keyRect.b, hole.b)
-                        val overlapArea = (or - ol).coerceAtLeast(0f) * (ob - ot).coerceAtLeast(0f)
-                        val holeArea = hole.w * hole.h
-                        assertTrue("$label overlaps expanded hole significantly: $keyRect vs $expandedHole",
-                            overlapArea <= holeArea * 0.08f)
+                    if (rectOverlaps(keyRect, hole)) {
+                        holeOverlappedKeys++
+                        // Only graphics are overlapped by the physical punch-hole: the key label
+                        // stays clear and the touch hit box remains full-width.
+                        val cx = (keyRect.l + keyRect.r) * 0.5f
+                        val cy = (keyRect.t + keyRect.b) * 0.5f
+                        val hcx = (hole.l + hole.r) * 0.5f
+                        val hcy = (hole.t + hole.b) * 0.5f
+                        assertTrue("$label label centre clear of hole",
+                            kotlin.math.hypot(cx - hcx, cy - hcy) >= 28f + 40f)
                     }
                     for ((x, y) in listOf(
                         kl to (kbTop + rowTop), kr to (kbTop + rowTop),
@@ -486,62 +402,44 @@ class LandscapeKeyboardTest {
                 }
             }
             if (turns == 1) {
-                assertTrue("t1 rows crossing the left hole band shift", shiftedRows >= 1)
-                assertTrue("t1 deck left would overlap hole without local row shift",
-                    deckLeft < hole.r + holeGap)
+                assertTrue("t1 punch-hole overlaps Caps/Tab corner graphics only", holeOverlappedKeys in 1..2)
+                assertTrue("t1 deck left passes behind hole (no gap)", deckLeft < hole.r)
             } else {
-                // turns 3: hole is on the right edge over the PAD side; the left keyboard deck
-                // clears it without any row shift and every row stays full width.
-                assertEquals("t3 no keyboard row shift needed", 0, shiftedRows)
-                assertTrue("t3 deck right clears hole by a wide margin",
-                    hole.l - deckRight >= holeGap)
+                assertEquals("t3 hole over PAD side; no keyboard key overlaps", 0, holeOverlappedKeys)
+                assertTrue("t3 deck right clears hole by a wide margin", hole.l - deckRight >= holeGap)
             }
 
-            // Caps row (row 2): on the hole side (turns 1) the first key starts at the hole edge
-            // + 10dp row gap; turns 3 stays at the corner-inset deck left edge.
-            val capsTop = 2 * rowH
-            val capsBounds = KeyboardGeometry.rowBoundsForMask(capsTop, capsTop + rowH, deckW, listOf(localHole), rowMaskGap)
-            val capsKeyLeft = deckLeft + capsBounds.first
-            val capsKeyRight = deckLeft + capsBounds.second
-            if (turns == 1) {
-                assertTrue("t1 Caps row first key clears hole right by 10dp gap: left=$capsKeyLeft",
-                    capsKeyLeft >= hole.r + rowMaskGap - 0.01f)
-                assertTrue("t1 Caps row shifted only by the local hole gap, not a 104px strip",
-                    capsKeyLeft < hole.r + rowMaskGap + 1f)
-            } else {
-                assertEquals("t3 Caps row starts at corner-inset deck left", deckLeft, capsKeyLeft, 0.01f)
-                assertTrue("t3 Caps row last key clears hole left by a wide margin",
-                    capsKeyRight <= hole.l - rowMaskGap + 0.01f)
-            }
-
-            // First Caps key popup (stage-level overlay clamp values) clears the actual hole and
-            // stays inside the stage safe bounds.
-            val capsWidth = (1.75f / 16f) * (capsKeyRight - capsKeyLeft)
-            val popupHeight = grid.popupHeight
+            // Caps row starts at the deck left edge (no notch gap); its popup still stays within
+            // the safe stage bounds and above the key (hence clear of the hole).
+            val capsRow = 2
+            val capsSpans = Ansi65Layout.unitSpans(capsRow)
+            val capsU = deckW / 16f
+            val capsKeyLeft = deckLeft + capsSpans[0].first * capsU
+            val capsKeyRight = deckLeft + capsSpans[0].second * capsU
+            assertEquals("t$turns Caps first key starts at deck left (no gap)", deckLeft, capsKeyLeft, 0.01f)
+            val capsTop = capsRow * rowH
+            val capsWidth = capsKeyRight - capsKeyLeft
             val minTop = top + 2f * density - kbTop
             val minLeft = left - deckLeft
             val maxRight = (sw - right) - deckLeft
             val popup = KeyboardGeometry.popupRect(
-                keyLeft = capsBounds.first,
+                keyLeft = capsKeyLeft - deckLeft,
                 keyTop = capsTop,
                 keyWidth = capsWidth,
                 viewWidth = deckW,
                 viewHeight = kbH,
                 density = density,
-                popupHeight = popupHeight,
+                popupHeight = grid.popupHeight,
                 minTop = minTop,
                 minLeft = minLeft,
                 maxRight = maxRight,
             )
             assertTrue("t$turns Caps popup positive", popup.width > 0f && popup.height > 0f)
             val popupStage = Rect2(deckLeft + popup.left, kbTop + popup.top, deckLeft + popup.right, kbTop + popup.bottom)
-            assertFalse("t$turns Caps popup must not cover the physical hole", rectOverlaps(popupStage, hole))
-            assertTrue("t$turns Caps popup inside safe left", popupStage.l >= left - 0.01f)
-            assertTrue("t$turns Caps popup inside safe right", popupStage.r <= sw - right + 0.01f)
-            assertTrue("t$turns Caps popup inside safe top", popupStage.t >= top + 2f * density - 0.01f)
-            if (turns == 1) {
-                assertTrue("t1 Caps popup left >= hole right", popupStage.l >= hole.r - 0.01f)
-            }
+            assertTrue("t$turns Caps popup inside safe bounds",
+                popupStage.l >= left - 0.01f && popupStage.r <= sw - right + 0.01f &&
+                    popupStage.t >= top + 2f * density - 0.01f)
+            assertFalse("t$turns Caps popup above key avoids hole", rectOverlaps(popupStage, hole))
         }
     }
 }

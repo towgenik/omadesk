@@ -599,14 +599,6 @@ class TouchpadActivity : Activity(), PadHost {
             )
         }
         updatePortraitTopBarMask()
-        landscapeKeyboard?.let { kb ->
-            // Row bounds depend on the keyboard's stage offset (available after layout) and the
-            // stage mask; refresh now and once more after the padding/layout pass settles.
-            kb.onStageMaskChanged()
-            kb.post {
-                landscapeKeyboard?.onStageMaskChanged()
-            }
-        }
         if (::gamepadView.isInitialized) {
             // Gamepad keeps full-edge original hand positions: no global hole-side strip. In
             // fullscreen safe insets are zero; multi-window keeps mapped system bars on L/T/R
@@ -1476,8 +1468,6 @@ class TouchpadActivity : Activity(), PadHost {
                 onActivity = ::resetIdleTimer,
             )
             landscapeKeyboard = kb
-            kb.maskHolesProvider = { screenMask?.holes.orEmpty() }
-            kb.stageOffsetProvider = { offsetInStage(kb) }
             keyPopupOverlay?.let { overlay -> kb.popupHostInvalidator = { overlay.invalidate() } }
             deck.addView(kb, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 

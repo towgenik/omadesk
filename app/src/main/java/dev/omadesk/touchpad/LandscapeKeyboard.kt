@@ -237,49 +237,6 @@ object KeyboardGeometry {
     fun popupTextSize(popupHeight: Float, density: Float): Float =
         minOf(20f * density, popupHeight * 0.58f).coerceAtLeast(1f)
 
-    /**
-     * Horizontal key-row bounds `(left, right)` within a keyboard row spanning [rowTop]..
-     * [rowBottom] of a view [width] wide, avoiding physical punch-hole rectangles [holeRects]
-     * (view-local coordinates) with [gapPx] clearance.
-     *
-     * A row is shifted only when the hole's vertical span overlaps the row by at least 25% of
-     * the hole height (grazing corners stay full width so only the row crossing the hole indents).
-     * Holes near the left half push the row left bound to `hole.r + gap`;
-     * holes near the right half pull the right bound to `hole.l - gap`. If the resulting row
-     * would be narrower than 35% of the keyboard width, the full width is returned instead.
-     * Degenerate/non-finite holes are ignored.
-     */
-    fun rowBoundsForMask(
-        rowTop: Float,
-        rowBottom: Float,
-        width: Float,
-        holeRects: List<Rect2>,
-        gapPx: Float,
-    ): Pair<Float, Float> {
-        if (!width.isFinite() || width <= 0f) return 0f to 0f
-        if (!rowTop.isFinite() || !rowBottom.isFinite()) return 0f to width
-        val gap = if (gapPx.isFinite()) gapPx.coerceAtLeast(0f) else 0f
-        var left = 0f
-        var right = width
-        for (hole in holeRects) {
-            if (!hole.l.isFinite() || !hole.t.isFinite() || !hole.r.isFinite() || !hole.b.isFinite()) continue
-            if (hole.w <= 0f || hole.h <= 0f) continue
-            // Ignore grazing overlaps (e.g. a row only 6px under the hole top edge); shift a row
-            // only when a meaningful part of the hole (>= 25% of its height) falls inside it.
-            val overlap = minOf(rowBottom, hole.b) - maxOf(rowTop, hole.t)
-            if (overlap <= 0f || overlap < hole.h * 0.25f) continue
-            val cx = (hole.l + hole.r) * 0.5f
-            if (cx < width * 0.5f) {
-                left = maxOf(left, hole.r + gap)
-            } else {
-                right = minOf(right, hole.l - gap)
-            }
-        }
-        left = left.coerceIn(0f, width)
-        right = right.coerceIn(0f, width)
-        if (right - left < width * 0.35f) return 0f to width
-        return left to right
-    }
 }
 
 /**
@@ -357,10 +314,6 @@ class LandscapeKeyboard(
     private val fm = Paint.FontMetrics()
     private val drawnPressed = ArrayList<KeyBox>(4)
     private val popupBoxes = ArrayList<KeyBox>(4)
-    /** Stage-space mask holes (only the rect is used) for local per-row hole avoidance. */
-    internal var maskHolesProvider: (() -> List<DisplayMask.Hole>)? = null
-    /** Offset of this view's top-left inside the stage, used to convert holes to view-local. */
-    internal var stageOffsetProvider: (() -> Pair<Int, Int>)? = null
     internal var popupHostInvalidator: (() -> Unit)? = null
         set(value) {
             val previous = field
@@ -381,8 +334,6 @@ class LandscapeKeyboard(
     private var baseCacheBmp: Bitmap? = null
     private var baseCacheW = -1
     private var baseCacheH = -1
-    private var layoutRevision = 0
-    private var baseCacheLayoutRev = -1
     private var baseCacheShift = false
     private var baseCacheFnEffective = false
     private var baseCacheFnActive = false
@@ -406,17 +357,8 @@ class LandscapeKeyboard(
         if (visibility != VISIBLE) cancelActivePointers() else invalidateAll()
     }
 
-    /** Recompute key boxes after a stage mask/offset change without changing the full-width background. */
-    internal fun onStageMaskChanged() {
-        if (width > 0 && height > 0) {
-            rebuildBoxes(width.toFloat(), height.toFloat())
-            invalidateAll()
-        }
-    }
-
     private fun rebuildBoxes(w: Float, h: Float) {
         keyBoxes.clear()
-        layoutRevision++
         if (w <= 0f || h <= 0f) return
         val rowCount = Ansi65Layout.rows.size
         val grid = KeyboardGeometry.grid(
@@ -428,41 +370,17 @@ class LandscapeKeyboard(
         keyTopInset = grid.topInset
         keyRowHeight = grid.rowHeight.coerceAtLeast(0.001f)
         popupHeight = grid.popupHeight
-        // Physical holes in view-local coordinates: only rows crossing the hole's vertical band
-        // shift horizontally inside the row; the keyboard background stays full width.
-        val localHoles = ArrayList<Rect2>(2)
-        val holes = maskHolesProvider?.invoke().orEmpty()
-        if (holes.isNotEmpty()) {
-            val offset = stageOffsetProvider?.invoke() ?: (0 to 0)
-            val offX = offset.first.toFloat()
-            val offY = offset.second.toFloat()
-            for (hole in holes) {
-                val r = hole.rect
-                if (r.l.isFinite() && r.t.isFinite() && r.r.isFinite() && r.b.isFinite() &&
-                    r.w > 0f && r.h > 0f
-                ) {
-                    localHoles.add(Rect2(r.l - offX, r.t - offY, r.r - offX, r.b - offY))
-                }
-            }
-        }
-        val maskGap = dp(10f)
         for (r in 0 until rowCount) {
             val specs = Ansi65Layout.rows[r]
             val totalU = specs.sumOf { it.weight.toDouble() }.toFloat().coerceAtLeast(1f)
             val top = keyTopInset + r * grid.rowHeight
             val bottom = top + grid.rowHeight
-            val (rowLeft, rowRight) = if (localHoles.isEmpty()) {
-                0f to w
-            } else {
-                KeyboardGeometry.rowBoundsForMask(top, bottom, w, localHoles, maskGap)
-            }
-            val rowSpan = (rowRight - rowLeft).coerceAtLeast(0f)
             var u = 0f
             val rowList = ArrayList<KeyBox>(specs.size)
             for (spec in specs) {
-                val left = rowLeft + (u / totalU) * rowSpan
+                val left = (u / totalU) * w
                 u += spec.weight
-                val right = rowLeft + (u / totalU) * rowSpan
+                val right = (u / totalU) * w
                 rowList.add(KeyBox(spec, r, left, right, top, bottom))
             }
             keyBoxes.add(rowList)
@@ -478,11 +396,6 @@ class LandscapeKeyboard(
         val rowIdx = ((cy - keyTopInset) / keyRowHeight).toInt().coerceIn(0, keyBoxes.lastIndex)
         val row = keyBoxes[rowIdx]
         if (row.isEmpty()) return null
-        // The touch sensor works across the punch-hole too. A row shifted visually around the
-        // hole reserves a blank notch; extend that notch's touch area to the nearest edge key
-        // (first on the left, last on the right) instead of leaving a dead touch zone.
-        if (cx < row.first().left - 0.01f) return row.first()
-        if (cx > row.last().right + 0.01f) return row.last()
         var i = 0
         while (i < row.size) {
             val box = row[i]
@@ -715,7 +628,6 @@ class LandscapeKeyboard(
         baseCacheBmp = null
         baseCacheW = -1
         baseCacheH = -1
-        baseCacheLayoutRev = -1
         baseCacheTheme = null
         super.onDetachedFromWindow()
         invalidateAll()
@@ -825,7 +737,6 @@ class LandscapeKeyboard(
         var bmp = baseCacheBmp
         if (bmp == null || bmp.isRecycled ||
             baseCacheW != width || baseCacheH != height ||
-            baseCacheLayoutRev != layoutRevision ||
             baseCacheShift != shiftActive || baseCacheFnEffective != fnEffectiveNow ||
             baseCacheFnActive != fnActiveNow || baseCacheCaps != capsNow ||
             baseCacheSticky != stickyNow || baseCacheTheme != themeNow
@@ -841,7 +752,6 @@ class LandscapeKeyboard(
             baseCacheBmp = bmp
             baseCacheW = width
             baseCacheH = height
-            baseCacheLayoutRev = layoutRevision
             baseCacheShift = shiftActive
             baseCacheFnEffective = fnEffectiveNow
             baseCacheFnActive = fnActiveNow
