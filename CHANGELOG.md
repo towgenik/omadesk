@@ -7,6 +7,8 @@ Each `vX.Y.Z` tag publishes a GitHub Release whose notes are taken from the matc
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-23
+
 ### Added
 - **Full-screen virtual Xbox 360 gamepad (`Game` deck):** on-demand `"Omadesk Virtual Xbox 360 Pad"` registered through Android's `uinput` tool (`GamepadHid` + `GamepadMath` + rich multi-touch `GamepadView`) with floating-origin analog sticks, symmetric 8-way D-pad, continuous ABXY thumb-roll chording, analog triggers, bumpers, L3/R3 latch, Guide hold, idle OLED blackout, Xbox/Retro/Dual-stick presets, deadzone/curve/trigger/D-pad tuning, and automatic display association to the desktop/virtual monitor so Droid Deck and games receive real controller events while the phone is the controller. The pad exposes `FF_RUMBLE`; game force-feedback drives a continuous phone vibration (simulated rumble) while Game mode is active. Keeps the hardware-controller guard (pause overlay with **Exit gamepad** / **Use as Player 2** override) and ignores Omadesk's own virtual pad plus internal `uinput-xiaomi` devices.
 - **Gamepad center trackpad & PAD controls:** Steam Deck-style top-center trackpad with 1-finger relative pointer move and acceleration, tap = left click, double-tap-drag with brief lift grace, 2-finger drag = scroll (14 dp wheel steps, natural/inertia), 2-finger tap = right click, and no click after scroll; optional Right stick mode in Settings. The bay is just a clean dot-grid trackpad with no on-pad button or pill and no text; the Settings **Center trackpad** toggle enables/disables it (**Center trackpad off** hides the top-center bay completely without reflowing other controls and with no pointer motion). Opt-in **Analog as trackpad** (Off/Left/Right/Both) turns the selected analog stick area into a larger, equal-sized rectangular Steam Deck-style trackpad with its own visual surface and touch gestures instead of an analog stick (not a shoulder remap and not analog-stick-to-mouse). No SYS mode or telemetry text.
@@ -54,5 +56,6 @@ Initial Omadesk release, evolved from [HyperDesk](https://github.com/3ig/hyperde
 - **Precision phone trackpad & landscape split keyboard**: continuous sensitivity/scroll sliders, pointer acceleration, natural & inertial scrolling, multi-finger tap/drag/pinch/workspace gestures, bezel edge swipes, haptics, 16.0u ANSI 65% landscape split keyboard with right-hand trackpad, live tuning overlay, and 3-stage OLED Dim/Blackout with corner wake and Bayer 4×4 pixel dither.
 - **Configuration & rules**: per-app window rules (float, workspace, remember size, maximize, per-app DPI, max-width) with shipped defaults, rebindable `Super` shortcuts (`Settings → Keyboard shortcuts`), and validated JSON configuration export/import (excluding pairing keys and runtime secrets).
 
-[Unreleased]: https://github.com/towgenik/omadesk/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/towgenik/omadesk/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/towgenik/omadesk/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/towgenik/omadesk/releases/tag/v0.1.0
