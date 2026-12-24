@@ -15,6 +15,7 @@ import android.util.Log
 import android.view.Display
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.WindowInsets
 import android.view.WindowManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -75,6 +76,18 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
     fun dp(v: Int) = (v * density + 0.5f).toInt()
     val barH get() = dp(26)
 
+    /**
+     * System-bar insets of this display (e.g. Android 15's navigation bar on external/scrcpy displays).
+     * Updated from the attached stage's WindowInsets; zero on phone/HyperOS displays without bars.
+     */
+    var systemBarInsets by mutableStateOf(readInitialInsets())
+        internal set
+
+    /** The whole display rectangle, including system-bar regions. */
+    val displayBounds: Rect get() = wm.maximumWindowMetrics.bounds
+    /** The usable display rectangle: [displayBounds] minus the system bars. */
+    val screen: Rect get() = systemBarInsets.usable(displayBounds.toBox()).toRect()
+
     var barEdge by mutableStateOf(Prefs.barEdge)
         internal set
     val barTop get() = barEdge == BarEdge.TOP
@@ -83,12 +96,11 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
     var barOrder by mutableStateOf(BarLayout.parse(Prefs.barOrder))
         internal set
 
-    val screen: Rect get() = wm.maximumWindowMetrics.bounds
-    /** Everything outside the bar (full screen when the bar is hidden). */
+    /** Everything outside the bar (the full usable screen when the bar is hidden). */
     val deskArea: Rect get() = screen.let {
-        if (barHidden) Rect(0, 0, it.width(), it.height())
-        else if (barTop) Rect(0, barH, it.width(), it.height())
-        else Rect(0, 0, it.width(), it.height() - barH)
+        if (barHidden) Rect(it)
+        else if (barTop) Rect(it.left, it.top + barH, it.right, it.bottom)
+        else Rect(it.left, it.top, it.right, it.bottom - barH)
     }
     /** Where an app's own rectangle may go: the desk minus room for the title bar drawn above it. */
     val workArea: Rect get() = deskArea.also { it.top += decor.barH }
@@ -96,8 +108,12 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
     /** Gravity for something that hangs off the bar: below a top bar, above a bottom one. */
     fun barGravity(horizontal: Int) = (if (barTop) Gravity.TOP else Gravity.BOTTOM) or horizontal
 
+    /** Offsets that centre a window in the usable area instead of the full display. */
+    val centerXOffset get() = systemBarInsets.centerXShift()
+    val centerYOffset get() = systemBarInsets.centerYShift()
+
     /** Y offset just inside the monitor from a top bar, and none when the bar is at the bottom. */
-    fun topInset(extra: Int) = if (barTop) barH + extra else extra
+    fun topInset(extra: Int) = screen.top + (if (barTop) barH else 0) + extra
 
     /**
      * Outside-press bookkeeping: a bar/dock button press first dismisses the open panel (outside
@@ -501,10 +517,77 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
     /** Rotates across presses so [moveToNextDisplay] really cycles through the live targets. */
     internal var displayCursor = 0
 
-    internal fun showTaskbar() = taskbar.show(
-        WindowManager.LayoutParams.MATCH_PARENT, barH,
-        if (barTop) Gravity.TOP else Gravity.BOTTOM, 0, 0, keepScreenOn = true,
-    )
+    internal fun showTaskbar() {
+        val h = barH
+        val gravity = (if (barTop) Gravity.TOP else Gravity.BOTTOM) or Gravity.LEFT
+        val x = screen.left
+        val y = if (barTop) systemBarInsets.top else systemBarInsets.bottom
+        if (taskbar.showing) taskbar.layout(screen.width(), h, gravity, x, y)
+        else taskbar.show(screen.width(), h, gravity, x, y, keepScreenOn = true)
+    }
+
+    /** True once [start] has installed the desk chrome; inset updates before that are folded into startup. */
+    private var started = false
+
+    /** Called from the attached stage's WindowInsets: update the usable area and reflow the desk. */
+    fun onSystemBarInsets(next: DeskInsets) {
+        val clean = next.sanitized()
+        if (clean == systemBarInsets) return
+        systemBarInsets = clean
+        if (!started || stopped) return
+        reflowForInsets()
+    }
+
+    private fun reflowForInsets() {
+        decor.onScreenAreaChanged()
+        if (fullscreenId == -1 && !barHidden) showTaskbar()
+        updateDock()
+        updateDesktop()
+        if (fsEdge.showing) fsEdge.layout(screen.width(), dp(2), Gravity.TOP or Gravity.LEFT, screen.left, screen.top)
+        if (fsPill.showing) fsPill.layout(
+            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.CENTER_HORIZONTAL, centerXOffset, screen.top + dp(10),
+        )
+        if (nightWin.showing) nightWin.layout(screen.width(), screen.height(), Gravity.TOP or Gravity.LEFT, screen.left, screen.top)
+        if (overviewWin.showing) overviewWin.layout(screen.width(), screen.height(), Gravity.TOP or Gravity.LEFT, screen.left, screen.top)
+        if (quakeWin.showing) quakeWin.layout(
+            screen.width(), (screen.height() * 0.45f).toInt(), Gravity.TOP or Gravity.LEFT,
+            screen.left, screen.top + (if (barTop && !barHidden) barH else 0),
+        )
+        // Fullscreen and maximized tasks are not part of the tiling frames, so move them explicitly.
+        fullscreenId.takeIf { it != -1 }?.let { id -> tasks.firstOrNull { it.id == id } }?.let { t ->
+            val r = Rect(screen)
+            noteCommanded(t.id, r)
+            ShellClient.request("resize", t.id, *rectArgs(r))
+        }
+        maximizedId.takeIf { it != -1 }?.let { id -> tasks.firstOrNull { it.id == id } }?.let { t ->
+            val r = Rect(deskArea)
+            noteCommanded(t.id, r)
+            ShellClient.request("resize", t.id, *rectArgs(r))
+        }
+        // Tiled windows follow the new deskArea.
+        layoutNow()
+        // Floating / non-tiling windows that no longer fit inside the new work area are pulled in.
+        val wa = workArea
+        for (t in tasks.toList()) {
+            if (t.id == fullscreenId || t.id == maximizedId) continue
+            if (t.id in minimized || t.id in wsParked || t.id in groupHidden || t.id in sanitizing) continue
+            if (isTiled(t.id)) continue
+            if (wa.contains(t.bounds)) continue
+            val r = if (isMaximized(t.bounds)) wa else fit(t.bounds)
+            noteCommanded(t.id, r)
+            ShellClient.request("resize", t.id, *rectArgs(r))
+        }
+        svc.scheduleRefresh(80)
+    }
+
+    /** Best-effort initial insets before the stage is attached and its WindowInsets arrive. */
+    private fun readInitialInsets(): DeskInsets {
+        val max = try { systemBarInsetsOf(wm.maximumWindowMetrics.windowInsets) } catch (_: Throwable) { null }
+        if (max != null && !max.isEmpty) return max
+        val current = try { systemBarInsetsOf(wm.currentWindowMetrics.windowInsets) } catch (_: Throwable) { null }
+        return current ?: max ?: DeskInsets.ZERO
+    }
 
     fun start() {
         stopped = false
@@ -525,6 +608,7 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
         applyNightLight()
         refreshDisplays()
         refresh()
+        started = true
     }
 
     /**
@@ -943,4 +1027,15 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
             Keymap.FULLSCREEN_DESK -> toggleFullscreenDesk()
         }
     }
+}
+
+/** System-bar insets (status/navigation bars) from a platform [WindowInsets]; non-negative. */
+internal fun systemBarInsetsOf(insets: WindowInsets): DeskInsets {
+    val bars = insets.getInsets(WindowInsets.Type.systemBars())
+    return DeskInsets(
+        left = bars.left.coerceAtLeast(0),
+        top = bars.top.coerceAtLeast(0),
+        right = bars.right.coerceAtLeast(0),
+        bottom = bars.bottom.coerceAtLeast(0),
+    )
 }

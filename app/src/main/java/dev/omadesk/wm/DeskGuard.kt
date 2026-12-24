@@ -75,7 +75,7 @@ internal fun Desk.guardFrames(): Map<Int, Rect> {
  * Never copied from the task's reported bounds (which MIUI may have just rewritten).
  */
 internal fun Desk.intendedTargetFor(t: Task, frames: Map<Int, Rect>): Rect? {
-    if (t.id == fullscreenId) return Rect(0, 0, screen.width(), screen.height())
+    if (t.id == fullscreenId) return Rect(screen)
     if (tilingEnabled) {
         if (t.id == maximizedId) return Rect(deskArea)
         frames[t.id]?.let { f ->
@@ -213,7 +213,7 @@ internal fun Desk.guardHoldsAutoMinimize(t: Task, now: Long): Boolean {
         commandedAt = commandedAt[t.id] ?: 0L,
         now = now,
         targetTop = target?.top,
-        screenHeight = screen.height(),
+        screenHeight = displayBounds.height(),
         targetOnScreen = target != null && onScreen(target),
     )
 }

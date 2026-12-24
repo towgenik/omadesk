@@ -90,14 +90,27 @@ class Decor(private val desk: Desk) {
         // One accessibility-overlay window hosts the wallpaper underlay and the chrome stage as
         // children: structural z-order, a single window buffer, and animating the wallpaper only
         // re-records its own display list instead of window chrome.
-        val wp = StageWallpaperView(ctx, desk.display.displayId, desk.captureId, desk.screen)
-        val s = StageView(ctx, painter, barH, desk.screen)
+        val area = desk.screen
+        val wp = StageWallpaperView(ctx, desk.display.displayId, desk.captureId, area)
+        val s = StageView(ctx, painter, barH, area)
         val container = FrameLayout(ctx)
         container.addView(wp, FrameLayout.LayoutParams(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT))
         container.addView(s, FrameLayout.LayoutParams(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT))
         // The stage is the one window that is always there (the taskbar goes away in full screen), so it keeps the monitor awake.
         val lp = params(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT, 0, 0, touchable = false)
         lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        // The overlay window is full-display (fitInsetsTypes(0)); its WindowInsets still report the
+        // display's system bars. Feed them to Desk so the desk geometry avoids the nav/status bars.
+        s.setOnApplyWindowInsetsListener { _, insets ->
+            desk.onSystemBarInsets(systemBarInsetsOf(insets))
+            insets
+        }
+        container.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                v.post { if (!desk.stopped) v.rootWindowInsets?.let { desk.onSystemBarInsets(systemBarInsetsOf(it)) } }
+            }
+            override fun onViewDetachedFromWindow(v: View) {}
+        })
         try {
             wm.addView(container, lp)
         } catch (e: Exception) {
@@ -108,6 +121,15 @@ class Decor(private val desk: Desk) {
         wallpaperView = wp
         stage = s
         stageContainer = container
+        s.requestApplyInsets()
+    }
+
+    /** Apply a changed usable screen rectangle (system-bar insets changed) to the stage views. */
+    fun onScreenAreaChanged() {
+        val area = desk.screen
+        stage?.setArea(area)
+        wallpaperView?.setArea(area)
+        relayout()
     }
 
     fun stop() {
@@ -150,7 +172,7 @@ class Decor(private val desk: Desk) {
 
     /** Windows to draw and hit-test, top-most first. A window parked off-screen mid-transition only counts once it has a pending frame. */
     private fun ordered(): List<Task> {
-        val shown = wins.filter { it.id in pending || it.bounds.left < desk.screen.width() }
+        val shown = wins.filter { it.id in pending || it.bounds.left < desk.displayBounds.width() }
         val r = shown.firstOrNull { it.id == raised } ?: return shown
         return listOf(r) + shown.filter { it.id != raised }
     }
@@ -217,7 +239,7 @@ class Decor(private val desk: Desk) {
 
     /** The widest part of [bar] that no window stacked above it covers. */
     private fun visibleSpan(bar: Rect, above: List<Rect>): Pair<Int, Int>? {
-        var segs = listOf(maxOf(0, bar.left) to minOf(desk.screen.width(), bar.right))
+        var segs = listOf(maxOf(desk.screen.left, bar.left) to minOf(desk.screen.right, bar.right))
         for (o in above) {
             if (o.bottom <= bar.top || o.top >= bar.bottom) continue
             segs = segs.flatMap { (a, b) ->
@@ -314,7 +336,7 @@ class Decor(private val desk: Desk) {
     private fun park(t: Task) {
         ownedUntil = SystemClock.uptimeMillis() + 1500
         val b = t.bounds
-        val x = desk.screen.width() * 2
+        val x = desk.displayBounds.width() * 2
         ShellClient.request("resize", t.id, x, b.top, x + b.width(), b.bottom)
     }
 
@@ -502,13 +524,13 @@ class Decor(private val desk: Desk) {
                     val atLeft = e.rawX <= edge
                     val atRight = e.rawX >= wa.right - edge - 1
                     snap = when {
-                        atLeft && e.rawY <= corner -> Rect(0, wa.top, hw, hh)
-                        atLeft && e.rawY >= wa.bottom - corner -> Rect(0, hh, hw, wa.bottom)
-                        atRight && e.rawY <= corner -> Rect(hw, wa.top, wa.right, hh)
-                        atRight && e.rawY >= wa.bottom - corner -> Rect(hw, hh, wa.right, wa.bottom)
+                        atLeft && e.rawY <= corner -> Rect(wa.left, wa.top, wa.left + hw, hh)
+                        atLeft && e.rawY >= wa.bottom - corner -> Rect(wa.left, hh, wa.left + hw, wa.bottom)
+                        atRight && e.rawY <= corner -> Rect(wa.left + hw, wa.top, wa.right, hh)
+                        atRight && e.rawY >= wa.bottom - corner -> Rect(wa.left + hw, hh, wa.right, wa.bottom)
                         e.rawY <= edge -> wa
-                        atLeft -> Rect(0, wa.top, hw, wa.bottom)
-                        atRight -> Rect(hw, wa.top, wa.right, wa.bottom)
+                        atLeft -> Rect(wa.left, wa.top, wa.left + hw, wa.bottom)
+                        atRight -> Rect(wa.left + hw, wa.top, wa.right, wa.bottom)
                         else -> null
                     }
                     if (lifted) s.moveProxy(cur, snap)
@@ -757,7 +779,15 @@ class BarPainter(private val d: Float) {
  * borders and title bars (clipped by whatever is stacked above them), drag/resize proxies and every window
  * transition. The wallpaper itself is painted by the sibling [StageWallpaperView] beneath it.
  */
-class StageView(ctx: Context, private val painter: BarPainter, private val barH: Int, private val area: Rect) : View(ctx) {
+class StageView(ctx: Context, private val painter: BarPainter, private val barH: Int, initialArea: Rect) : View(ctx) {
+    private val area = Rect(initialArea)
+
+    fun setArea(r: Rect) {
+        if (area == r) return
+        area.set(r)
+        invalidate()
+    }
+
     /** [plain] windows are not managed by us yet: keep the wallpaper off them but draw no chrome. */
     data class Win(
         val id: Int, val rect: Rect, val label: String, val icon: Bitmap?, val top: Boolean, val plain: Boolean = false,

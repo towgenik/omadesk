@@ -303,7 +303,7 @@ private fun Modifier.desktopMenu(desk: Desk): Modifier = pointerInput(desk) {
         val at = awaitFirstDown(requireUnconsumed = false).position
         val secondary = currentEvent.buttons.isSecondaryPressed
         val up = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) { waitForUpOrCancellation() }
-        if (secondary || up == null) desk.showDesktopMenu(at.x.toInt(), at.y.toInt() + desk.deskArea.top)
+        if (secondary || up == null) desk.showDesktopMenu(at.x.toInt() + desk.deskArea.left, at.y.toInt() + desk.deskArea.top)
     }
 }
 

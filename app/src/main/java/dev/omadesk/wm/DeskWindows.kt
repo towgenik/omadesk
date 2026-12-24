@@ -196,7 +196,7 @@ fun Desk.refresh() {
                 val now = SystemClock.uptimeMillis()
                 mine.forEach {
                     val settling = now - (unparkedAt[it.id] ?: 0) < 2500
-                    if (it.bounds.top >= screen.height() && it.id !in minimized && it.id !in wsParked &&
+                    if (it.bounds.top >= displayBounds.height() && it.id !in minimized && it.id !in wsParked &&
                         it.id !in sanitizing && !settling && !guardHoldsAutoMinimize(it, now)) {
                         minimized[it.id] = Prefs.bounds(it.pkg) ?: defaultBounds()
                     }
@@ -223,7 +223,7 @@ fun Desk.refresh() {
                 topId = mine.firstOrNull {
                     it.visible && it.id !in minimized && it.id !in wsParked && it.id !in groupHidden &&
                         it.id !in sanitizing &&
-                        it.bounds.left < screen.width() && it.bounds.top < screen.height()
+                        it.bounds.left < displayBounds.width() && it.bounds.top < displayBounds.height()
                 }?.id ?: topId.takeIf { id ->
                     id in ids && wsOf[id] == workspace && id !in minimized && id !in wsParked &&
                         id !in groupHidden && id !in sanitizing
@@ -247,7 +247,7 @@ fun Desk.refresh() {
                 if (pullTarget != -1) tasks.firstOrNull { it.id == pullTarget }?.let { t -> pullTarget = -1; activate(t) }
             }
             decor.update(
-                tasks.filter { it.visible && it.id !in minimized && it.id !in sanitizing && it.bounds.top < screen.height() }
+                tasks.filter { it.visible && it.id !in minimized && it.id !in sanitizing && it.bounds.top < displayBounds.height() }
                     .sortedBy { zOrder.indexOf(it.id) },
             )
             val nextEntries = computeEntries()
@@ -347,7 +347,7 @@ private fun Desk.adopt(t: Task) {
         val preserved = if (t.id in commandedBounds) intendedTargetFor(t, guardFrames()) else null
         val ruleFullscreen = rule?.fullscreen == true && t.id in fresh && t.id !in ruleFullscreenApplied
         val raw = preserved ?: when {
-            ruleFullscreen -> Rect(0, 0, screen.width(), screen.height())
+            ruleFullscreen -> Rect(screen)
             keep -> t.bounds
             tile != null -> tile
             rule?.maximize == true -> workArea
@@ -398,7 +398,7 @@ private fun Desk.adopt(t: Task) {
         }
         svc.scheduleRefresh(200)
     }
-    if (t.bounds.left >= screen.width() && !decor.owns(t.id)) {
+    if (t.bounds.left >= displayBounds.width() && !decor.owns(t.id)) {
         // Left parked off-screen by an interrupted transition: bring it back (the active guard
         // reconciles to the snapshotted target in this same refresh instead).
         if (guardTracker.active(SystemClock.uptimeMillis())) return
@@ -412,7 +412,7 @@ private fun Desk.adopt(t: Task) {
 }
 
 /** False for windows parked off-screen (minimized, or mid-transition). */
-internal fun Desk.onScreen(b: Rect) = b.left < screen.width() && b.right > 0 && b.top < workArea.bottom
+internal fun Desk.onScreen(b: Rect) = b.left < displayBounds.width() && b.right > 0 && b.top < workArea.bottom
 
 internal fun Desk.isHome(pkg: String) = pkg == "com.miui.home" || pkg == homePkg
 
@@ -456,7 +456,7 @@ internal fun Desk.defaultBounds(): Rect {
     val h = (wa.height() * 0.82f).toInt()
     val w = minOf((wa.width() * 0.62f).toInt(), (h * 1.6f).toInt())
     val step = dp(36) * (launches++ % 6)
-    val l = (wa.width() - w) / 2 - dp(90) + step
+    val l = wa.left + (wa.width() - w) / 2 - dp(90) + step
     val t = maxOf(wa.top, wa.top + (wa.height() - h) / 2 - dp(40) + step)
     return Rect(l, t, l + w, t + h)
 }
@@ -508,7 +508,7 @@ internal fun Desk.clampMaxWidth(r: Rect, pkg: String): Rect {
 private fun Desk.initialBounds(pkg: String): Rect {
     val rule = Rules.resolve(pkg, Prefs.rules)
     val r = when {
-        rule?.fullscreen == true -> Rect(0, 0, screen.width(), screen.height())
+        rule?.fullscreen == true -> Rect(screen)
         rule?.maximize == true -> workArea
         rule?.float == FloatMode.Always -> ruleBounds(rule)
         tilingEnabled -> nextTileBounds(pkg) ?: fit(Prefs.bounds(pkg) ?: defaultBounds())
@@ -537,7 +537,7 @@ fun Desk.resizeFocused(dx: Int, dy: Int) {
 // ---- actions ----
 
 /** Covers the whole work area (our maximize) or the whole display (Xiaomi's own fullscreen). */
-fun Desk.isMaximized(b: Rect) = workArea.let { b.left <= 0 && b.top <= it.top && b.right >= it.right && b.bottom >= it.bottom }
+fun Desk.isMaximized(b: Rect) = workArea.let { b.left <= it.left && b.top <= it.top && b.right >= it.right && b.bottom >= it.bottom }
 
 fun Desk.focusedTask(): Task? = tasks.firstOrNull { it.id == topId }
 
@@ -628,7 +628,7 @@ private fun Desk.migrationBounds(t: Task): Rect {
     val desired = intendedTargetFor(t, guardFrames()) ?: when {
         t.id in minimized -> minimized[t.id]
         t.id in wsParked -> savedWs[t.id]
-        t.id == fullscreenId -> Rect(0, 0, screen.width(), screen.height())
+        t.id == fullscreenId -> Rect(screen)
         t.id == maximizedId -> deskArea
         t.id in floating || t.id == scratchpadId ->
             if (onScreen(t.bounds)) t.bounds else savedFloat[t.id] ?: Prefs.bounds(t.pkg)
@@ -815,7 +815,7 @@ fun Desk.minimize(t: Task) {
     decor.vanish(t, toward) {
         minimized[t.id] = Rect(b)
         forgetCommanded(t.id)
-        val y = screen.height() + dp(200)
+        val y = displayBounds.height() + dp(200)
         ShellClient.request("resize", t.id, b.left, y, b.right, y + b.height())
         tasks.firstOrNull { it.id != t.id && it.id !in minimized && it.id !in groupHidden && it.visible }?.let { ShellClient.request("focus", it.id) }
         svc.scheduleRefresh(60)

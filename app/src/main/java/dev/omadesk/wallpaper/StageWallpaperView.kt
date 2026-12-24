@@ -295,12 +295,34 @@ class StageWallpaperView(
         updateLoop()
     }
 
+    /** Updates the usable display rectangle (system-bar insets changed), keeping the view full-display. */
+    fun setArea(r: Rect) {
+        if (released || area == r) return
+        val resized = area.width() != r.width() || area.height() != r.height()
+        area.set(r)
+        syncHostSize()
+        rebuildClips()
+        if (resized) reloadWallpaper() else invalidate()
+        updateLoop()
+    }
+
+    private fun syncHostSize() {
+        val h = weHost ?: return
+        val w = area.width().coerceAtLeast(1)
+        val ht = area.height().coerceAtLeast(1)
+        val lp = h.layoutParams
+        if (lp == null || lp.width != w || lp.height != ht) {
+            h.layoutParams = LayoutParams(w, ht)
+        }
+    }
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (released || w <= 0 || h <= 0) return
-        if (area.width() != w || area.height() != h) {
-            // Full-screen overlay: keep the painted area matched to the laid-out view.
+        if (area.width() <= 0 || area.height() <= 0) {
+            // No explicit usable area: fall back to the laid-out view.
             area.set(0, 0, w, h)
+            syncHostSize()
             rebuildClips()
             reloadWallpaper()
         } else {
@@ -425,7 +447,7 @@ class StageWallpaperView(
             }
         }
         weHost = host
-        addView(host, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(host, LayoutParams(area.width().coerceAtLeast(1), area.height().coerceAtLeast(1)))
         host.visibility = View.GONE
         // The host can only play VIDEO/GIF projects that actually resolve an entry file; legacy
         // unsupported items and missing files stay on the preview/theme fallback.

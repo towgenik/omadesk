@@ -40,8 +40,8 @@ fun Desk.showOverview() {
     if (stopped || overviewOpen) return
     dismissPopup(); hideMenu(); hideQuick(); hideHelp(); hideClipboard(); hideTip(); switchCancel()
     overviewWin.show(
-        WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
-        Gravity.TOP or Gravity.LEFT, 0, 0,
+        screen.width(), screen.height(),
+        Gravity.TOP or Gravity.LEFT, screen.left, screen.top,
     )
     if (!overviewWin.showing) return
     overviewOpen = true
@@ -209,8 +209,8 @@ fun Desk.showQuake(command: String? = null) {
     dismissPopup(); hideMenu(); hideQuick(); hideHelp(); hideThemePicker(); hideOverview(); hideClipboard(); switchCancel()
     val topY = if (barTop && !barHidden) barH else 0
     quakeWin.show(
-        WindowManager.LayoutParams.MATCH_PARENT, (screen.height() * 0.45f).toInt(),
-        Gravity.TOP, 0, topY,
+        screen.width(), (screen.height() * 0.45f).toInt(),
+        Gravity.TOP or Gravity.LEFT, screen.left, screen.top + topY,
     )
     quakeOpen = quakeWin.showing
     quakeRevision++ // a reopened console re-reads readiness: the user may have changed it elsewhere
@@ -856,7 +856,10 @@ fun Desk.showCall(n: Notif) {
     ui.post {
         if (stopped) return@post
         callNotif = n
-        callWin.show(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL, 0, topInset(dp(12)))
+        callWin.show(
+            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.CENTER_HORIZONTAL, centerXOffset, topInset(dp(12)),
+        )
         if (!callWin.showing) callNotif = null
     }
 }
@@ -889,7 +892,10 @@ fun Desk.showNotification(n: Notif) {
     ui.post {
         if (stopped) return@post
         toastNotif = n
-        notifWin.show(dp(380), WindowManager.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.RIGHT, dp(16), topInset(dp(16)))
+        notifWin.show(
+            dp(380), WindowManager.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.RIGHT, systemBarInsets.right + dp(16), topInset(dp(16)),
+        )
         if (!notifWin.showing) { toastNotif = null; return@post }
         ui.removeCallbacks(hideNotif)
         ui.postDelayed(hideNotif, 5500)
@@ -935,8 +941,8 @@ internal fun Desk.applyNightLight() {
     nightLight = Prefs.nightLight
     if (nightLight) {
         nightWin.show(
-            WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
-            Gravity.TOP or Gravity.LEFT, 0, 0,
+            screen.width(), screen.height(),
+            Gravity.TOP or Gravity.LEFT, screen.left, screen.top,
         )
     } else {
         nightWin.hide()
@@ -956,7 +962,10 @@ fun Desk.toggleQuick() {
     if (stopped) return
     outsideGuard.clear()
     dismissPopup(); hideMenu(); hideHelp(); hideClipboard()
-    quickWin.show(dp(340), WindowManager.LayoutParams.WRAP_CONTENT, barGravity(Gravity.RIGHT), dp(12), barH + dp(12))
+    quickWin.show(
+        dp(340), WindowManager.LayoutParams.WRAP_CONTENT, barGravity(Gravity.RIGHT),
+        dp(12) + systemBarInsets.right, barH + dp(12) + (if (barTop) systemBarInsets.top else systemBarInsets.bottom),
+    )
     quickOpen = quickWin.showing
 }
 
@@ -977,7 +986,7 @@ fun Desk.showClipboard() {
     outsideGuard.clear()
     dismissPopup(); hideQuick(); hideHelp(); hideMenu(); hideQuake(); hideThemePicker(); hideOverview(); switchCancel()
     clipIndex = 0
-    clipboardWin.show(dp(480), minOf(dp(560), deskArea.height() - dp(40)), Gravity.CENTER, 0, 0)
+    clipboardWin.show(dp(480), minOf(dp(560), deskArea.height() - dp(40)), Gravity.CENTER, centerXOffset, centerYOffset)
     if (!clipboardWin.showing) return
     clipboardOpen = true
     if (!clipboardListening) {
@@ -1067,7 +1076,10 @@ internal fun Desk.ctrlKey(code: Int) {
 fun Desk.toast(text: String) {
     if (stopped) return
     toastText = text
-    toastWin.show(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL, 0, topInset(dp(12)))
+    toastWin.show(
+        WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+        Gravity.TOP or Gravity.CENTER_HORIZONTAL, centerXOffset, topInset(dp(12)),
+    )
     ui.removeCallbacks(hideToast)
     ui.postDelayed(hideToast, 2200)
 }
@@ -1094,7 +1106,8 @@ fun Desk.showOsd(
     // bar, toasts and notification banners, and the bottom is where a media/volume-style OSD is expected.
     osdWin?.show(
         WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
-        Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, dp(72) + if (barTop) 0 else barH,
+        Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, centerXOffset,
+        dp(72) + (if (barTop) 0 else barH) + systemBarInsets.bottom,
     )
     ui.removeCallbacks(hideOsd)
     ui.postDelayed(hideOsd, if (action != null) Desk.OSD_ACTION_MS else Desk.OSD_MS)
@@ -1118,9 +1131,17 @@ fun Desk.showTip(anchorX: Int, text: String, pkg: String? = null, fromBottom: Bo
     val w = OverlayWindow(this, focusable = false, touchable = false) { TipContent(tipText, previews[tipTask]) }
     if (fromBottom) {
         // Just above the dock, which sits above a bottom bar.
-        w.show(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, dp(62) + if (barTop) 0 else barH)
+        w.show(
+            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, centerXOffset,
+            dp(62) + (if (barTop) 0 else barH) + systemBarInsets.bottom,
+        )
     } else {
-        w.show(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, barGravity(Gravity.LEFT), maxOf(dp(4), anchorX - dp(8)), barH + dp(6))
+        w.show(
+            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+            barGravity(Gravity.LEFT), screen.left + maxOf(dp(4), anchorX - dp(8)),
+            barH + dp(6) + (if (barTop) systemBarInsets.top else systemBarInsets.bottom),
+        )
     }
     tipWin = w
 }

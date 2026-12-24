@@ -49,13 +49,12 @@ internal fun Desk.enterFullscreen(t: Task) {
     dismissPopup(); hideMenu(); hideQuick(); hideTip()
     taskbar.hide()
     minimized.remove(t.id)
-    val s = screen
-    val full = Rect(0, 0, s.width(), s.height())
+    val full = Rect(screen)
     noteCommanded(t.id, full)
     ShellClient.request("resize", t.id, *rectArgs(full))
     ShellClient.request("focus", t.id)
-    // A hair-thin strip along the top edge: pushing the pointer against it offers the way out.
-    fsEdge.show(WindowManager.LayoutParams.MATCH_PARENT, dp(2), Gravity.TOP, 0, 0)
+    // A hair-thin strip along the top edge of the usable screen: pushing the pointer against it offers the way out.
+    fsEdge.show(screen.width(), dp(2), Gravity.TOP or Gravity.LEFT, screen.left, screen.top)
     updateDock()
     hideSystemNav(true)
     toast("Full screen · Meta+F, F11 or the top edge to leave")
@@ -85,7 +84,10 @@ fun Desk.exitFullscreen() {
 
 fun Desk.offerFullscreenExit() {
     if (fullscreenId == -1) return
-    fsPill.show(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL, 0, dp(10))
+    fsPill.show(
+        WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+        Gravity.TOP or Gravity.CENTER_HORIZONTAL, centerXOffset, screen.top + dp(10),
+    )
     ui.removeCallbacks(hideFsPill)
     ui.postDelayed(hideFsPill, 2800)
 }
@@ -545,7 +547,7 @@ internal fun Desk.parkWs(t: Task) {
     wsParked.add(t.id)
     savedWs[t.id] = Rect(t.bounds)
     forgetCommanded(t.id)
-    val y = screen.height() + dp(200)
+    val y = displayBounds.height() + dp(200)
     ShellClient.request("resize", t.id, t.bounds.left, y, t.bounds.right, y + t.bounds.height())
 }
 
