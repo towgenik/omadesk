@@ -177,8 +177,46 @@ class AdbSupportTest {
             accessibilityDumpHasEnabledService("Enabled services:{dev.omadesk.other/.Svc}", "dev.omadesk"),
         )
 
-        // Missing block (unexpected format) is unknown, not "disabled".
+        // Unexpected/empty formats are not treated as a restricted service.
+        assertEquals(false, accessibilityDumpHasEnabledService("Enabled services:\n", "dev.omadesk"))
+        assertEquals(false, accessibilityDumpHasEnabledService("Enabled services: not-a-component", "dev.omadesk"))
+        assertNull(
+            accessibilityDumpHasEnabledService(
+                "Disabled services:{dev.omadesk/dev.omadesk.DeskService}",
+                "dev.omadesk",
+            ),
+        )
         assertNull(accessibilityDumpHasEnabledService("no accessibility state here", "dev.omadesk"))
+    }
+
+    @Test
+    fun accessibilityDumpHasEnabledServiceHandlesAndroid15DoubleBraces() {
+        // Exact shape printed by dumpsys accessibility on Android 15.
+        val android15 = "     Bound services:{Service[label=Omadesk desktop, ...]}\n" +
+            "     Enabled services:{{dev.omadesk/dev.omadesk.DeskService}}\n"
+        assertEquals(true, accessibilityDumpHasEnabledService(android15, "dev.omadesk"))
+
+        val android15ShortName = "     Enabled services:{{dev.omadesk/.DeskService}}\n"
+        assertEquals(true, accessibilityDumpHasEnabledService(android15ShortName, "dev.omadesk"))
+
+        val multiService = "     Enabled services:{{com.other/.Svc, dev.omadesk/.DeskService, dev.aux/.Svc}}\n"
+        assertEquals(true, accessibilityDumpHasEnabledService(multiService, "dev.omadesk"))
+
+        val multiServiceAbsent = "     Enabled services:{{com.other/.Svc, dev.omadesk.other/.Svc}}\n"
+        assertEquals(false, accessibilityDumpHasEnabledService(multiServiceAbsent, "dev.omadesk"))
+
+        val newlineSeparated = """
+            Enabled services:{{
+              dev.omadesk/dev.omadesk.DeskService
+              com.other/.Svc
+            }}
+        """.trimIndent()
+        assertEquals(true, accessibilityDumpHasEnabledService(newlineSeparated, "dev.omadesk"))
+
+        // First user block is empty, second block lists Omadesk.
+        val multipleBlocks = "Enabled services:{}\n" +
+            "Enabled services:{{com.other/.Svc, dev.omadesk/.DeskService}}\n"
+        assertEquals(true, accessibilityDumpHasEnabledService(multipleBlocks, "dev.omadesk"))
     }
 
     @Test

@@ -57,19 +57,60 @@ fun allowRestrictedSettingsCommand(packageName: String): String =
     "cmd appops set $packageName $RESTRICTED_SETTINGS_APPOP allow 2>&1"
 
 /**
- * Parses `dumpsys accessibility` output and returns whether its `Enabled services:{…}` list(s)
- * contain a component for [packageName]. Returns `null` when the dump has no such list (unexpected
- * format), so callers do not mistake a parse failure for a restricted service.
+ * Parses `dumpsys accessibility` output and returns whether its `Enabled services:` list(s)
+ * contain a component for [packageName]. Tolerates nested/duplicated braces as printed by
+ * Android 15 (`Enabled services:{{pkg/pkg.Class}}`), comma or newline separated lists, and
+ * both `pkg/pkg.Class` and `pkg/.Class` component names. Returns `null` when the dump has no
+ * `Enabled services:` block (unexpected format), so callers do not mistake a parse failure for
+ * a restricted service.
  */
 fun accessibilityDumpHasEnabledService(dump: String, packageName: String): Boolean? {
-    val blocks = Regex("""Enabled services:[ \t]*\{([^}]*)\}""").findAll(dump).toList()
-    if (blocks.isEmpty()) return null
+    val marker = "Enabled services:"
     val prefix = "$packageName/"
-    return blocks.any { match ->
-        match.groupValues[1]
-            .split(',', '\n')
-            .any { it.trim().startsWith(prefix) }
+    var found = false
+    var from = 0
+    while (true) {
+        val at = dump.indexOf(marker, from)
+        if (at < 0) break
+        found = true
+        var pos = at + marker.length
+        while (pos < dump.length && (dump[pos] == ' ' || dump[pos] == '\t')) pos++
+        val start = pos
+        if (pos < dump.length && dump[pos] == '{') {
+            // Scan to the matching outer brace so doubled braces (Android 15) and multi-line
+            // component lists are captured intact.
+            var depth = 0
+            var closed = false
+            while (pos < dump.length) {
+                when (dump[pos]) {
+                    '{' -> depth++
+                    '}' -> {
+                        depth--
+                        if (depth == 0) {
+                            pos++
+                            closed = true
+                            break
+                        }
+                    }
+                }
+                pos++
+            }
+            if (!closed) {
+                // Unbalanced braces: only inspect the marker's own line.
+                val lineEnd = dump.indexOf('\n', start).let { if (it < 0) dump.length else it }
+                pos = lineEnd
+            }
+        } else {
+            while (pos < dump.length && dump[pos] != '\n' && dump[pos] != '\r') pos++
+        }
+        val components = dump.substring(start, pos)
+            .replace('{', '\n')
+            .replace('}', '\n')
+            .split(',', '\n', '\r')
+        if (components.any { it.trim().startsWith(prefix) }) return true
+        from = if (pos > at) pos else at + marker.length
     }
+    return if (found) false else null
 }
 
 /**
