@@ -150,14 +150,17 @@ class SteamDownloadSupportTest {
     @Test
     fun logonErrorMessagesAreReadable() {
         assertEquals(
-            "Saved Steam sign-in expired. Sign in with QR again.",
+            "Steam sign-in expired. Sign in again.",
             SteamDownloadSupport.logonErrorMessage(EResult.Expired),
         )
         assertEquals(
-            "Saved Steam sign-in expired. Sign in with QR again.",
+            "Steam sign-in expired. Sign in again.",
             SteamDownloadSupport.logonErrorMessage(EResult.ExpiredLoginAuthCode),
         )
-        assertTrue(SteamDownloadSupport.logonErrorMessage(EResult.InvalidPassword).contains("QR"))
+        assertEquals(
+            "Steam rejected the sign-in. Sign in again.",
+            SteamDownloadSupport.logonErrorMessage(EResult.InvalidPassword),
+        )
         assertTrue(SteamDownloadSupport.logonErrorMessage(EResult.TwoFactorCodeMismatch).contains("Steam Guard"))
         assertTrue(SteamDownloadSupport.logonErrorMessage(EResult.RateLimitExceeded).contains("rate-limited"))
         assertTrue(SteamDownloadSupport.logonErrorMessage(EResult.Timeout).contains("reach Steam"))

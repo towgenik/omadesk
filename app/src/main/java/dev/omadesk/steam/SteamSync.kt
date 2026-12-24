@@ -17,7 +17,10 @@ import `in`.dragonbra.javasteam.networking.steam3.ProtocolTypes
 import `in`.dragonbra.javasteam.protobufs.steamclient.SteammessagesPublishedfileSteamclient.CPublishedFile_GetUserFiles_Request
 import `in`.dragonbra.javasteam.rpc.service.PublishedFile
 import `in`.dragonbra.javasteam.steam.authentication.AuthSessionDetails
+import `in`.dragonbra.javasteam.steam.authentication.AuthenticationException
+import `in`.dragonbra.javasteam.steam.authentication.CredentialsAuthSession
 import `in`.dragonbra.javasteam.steam.authentication.IChallengeUrlChanged
+import `in`.dragonbra.javasteam.steam.authentication.IAuthenticator
 import `in`.dragonbra.javasteam.steam.authentication.QrAuthSession
 import `in`.dragonbra.javasteam.steam.authentication.SteamAuthentication
 import `in`.dragonbra.javasteam.steam.handlers.steamapps.License
@@ -75,18 +78,31 @@ data class SteamUiState(
     val downloadingId: Long? = null,
     val downloadProgress: Int? = null, // 0..100 or null
     val status: String = "",
+    /** Steam Guard challenge while [Phase.AWAIT_GUARD]; never contains codes or passwords. */
+    val guard: SteamGuard? = null,
 ) {
-    enum class Phase { SIGNED_OUT, CONNECTING, QR, SIGNING_IN, READY, DOWNLOADING, ERROR }
+    enum class Phase { SIGNED_OUT, CONNECTING, QR, SIGNING_IN, AWAIT_GUARD, READY, DOWNLOADING, ERROR }
+
+    data class SteamGuard(
+        val type: Type,
+        val hint: String? = null,
+        val invalidCode: Boolean = false,
+    ) {
+        enum class Type { EMAIL_CODE, DEVICE_CODE, DEVICE_CONFIRMATION }
+    }
 }
 
 /**
  * Optional, opt-in sync of the user's own Wallpaper Engine Workshop subscriptions.
  *
- * Uses MIT JavaSteam over Steam's WebSocket CM with QR sign-in only (no password collection or
- * storage, no shared credentials, no uploads, no telemetry). The user's own Steam account must
- * present an app ownership ticket for Wallpaper Engine (app 431960) before any subscriptions are
- * listed or any item is downloaded. One [DepotDownloader] runs per item into private staging;
- * the result is imported through [WeStore.importDirectory] and selected as the desktop wallpaper.
+ * Uses MIT JavaSteam over Steam's WebSocket CM with Steam QR sign-in or an account name and
+ * password (+ Steam Guard). A password and guard code are used only for the in-memory Steam
+ * authentication call and are never stored, logged or written to preferences; Steam Guard machine
+ * tokens (`newGuardData`) are ignored. The only persisted credential is the encrypted refresh
+ * token. No uploads and no telemetry. The user's own Steam account must present an app ownership
+ * ticket for Wallpaper Engine (app 431960) before any subscriptions are listed or any item is
+ * downloaded. One [DepotDownloader] runs per item into private staging; the result is imported
+ * through [WeStore.importDirectory] and selected as the desktop wallpaper.
  *
  * All blocking work runs off the main thread. State snapshots are delivered to [listener] on the
  * main looper. [close] is safe to call from the main thread and keeps the saved refresh token.
@@ -123,6 +139,7 @@ class SteamSync(context: Context) {
     private var subsJob: Job? = null
     private var downloadJob: Job? = null
     private var activeConn: Connection? = null
+    private var guardRequest: GuardRequest? = null
 
     // Guarded by httpLock.
     private var httpClientInstance: OkHttpClient? = null
@@ -178,17 +195,75 @@ class SteamSync(context: Context) {
         ) { gen -> runQrLogin(gen) }
     }
 
+    /**
+     * Starts a fresh Steam connection and signs in with an account name and password.
+     *
+     * [password] is consumed and zeroed before this method returns; a single immutable `String`
+     * copy is handed to JavaSteam for the authentication call only. The password never enters
+     * [SteamUiState], preferences, logs or saved instance state. If Steam Guard is required the
+     * state moves to [SteamUiState.Phase.AWAIT_GUARD]; [submitGuardCode] supplies a one-time code
+     * (or the user confirms in Steam Mobile for a device-confirmation prompt).
+     */
+    fun beginCredentialLogin(username: String, password: CharArray) {
+        val user = username.trim()
+        val secret = try {
+            if (user.isEmpty() || password.isEmpty()) null else OneShotSecret(String(password))
+        } finally {
+            password.fill('\u0000')
+        }
+        if (secret == null) {
+            setState { it.copy(status = "Enter your Steam account name and password.") }
+            return
+        }
+        startSession(
+            SteamUiState(
+                phase = SteamUiState.Phase.CONNECTING,
+                status = "Connecting to Steam…",
+            )
+        ) { gen -> runCredentialLogin(gen, user, secret) }
+    }
+
+    /**
+     * Supplies the Steam Guard code requested by [SteamUiState.guard]. [code] is zeroed after
+     * being read; it is never persisted or placed in state.
+     */
+    fun submitGuardCode(code: CharArray) {
+        val text = try {
+            SteamDownloadSupport.normalizeGuardCode(String(code))
+        } finally {
+            code.fill('\u0000')
+        }
+        if (text.isEmpty() || closed) return
+        val request = synchronized(controlLock) {
+            val r = guardRequest
+            guardRequest = null
+            r
+        } ?: return
+        setState {
+            if (it.phase != SteamUiState.Phase.AWAIT_GUARD) it
+            else it.copy(
+                phase = SteamUiState.Phase.SIGNING_IN,
+                guard = null,
+                status = "Checking Steam Guard code…",
+            )
+        }
+        request.code.complete(text)
+    }
+
     /** Cancels an in-flight connect/QR/login (or download) and disconnects; saved token stays. */
     fun cancelLogin() {
         if (closed) return
         val jobs: List<Job>
         val conn: Connection?
+        val guard: GuardRequest?
         synchronized(tokenGate) { generation.incrementAndGet() }
         synchronized(controlLock) {
             jobs = takeJobsLocked()
             conn = activeConn
             activeConn = null
+            guard = takeGuardLocked()
         }
+        guard?.code?.cancel(true)
         jobs.forEach { it.cancel() }
         conn?.let { stopConnectionInBackground(it) }
         setState {
@@ -344,6 +419,7 @@ class SteamSync(context: Context) {
         if (closed) return
         val jobs: List<Job>
         val conn: Connection?
+        val guard: GuardRequest?
         // Bump the generation first (gated with token saves) so no in-flight login can save a
         // token after this logout clears it.
         synchronized(tokenGate) { generation.incrementAndGet() }
@@ -351,7 +427,9 @@ class SteamSync(context: Context) {
             jobs = takeJobsLocked()
             conn = activeConn
             activeConn = null
+            guard = takeGuardLocked()
         }
+        guard?.code?.cancel(true)
         jobs.forEach { it.cancel() }
         conn?.let { stopConnectionInBackground(it) }
         tokenStore.clear()
@@ -368,6 +446,7 @@ class SteamSync(context: Context) {
         if (closed) return
         val jobs: List<Job>
         val conn: Connection?
+        val guard: GuardRequest?
         // close() keeps any token that a just-finished login may still be saving, so it does not
         // need to wait on tokenGate (which can be held during AndroidKeyStore I/O).
         closed = true
@@ -376,7 +455,9 @@ class SteamSync(context: Context) {
             jobs = takeJobsLocked()
             conn = activeConn
             activeConn = null
+            guard = takeGuardLocked()
         }
+        guard?.code?.cancel(true)
         jobs.forEach { it.cancel() }
         conn?.let { stopConnectionInBackground(it) }
         scope.cancel()
@@ -425,6 +506,12 @@ class SteamSync(context: Context) {
         if (!isCurrent(gen)) throw CancellationException("Steam session superseded")
     }
 
+    private fun takeGuardLocked(): GuardRequest? {
+        val r = guardRequest
+        guardRequest = null
+        return r
+    }
+
     private fun takeJobsLocked(): List<Job> {
         val jobs = ArrayList<Job>(3)
         loginJob?.let { jobs.add(it) }
@@ -440,6 +527,7 @@ class SteamSync(context: Context) {
         var gen = 0L
         val oldJobs: List<Job>
         val oldConn: Connection?
+        val oldGuard: GuardRequest?
         synchronized(tokenGate) {
             if (closed) return
             gen = generation.incrementAndGet()
@@ -449,7 +537,9 @@ class SteamSync(context: Context) {
             oldJobs = takeJobsLocked()
             oldConn = activeConn
             activeConn = null
+            oldGuard = takeGuardLocked()
         }
+        oldGuard?.code?.cancel(true)
         oldJobs.forEach { it.cancel() }
         oldConn?.let { stopConnectionInBackground(it) }
         setState { initial }
@@ -647,11 +737,13 @@ class SteamSync(context: Context) {
         if (!wasActive) return
         // The connection is gone; close subscriptions and join the pump off the callback thread.
         stopConnectionInBackground(c)
+        synchronized(controlLock) { takeGuardLocked() }?.code?.cancel(true)
         when (state.phase) {
             SteamUiState.Phase.READY -> setState {
                 it.copy(
                     phase = SteamUiState.Phase.ERROR,
                     qrUrl = null,
+                    guard = null,
                     status = CONNECTION_LOST_STATUS,
                 )
             }
@@ -674,7 +766,7 @@ class SteamSync(context: Context) {
                 job?.cancel()
             }
 
-            SteamUiState.Phase.QR, SteamUiState.Phase.SIGNING_IN -> {
+            SteamUiState.Phase.QR, SteamUiState.Phase.SIGNING_IN, SteamUiState.Phase.AWAIT_GUARD -> {
                 val job = synchronized(controlLock) {
                     val j = loginJob
                     loginJob = null
@@ -684,6 +776,7 @@ class SteamSync(context: Context) {
                     it.copy(
                         phase = SteamUiState.Phase.ERROR,
                         qrUrl = null,
+                        guard = null,
                         downloadingId = null,
                         downloadProgress = null,
                         status = "Steam connection lost. Start sign-in again.",
@@ -847,6 +940,211 @@ class SteamSync(context: Context) {
         }
     }
 
+    private suspend fun runCredentialLogin(
+        gen: Long,
+        username: String,
+        secret: OneShotSecret,
+    ) {
+        var c: Connection? = null
+        val authenticator = GuardAuthenticator(gen)
+        try {
+            val conn = establishConnection(gen)
+            c = conn
+            setState {
+                it.copy(
+                    phase = SteamUiState.Phase.SIGNING_IN,
+                    qrUrl = null,
+                    guard = null,
+                    status = "Signing in to Steam…",
+                )
+            }
+            val session = beginCredentialAuth(conn, username, secret, authenticator)
+            ensureSessionCurrent(gen)
+            val result = withTimeoutOrNull(CREDENTIAL_POLL_TIMEOUT_MS) {
+                awaitUpstream { session.pollingWaitForResult().await() }
+            } ?: throw SteamFailure("Steam sign-in timed out. Try again.")
+            ensureSessionCurrent(gen)
+            // result.newGuardData is deliberately ignored: Omadesk never stores Steam Guard
+            // machine tokens, passwords or codes.
+            setState {
+                it.copy(
+                    phase = SteamUiState.Phase.SIGNING_IN,
+                    qrUrl = null,
+                    guard = null,
+                    status = "Signing in…",
+                )
+            }
+            val accountName = result.accountName.trim()
+            val refreshToken = result.refreshToken
+            if (accountName.isEmpty() || refreshToken.isBlank()) {
+                throw SteamFailure("Steam didn't return a valid login. Try again.")
+            }
+            val user = conn.client.getHandler(SteamUser::class.java)
+                ?: throw SteamFailure("Steam user handler unavailable. Try again.")
+            val loggedOn = logOn(conn, user, accountName, refreshToken)
+            ensureSessionCurrent(gen)
+            val steamId = resolveSteamId(user, loggedOn)
+            awaitLicenses(conn, LICENSE_WAIT_MS)
+            ensureSessionCurrent(gen)
+            persistTokenIfCurrent(
+                gen,
+                SteamToken(accountName = accountName, refreshToken = refreshToken, steamId = steamId),
+            )
+            finishSignIn(gen, conn, user, accountName)
+        } catch (e: CancellationException) {
+            val active = c
+            if (isCurrent(gen)) {
+                releaseConnection(active, blocking = true)
+                setState {
+                    if (it.phase == SteamUiState.Phase.ERROR) it
+                    else it.copy(
+                        phase = SteamUiState.Phase.ERROR,
+                        qrUrl = null,
+                        guard = null,
+                        downloadingId = null,
+                        downloadProgress = null,
+                        status = if (it.phase == SteamUiState.Phase.CONNECTING) {
+                            CONNECT_FAILED_MESSAGE
+                        } else {
+                            CONNECTION_LOST_STATUS
+                        },
+                    )
+                }
+            } else {
+                releaseConnection(active, blocking = false)
+                throw e
+            }
+        } catch (t: Throwable) {
+            val active = c
+            if (isCurrent(gen)) {
+                releaseConnection(active, blocking = true)
+                setState {
+                    it.copy(
+                        phase = SteamUiState.Phase.ERROR,
+                        qrUrl = null,
+                        guard = null,
+                        downloadingId = null,
+                        downloadProgress = null,
+                        status = userMessage(t),
+                    )
+                }
+            } else {
+                releaseConnection(active, blocking = false)
+            }
+        } finally {
+            secret.clear()
+            val pending = synchronized(controlLock) {
+                if (generation.get() == gen) takeGuardLocked() else null
+            }
+            pending?.code?.cancel(true)
+        }
+    }
+
+    private suspend fun beginCredentialAuth(
+        c: Connection,
+        username: String,
+        secret: OneShotSecret,
+        authenticator: IAuthenticator,
+    ): CredentialsAuthSession {
+        val auth = SteamAuthentication(c.client)
+        val details = AuthSessionDetails().apply {
+            this.username = username
+            this.password = secret.take() ?: throw SteamFailure("Enter your Steam password.")
+            this.authenticator = authenticator
+            persistentSession = true
+            deviceFriendlyName = "Omadesk"
+            clientOSType = EOSType.WinUnknown
+        }
+        return try {
+            withTimeoutOrNull(BEGIN_CRED_TIMEOUT_MS) {
+                awaitUpstream { auth.beginAuthSessionViaCredentials(details).await() }
+            } ?: throw SteamFailure("Steam didn't start sign-in. Check your connection and try again.")
+        } finally {
+            // JavaSteam no longer reads these once the begin call has completed/timed out.
+            details.password = null
+            details.guardData = null
+        }
+    }
+
+    private inner class GuardAuthenticator(private val gen: Long) : IAuthenticator {
+        override fun acceptDeviceConfirmation(): CompletableFuture<Boolean> {
+            if (!isCurrent(gen)) return CompletableFuture.completedFuture(false)
+            setState {
+                if (it.phase != SteamUiState.Phase.SIGNING_IN && it.phase != SteamUiState.Phase.AWAIT_GUARD) {
+                    it
+                } else {
+                    it.copy(
+                        phase = SteamUiState.Phase.AWAIT_GUARD,
+                        qrUrl = null,
+                        guard = SteamUiState.SteamGuard(SteamUiState.SteamGuard.Type.DEVICE_CONFIRMATION),
+                        status = guardStatus(SteamUiState.SteamGuard.Type.DEVICE_CONFIRMATION, null, false),
+                    )
+                }
+            }
+            return CompletableFuture.completedFuture(true)
+        }
+
+        override fun getDeviceCode(previousCodeWasIncorrect: Boolean): CompletableFuture<String> =
+            awaitCode(SteamUiState.SteamGuard.Type.DEVICE_CODE, null, previousCodeWasIncorrect)
+
+        override fun getEmailCode(email: String?, previousCodeWasIncorrect: Boolean): CompletableFuture<String> =
+            awaitCode(
+                SteamUiState.SteamGuard.Type.EMAIL_CODE,
+                email?.trim()?.takeIf { it.isNotEmpty() }?.take(80),
+                previousCodeWasIncorrect,
+            )
+
+        private fun awaitCode(
+            type: SteamUiState.SteamGuard.Type,
+            hint: String?,
+            previousCodeWasIncorrect: Boolean,
+        ): CompletableFuture<String> {
+            val request = GuardRequest(type)
+            val accepted = synchronized(controlLock) {
+                if (closed || generation.get() != gen || guardRequest != null) {
+                    false
+                } else {
+                    guardRequest = request
+                    true
+                }
+            }
+            if (!accepted) {
+                request.code.completeExceptionally(CancellationException("Steam session superseded"))
+                return request.code
+            }
+            setState {
+                if (it.phase != SteamUiState.Phase.SIGNING_IN && it.phase != SteamUiState.Phase.AWAIT_GUARD) {
+                    it
+                } else {
+                    it.copy(
+                        phase = SteamUiState.Phase.AWAIT_GUARD,
+                        qrUrl = null,
+                        guard = SteamUiState.SteamGuard(type, hint, previousCodeWasIncorrect),
+                        status = guardStatus(type, hint, previousCodeWasIncorrect),
+                    )
+                }
+            }
+            return request.code
+        }
+    }
+
+    private fun guardStatus(
+        type: SteamUiState.SteamGuard.Type,
+        hint: String?,
+        invalid: Boolean,
+    ): String = when (type) {
+        SteamUiState.SteamGuard.Type.EMAIL_CODE -> when {
+            invalid -> "That Steam Guard email code wasn't accepted. Try again."
+            !hint.isNullOrBlank() -> "Enter the Steam Guard code sent to $hint."
+            else -> "Enter the Steam Guard code sent to your email."
+        }
+        SteamUiState.SteamGuard.Type.DEVICE_CODE ->
+            if (invalid) "That Steam Guard code wasn't accepted. Try again."
+            else "Enter the code from your Steam Mobile authenticator."
+        SteamUiState.SteamGuard.Type.DEVICE_CONFIRMATION ->
+            "Approve this sign-in in the Steam Mobile app."
+    }
+
     private suspend fun runRestore(gen: Long) {
         val token = tokenStore.load()
         if (token == null) {
@@ -854,7 +1152,7 @@ class SteamSync(context: Context) {
                 setState {
                     SteamUiState(
                         phase = SteamUiState.Phase.ERROR,
-                        status = "Saved Steam sign-in couldn't be read. Sign in with QR again.",
+                        status = "Saved Steam sign-in couldn't be read. Sign in again.",
                     )
                 }
             }
@@ -1011,6 +1309,7 @@ class SteamSync(context: Context) {
                 it.copy(
                     phase = SteamUiState.Phase.ERROR,
                     qrUrl = null,
+                    guard = null,
                     accountName = accountName,
                     ownsWallpaperEngine = false,
                     items = emptyList(),
@@ -1035,6 +1334,7 @@ class SteamSync(context: Context) {
             it.copy(
                 phase = SteamUiState.Phase.READY,
                 qrUrl = null,
+                guard = null,
                 accountName = accountName,
                 ownsWallpaperEngine = true,
                 items = items,
@@ -1405,6 +1705,8 @@ class SteamSync(context: Context) {
     private fun userMessage(t: Throwable?): String = when (t) {
         is SteamFailure -> t.message?.takeIf { it.isNotBlank() } ?: CONNECT_FAILED_MESSAGE
         is WeImportException -> t.message?.takeIf { it.isNotBlank() } ?: "Couldn't import the downloaded wallpaper."
+        is AuthenticationException -> SteamDownloadSupport.logonErrorMessage(t.result ?: EResult.Fail)
+        is LogonFailure -> SteamDownloadSupport.logonErrorMessage(t.result)
         else -> CONNECT_FAILED_MESSAGE
     }
 
@@ -1441,11 +1743,20 @@ class SteamSync(context: Context) {
     private class SteamFailure(message: String) : Exception(message)
     private class LogonFailure(val result: EResult) : Exception()
     private class ConnectionLostFailure : Exception()
+    private class GuardRequest(val type: SteamUiState.SteamGuard.Type) {
+        val code = CompletableFuture<String>()
+    }
+    private class OneShotSecret(private var value: String?) {
+        fun take(): String? { val v = value; value = null; return v }
+        fun clear() { value = null }
+    }
 
     private companion object {
         const val CONNECT_WAIT_MS = 30_000L
         const val BEGIN_QR_TIMEOUT_MS = 30_000L
         const val QR_POLL_TIMEOUT_MS = 5L * 60L * 1000L
+        const val BEGIN_CRED_TIMEOUT_MS = 30_000L
+        const val CREDENTIAL_POLL_TIMEOUT_MS = 10L * 60L * 1000L
         const val LOGON_TIMEOUT_MS = 30_000L
         const val LICENSE_WAIT_MS = 10_000L
         const val OWNERSHIP_TIMEOUT_MS = 30_000L
@@ -1456,6 +1767,6 @@ class SteamSync(context: Context) {
 
         const val CONNECT_FAILED_MESSAGE = "Couldn't reach Steam. Check your connection and try again."
         const val CONNECTION_LOST_STATUS = "Steam connection lost; sign in again."
-        const val SAVED_EXPIRED_STATUS = "Saved Steam sign-in expired. Sign in with QR again."
+        const val SAVED_EXPIRED_STATUS = "Saved Steam sign-in expired. Sign in again."
     }
 }

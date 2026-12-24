@@ -151,16 +151,16 @@ object SteamDownloadSupport {
     fun logonErrorMessage(result: EResult): String = when (result) {
         EResult.InvalidPassword,
         EResult.IllegalPassword,
-        -> "Steam rejected the saved sign-in. Sign in with QR again."
+        -> "Steam rejected the sign-in. Sign in again."
 
         EResult.Expired,
         EResult.InvalidLoginAuthCode,
         EResult.ExpiredLoginAuthCode,
-        -> "Saved Steam sign-in expired. Sign in with QR again."
+        -> "Steam sign-in expired. Sign in again."
 
         EResult.TwoFactorCodeMismatch,
         EResult.AccountLoginDeniedNeedTwoFactor,
-        -> "Steam requires Steam Guard confirmation. Sign in with QR again."
+        -> "Steam requires Steam Guard confirmation. Sign in again."
 
         EResult.AccessDenied,
         EResult.AccountLogonDenied,
@@ -217,6 +217,18 @@ object SteamDownloadSupport {
 
     /** Alias used when deciding whether a failed saved-token logon should keep the token. */
     fun isTransientLogonResult(result: EResult): Boolean = isTransientResult(result)
+
+    private const val MAX_GUARD_CODE_CHARS = 64
+
+    /** Normalizes a Steam Guard code: trims, removes whitespace, upper-cases, caps length. */
+    fun normalizeGuardCode(raw: String?): String {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty()) return ""
+        val compact = text.filterNot { it.isWhitespace() }
+        if (compact.isEmpty() || compact.length > MAX_GUARD_CODE_CHARS) return ""
+        if (compact.any { it.isISOControl() }) return ""
+        return compact.uppercase(java.util.Locale.ROOT)
+    }
 
     /** Maps a raw DepotDownloader status line to a short user-facing status, or null. */
     fun downloadStatusFor(message: String?, title: String): String? {

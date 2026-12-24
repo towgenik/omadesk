@@ -50,3 +50,8 @@
 - Live QR verify on emulator: Sign in with Steam -> Connecting -> QR rendered (ZXing, URL https://s.team/q/1/4623273390973291436) -> Cancel -> "Sign-in cancelled.", no omadesk-steam threads left. No real account login/ownership/list/download executed (needs owned account).
 - Latest emulator checks: video phone cropping fixed (mid bars fill portrait); web fixture renders with blockNetworkLoads=true + per-session host + CSP; animated particle scene still animates after EglSceneRenderer fixes (31k px/0.8s); phone system wallpaper scene active on display0, Home animates; stress home/app picker open/close no FATAL/EGL errors.
 - Release arm64 APK 23MB: only arm64 libs (libapolline_android.so 3.15MB + libzstd-jni-1.5.7-4.so), zipalign -P 16 OK, third_party_notices.txt bundled.
+
+
+## Update 2026-12-24 — credential sign-in
+
+Settings → Look → Wallpaper → Steam Workshop now offers **account name + password** sign-in alongside QR, using JavaSteam `beginAuthSessionViaCredentials` + a UI-backed `IAuthenticator` (`SteamGuard` code or Steam Mobile confirmation), then shares the QR path's refresh-token `logOn`, ownership gate, subscriptions and download/import. Passwords and guard codes are never persisted/logged; only the encrypted refresh token remains in `SteamTokenStore`. Live-verified on physical Xiaomi 2512BPNDAG: saved QR token restored `123farrel_ilham` (105 subscriptions, 30 shown); import of 'Lonely in Space' created `files/we/projects/we-…` and set `weWallpaper`/`liveWallpaper`.
