@@ -1,9 +1,11 @@
 package dev.omadesk.we
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
 
 class WeLibraryCodecTest {
     private fun sampleItems(): List<WeWallpaper> = listOf(
@@ -19,24 +21,30 @@ class WeLibraryCodecTest {
             origin = "zip",
             importedAt = 1_700_000_000_000L,
             bytes = 123_456_789L,
+            favorite = true,
+            durationMs = 12_000L,
+            width = 1920,
+            height = 1080,
         ),
         WeWallpaper(
             id = "id-2",
-            title = "Web",
-            type = WeType.WEB,
-            entry = "index.html",
+            title = "GIF",
+            type = WeType.GIF,
+            entry = "wallpaper.gif",
             preview = null,
             description = "",
             tags = emptyList(),
             workshopId = null,
-            origin = "folder",
+            origin = "file",
             importedAt = 0L,
             bytes = 0L,
+            width = 320,
+            height = 200,
         ),
         WeWallpaper(
             id = "id-3",
-            title = "Scene",
-            type = WeType.SCENE,
+            title = "Legacy scene",
+            type = WeType.UNSUPPORTED,
             entry = "scene.pkg",
             preview = "pics/p.png",
             description = "desc",
@@ -45,19 +53,6 @@ class WeLibraryCodecTest {
             origin = "mpkg",
             importedAt = 5L,
             bytes = 10L,
-        ),
-        WeWallpaper(
-            id = "id-4",
-            title = "Unknown",
-            type = WeType.UNKNOWN,
-            entry = "file.xyz",
-            preview = null,
-            description = "",
-            tags = emptyList(),
-            workshopId = null,
-            origin = "folder",
-            importedAt = 1L,
-            bytes = 4L,
         ),
     )
 
@@ -74,20 +69,23 @@ class WeLibraryCodecTest {
         val b = WeLibraryCodec.encode(items)
         assertEquals(a, b)
         assertEquals("[]", WeLibraryCodec.encode(emptyList()))
-        val first = a
         val expectedOrder = listOf(
             "\"id\"", "\"title\"", "\"type\"", "\"entry\"", "\"preview\"", "\"description\"",
             "\"tags\"", "\"workshopId\"", "\"origin\"", "\"importedAt\"", "\"bytes\"",
+            "\"favorite\"", "\"durationMs\"", "\"width\"", "\"height\"",
         )
         var last = -1
         for (key in expectedOrder) {
-            val idx = first.indexOf(key)
+            val idx = a.indexOf(key)
             assertTrue("missing $key", idx > last)
             last = idx
         }
         assertTrue(a.contains("\"description\":\"line1\\nline2\\t\\u0001\""))
         assertTrue(a.contains("\"preview\":null"))
         assertTrue(a.contains("\"workshopId\":null"))
+        assertTrue(a.contains("\"favorite\":true"))
+        assertTrue(a.contains("\"durationMs\":12000"))
+        assertTrue(a.contains("\"width\":1920"))
     }
 
     @Test
@@ -117,11 +115,14 @@ class WeLibraryCodecTest {
               {"id":"abs-entry","title":"T","type":"video","entry":"/abs.mp4"},
               {"id":"bad-type","title":"T","type":"bogus","entry":"a.mp4"},
               {"id":"numeric-type","title":"T","type":5,"entry":"a.mp4"},
-              {"id":"ok2","title":"Good Two","type":"Scene","entry":"scene.pkg"}
+              {"id":"ok2","title":"Legacy Scene","type":"Scene","entry":"scene.pkg"},
+              {"id":"ok3","title":"Legacy Web","type":"web","entry":"index.html","bytes":7},
+              {"id":"ok4","title":"Legacy App","type":"APPLICATION","entry":"run.exe"},
+              {"id":"ok5","title":"Legacy Unknown","type":"unknown","entry":"file.xyz"}
             ]
         """.trimIndent()
         val out = WeLibraryCodec.decode(text)
-        assertEquals(listOf("ok1", "ok2"), out.map { it.id })
+        assertEquals(listOf("ok1", "ok2", "ok3", "ok4", "ok5"), out.map { it.id })
         assertEquals("media/video.mp4", out[0].entry)
         assertEquals("p.jpg", out[0].preview)
         assertEquals(listOf("t"), out[0].tags)
@@ -129,9 +130,14 @@ class WeLibraryCodecTest {
         assertEquals("zip", out[0].origin)
         assertEquals(10L, out[0].importedAt)
         assertEquals(20L, out[0].bytes)
-        assertEquals(WeType.SCENE, out[1].type)
-        assertEquals("folder", out[1].origin)
-        assertEquals(0L, out[1].importedAt)
+        assertFalse(out[0].favorite)
+        for (legacy in out.drop(1)) {
+            assertEquals(WeType.UNSUPPORTED, legacy.type)
+            assertFalse(legacy.favorite)
+            assertEquals("folder", legacy.origin)
+        }
+        assertEquals("scene.pkg", out[1].entry)
+        assertEquals(7L, out[2].bytes)
     }
 
     @Test
@@ -139,9 +145,11 @@ class WeLibraryCodecTest {
         val text = """
             [{"id":"t","title":"T","type":"WEB","entry":"index.html","preview":123,
               "description":["x"],"tags":[" a ",5,null,"a","","b"],"workshopId":true,
-              "origin":"weird","importedAt":-5,"bytes":"12"}]
+              "origin":"weird","importedAt":-5,"bytes":"12","favorite":"yes",
+              "durationMs":-5,"width":"12","height":true}]
         """.trimIndent()
         val w = WeLibraryCodec.decode(text).single()
+        assertEquals(WeType.UNSUPPORTED, w.type)
         assertNull(w.preview)
         assertEquals("", w.description)
         assertEquals(listOf("a", "b"), w.tags)
@@ -149,6 +157,10 @@ class WeLibraryCodecTest {
         assertEquals("folder", w.origin)
         assertEquals(0L, w.importedAt)
         assertEquals(0L, w.bytes)
+        assertFalse(w.favorite)
+        assertEquals(0L, w.durationMs)
+        assertEquals(0, w.width)
+        assertEquals(0, w.height)
     }
 
     @Test
@@ -156,14 +168,19 @@ class WeLibraryCodecTest {
         val json = """
             [
               {"id":"1","title":"a","type":"video","entry":"a.mp4"},
-              {"id":"2","title":"b","type":"Web","entry":"b.html"},
-              {"id":"3","title":"c","type":"SCENE","entry":"c.pkg"},
-              {"id":"4","title":"d","type":"Application","entry":"d.exe"},
-              {"id":"5","title":"e","type":"unknown","entry":"e.bin"}
+              {"id":"2","title":"b","type":"gif","entry":"b.gif"},
+              {"id":"3","title":"c","type":"Web","entry":"c.html"},
+              {"id":"4","title":"d","type":"SCENE","entry":"d.pkg"},
+              {"id":"5","title":"e","type":"Application","entry":"e.exe"},
+              {"id":"6","title":"f","type":"unknown","entry":"f.bin"},
+              {"id":"7","title":"g","type":"Unsupported","entry":"g.bin"}
             ]
         """.trimIndent()
         assertEquals(
-            listOf(WeType.VIDEO, WeType.WEB, WeType.SCENE, WeType.APPLICATION, WeType.UNKNOWN),
+            listOf(
+                WeType.VIDEO, WeType.GIF, WeType.UNSUPPORTED, WeType.UNSUPPORTED,
+                WeType.UNSUPPORTED, WeType.UNSUPPORTED, WeType.UNSUPPORTED,
+            ),
             WeLibraryCodec.decode(json).map { it.type },
         )
     }
@@ -172,10 +189,8 @@ class WeLibraryCodecTest {
     fun decodeNormalizesPathsAndNumericFields() {
         val text = """
             [{"id":"n","title":" N ","type":"video","entry":"folder\\clip.mp4","preview":"pics\\p.jpg",
-              "workshopId":42,"importedAt":1234.0,"bytes":1.0,"origin":"mpkg"},
-             {"id":"m","title":"M","type":"video","entry":"a.mp4","workshopId":1.5,"bytes":1.5,"importedAt":"x"},
-             {"id":"k","title":"K","type":"video","entry":"b.mp4","workshopId":"  ","preview":"../bad.png"},
-             {"id":"z","title":"Z","type":"video","entry":"c.mp4","workshopId":null,"importedAt":9999999999999999999999}]
+              "workshopId":42,"importedAt":1234.0,"bytes":1.0,"origin":"mpkg","durationMs":5000.0,
+              "width":640.0,"height":400}]
         """.trimIndent()
         val out = WeLibraryCodec.decode(text)
         assertEquals("folder/clip.mp4", out[0].entry)
@@ -185,20 +200,72 @@ class WeLibraryCodecTest {
         assertEquals(1L, out[0].bytes)
         assertEquals("mpkg", out[0].origin)
         assertEquals(" N ", out[0].title)
-        assertEquals("1.5", out[1].workshopId)
-        assertEquals(0L, out[1].bytes)
-        assertEquals(0L, out[1].importedAt)
-        assertNull(out[2].workshopId)
-        assertNull(out[2].preview)
-        assertNull(out[3].workshopId)
-        assertEquals(0L, out[3].importedAt)
+        assertEquals(5000L, out[0].durationMs)
+        assertEquals(640, out[0].width)
+        assertEquals(400, out[0].height)
+
+        val second = WeLibraryCodec.decode(
+            """[{"id":"m","title":"M","type":"video","entry":"a.mp4","workshopId":1.5,"bytes":1.5,"importedAt":"x"},
+                {"id":"k","title":"K","type":"video","entry":"b.mp4","workshopId":"  ","preview":"../bad.png"},
+                {"id":"z","title":"Z","type":"video","entry":"c.mp4","workshopId":null,"importedAt":9999999999999999999999}]"""
+        )
+        assertEquals("1.5", second[0].workshopId)
+        assertEquals(0L, second[0].bytes)
+        assertEquals(0L, second[0].importedAt)
+        assertNull(second[1].workshopId)
+        assertNull(second[1].preview)
+        assertNull(second[2].workshopId)
+        assertEquals(0L, second[2].importedAt)
+    }
+
+    @Test
+    fun favoriteDurationAndDimensionsRoundTrip() {
+        val item = sampleItems()[0]
+        assertEquals(item, WeLibraryCodec.decode(WeLibraryCodec.encode(listOf(item))).single())
+        assertTrue(item.favorite)
+        assertEquals(12_000L, item.durationMs)
+        assertEquals(1920, item.width)
+        assertEquals(1080, item.height)
+    }
+
+    @Test
+    fun steamAndFileOriginsRoundTrip() {
+        for (origin in listOf("steam", "file")) {
+            val item = sampleItems()[0].copy(origin = origin)
+            assertEquals(origin, WeLibraryCodec.decode(WeLibraryCodec.encode(listOf(item))).single().origin)
+        }
+    }
+
+    @Test
+    fun legacyEntriesKeepTheirMetadataAndDefaultFields() {
+        val text = """
+            [{"id":"legacy","title":"Old Scene","type":"scene","entry":"scene.pkg",
+              "preview":"p.png","description":"d","tags":["t"],"workshopId":"77",
+              "origin":"mpkg","importedAt":99,"bytes":1234}]
+        """.trimIndent()
+        val w = WeLibraryCodec.decode(text).single()
+        assertEquals("legacy", w.id)
+        assertEquals("Old Scene", w.title)
+        assertEquals(WeType.UNSUPPORTED, w.type)
+        assertEquals("scene.pkg", w.entry)
+        assertEquals("p.png", w.preview)
+        assertEquals("d", w.description)
+        assertEquals(listOf("t"), w.tags)
+        assertEquals("77", w.workshopId)
+        assertEquals("mpkg", w.origin)
+        assertEquals(99L, w.importedAt)
+        assertEquals(1234L, w.bytes)
+        assertFalse(w.favorite)
+        assertEquals(0L, w.durationMs)
+        assertEquals(0, w.width)
+        assertEquals(0, w.height)
     }
 
     @Test
     fun roundTripRandomizedItems() {
-        val rnd = java.util.Random(20261223L)
+        val rnd = java.util.Random(20261224L)
         val types = WeType.entries
-        val origins = listOf("folder", "zip", "mpkg")
+        val origins = listOf("folder", "zip", "mpkg", "steam", "file")
         val alphabet = "abc XYZ\"\\\n\t雪😀_-"
         fun randomText(min: Int, max: Int, allowBlank: Boolean = false): String {
             val len = min + rnd.nextInt(max - min + 1)
@@ -211,7 +278,8 @@ class WeLibraryCodecTest {
                 val tags = List(rnd.nextInt(4)) { "t" + rnd.nextInt(10) }.distinct()
                 WeWallpaper(
                     id = "id-" + rnd.nextInt(100000),
-                    title = "Title " + rnd.nextInt(1000) + randomText(0, 5, allowBlank = true).replace("\n", " ").replace("\t", " ").trim(),
+                    title = "Title " + rnd.nextInt(1000) +
+                        randomText(0, 5, allowBlank = true).replace("\n", " ").replace("\t", " ").trim(),
                     type = types[rnd.nextInt(types.size)],
                     entry = "f" + rnd.nextInt(100) + ".bin",
                     preview = if (rnd.nextBoolean()) "p" + rnd.nextInt(100) + ".jpg" else null,
@@ -221,6 +289,10 @@ class WeLibraryCodecTest {
                     origin = origins[rnd.nextInt(origins.size)],
                     importedAt = Math.abs(rnd.nextLong() % 2_000_000_000_000L),
                     bytes = Math.abs(rnd.nextLong() % 9_000_000_000L),
+                    favorite = rnd.nextBoolean(),
+                    durationMs = Math.abs(rnd.nextLong() % 86_400_000L),
+                    width = rnd.nextInt(7680),
+                    height = rnd.nextInt(4320),
                 ).let { w ->
                     // Decode trims/normalizes tags; keep generated tags already in canonical form.
                     w.copy(tags = w.tags.map { it.trim() }.filter { it.isNotEmpty() }.distinct())
@@ -229,6 +301,21 @@ class WeLibraryCodecTest {
             val encoded = WeLibraryCodec.encode(items)
             assertEquals(encoded, WeLibraryCodec.encode(items))
             assertEquals(items, WeLibraryCodec.decode(encoded))
+        }
+    }
+
+    @Test
+    fun legacyApplicationTokenDecodesAsUnsupportedInTurkishLocale() {
+        val old = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"))
+            val decoded = WeLibraryCodec.decode(
+                """[{"id":"we-old","title":"Old app","type":"APPLICATION","entry":"run.exe","origin":"folder"}]"""
+            )
+            assertEquals(1, decoded.size)
+            assertEquals(WeType.UNSUPPORTED, decoded.single().type)
+        } finally {
+            Locale.setDefault(old)
         }
     }
 }

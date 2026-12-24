@@ -8,6 +8,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.util.Locale
 
 class WeProjectParserTest {
     @get:Rule
@@ -40,13 +41,10 @@ class WeProjectParserTest {
     @Test
     fun typeIsCaseInsensitiveAndExplicitWins() {
         for ((token, expected) in listOf(
-            "scene" to WeType.SCENE,
-            "SCENE" to WeType.SCENE,
-            "Web" to WeType.WEB,
-            "application" to WeType.APPLICATION,
-            "ApPlIcAtIoN" to WeType.APPLICATION,
             "video" to WeType.VIDEO,
             "ViDeO" to WeType.VIDEO,
+            "gif" to WeType.GIF,
+            "GIF" to WeType.GIF,
         )) {
             val p = WeProjectParser.parse("""{"type":"$token","file":"entry.bin"}""")
             assertEquals("token $token", expected, p.type)
@@ -54,18 +52,40 @@ class WeProjectParserTest {
     }
 
     @Test
+    fun legacySceneWebApplicationTypesAreRejectedWithClearMessages() {
+        for (json in listOf(
+            """{"type":"scene","file":"scene.pkg"}""",
+            """{"type":"SCENE","file":"video.mp4"}""",
+            """{"file":"scene.json"}""",
+            """{"file":"scene.pkg"}""",
+            """{"type":"web","file":"index.html"}""",
+            """{"type":"Web","file":"a.mp4"}""",
+            """{"file":"index.html"}""",
+            """{"file":"index.htm"}""",
+        )) {
+            val e = expectWeImport("expected reject: $json") { WeProjectParser.parse(json) }
+            assertTrue("message for $json: ${e.message}", e.message!!.contains("no longer supported"))
+        }
+        for (json in listOf(
+            """{"type":"application","file":"run.exe"}""",
+            """{"type":"ApPlIcAtIoN","file":"a.mp4"}""",
+            """{"file":"run.exe"}""",
+            """{"file":"run.bat"}""",
+            """{"file":"run.cmd"}""",
+        )) {
+            val e = expectWeImport("expected application reject: $json") { WeProjectParser.parse(json) }
+            assertTrue("message for $json: ${e.message}", e.message!!.contains("not supported"))
+        }
+    }
+
+    @Test
     fun typeIsInferredFromFileExtensionWhenMissing() {
-        val cases = mapOf(
-            "mp4" to WeType.VIDEO, "webm" to WeType.VIDEO, "mkv" to WeType.VIDEO,
-            "mov" to WeType.VIDEO, "avi" to WeType.VIDEO, "m4v" to WeType.VIDEO,
-            "html" to WeType.WEB, "htm" to WeType.WEB,
-            "json" to WeType.SCENE, "pkg" to WeType.SCENE,
-            "exe" to WeType.APPLICATION, "bat" to WeType.APPLICATION, "cmd" to WeType.APPLICATION,
-            "txt" to WeType.UNKNOWN, "ps1" to WeType.UNKNOWN,
-        )
-        for ((ext, expected) in cases) {
-            val p = WeProjectParser.parse("""{"file":"dir/file.$ext"}""")
-            assertEquals("extension $ext", expected, p.type)
+        for (ext in listOf("mp4", "m4v", "webm", "mkv", "mov", "avi")) {
+            assertEquals("extension $ext", WeType.VIDEO, WeProjectParser.parse("""{"file":"dir/file.$ext"}""").type)
+        }
+        assertEquals(WeType.GIF, WeProjectParser.parse("""{"file":"dir/file.gif"}""").type)
+        for (ext in listOf("txt", "ps1", "bin", "unknown")) {
+            assertEquals("extension $ext", WeType.UNSUPPORTED, WeProjectParser.parse("""{"file":"dir/file.$ext"}""").type)
         }
     }
 
@@ -75,25 +95,16 @@ class WeProjectParserTest {
             val p = WeProjectParser.parse("""{$typeJson "file": "clip.MP4"}""")
             assertEquals("for $typeJson", WeType.VIDEO, p.type)
         }
-        val p2 = WeProjectParser.parse("""{"type":"unknown","file":"index.HTML"}""")
-        assertEquals(WeType.WEB, p2.type)
-    }
-
-    @Test
-    fun applicationTypeIsParsedSoStoreCanRejectIt() {
-        val p = WeProjectParser.parse("""{"type":"application","file":"run.exe","title":"Bad App"}""")
-        assertEquals(WeType.APPLICATION, p.type)
-        assertEquals("run.exe", p.file)
-        assertEquals("Bad App", p.title)
+        val gif = WeProjectParser.parse("""{"type":"unknown","file":"anim.GIF"}""")
+        assertEquals(WeType.GIF, gif.type)
     }
 
     @Test
     fun titleFallbackStripsDirectoryAndExtension() {
-        assertEquals("scene", WeProjectParser.parse("""{"file":"folder/sub/scene.pkg"}""").title)
+        assertEquals("clip", WeProjectParser.parse("""{"file":"folder/sub/clip.webm"}""").title)
         assertEquals("video", WeProjectParser.parse("""{"file":"video.mp4","title":"   "}""").title)
         assertEquals("video", WeProjectParser.parse("""{"file":"video.mp4","title":null}""").title)
         assertEquals("archive.tar", WeProjectParser.parse("""{"file":"archive.tar.gz"}""").title)
-        assertEquals("my wallpaper", WeProjectParser.parse("""{"file":"my wallpaper.html"}""").title)
         assertEquals("Untitled", WeProjectParser.parse("""{"file":".mp4"}""").title)
     }
 
@@ -121,12 +132,12 @@ class WeProjectParserTest {
 
     @Test
     fun missingOrNullOptionalFieldsUseDefaults() {
-        val p = WeProjectParser.parse("""{"file":"index.html","description":null,"tags":null}""")
+        val p = WeProjectParser.parse("""{"file":"a.mp4","description":null,"tags":null}""")
         assertEquals("", p.description)
         assertTrue(p.tags.isEmpty())
         assertNull(p.preview)
         assertNull(p.workshopId)
-        assertEquals(WeType.WEB, p.type)
+        assertEquals(WeType.VIDEO, p.type)
     }
 
     @Test
@@ -258,10 +269,26 @@ class WeProjectParserTest {
     }
 
     @Test
-    fun sceneEntryKeepsDeclaredFileAndDuplicateKeysLastWins() {
-        val p = WeProjectParser.parse("""{"file":"scene.json","preview":"p.jpg","file":"scene.pkg","type":"scene"}""")
-        assertEquals("scene.pkg", p.file)
-        assertEquals(WeType.SCENE, p.type)
+    fun duplicateKeysLastWinsForVideo() {
+        val p = WeProjectParser.parse("""{"file":"a.mp4","preview":"p.jpg","file":"b.webm","type":"video"}""")
+        assertEquals("b.webm", p.file)
+        assertEquals(WeType.VIDEO, p.type)
         assertEquals("p.jpg", p.preview)
+    }
+
+    @Test
+    fun typeDetectionIsLocaleIndependent() {
+        val old = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"))
+            assertEquals(WeType.GIF, WeProjectParser.parse("""{"file":"anim.GIF"}""").type)
+            assertEquals(WeType.GIF, WeProjectParser.parse("""{"type":"GIF","file":"anim.GIF"}""").type)
+            val app = expectWeImport { WeProjectParser.parse("""{"type":"APPLICATION","file":"run.exe"}""") }
+            assertTrue(app.message!!.contains("not supported"))
+            val scene = expectWeImport { WeProjectParser.parse("""{"type":"SCENE","file":"scene.pkg"}""") }
+            assertTrue(scene.message!!.contains("no longer supported"))
+        } finally {
+            Locale.setDefault(old)
+        }
     }
 }

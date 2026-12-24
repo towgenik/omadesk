@@ -2,21 +2,6 @@
 
 Omadesk bundles the following third-party components:
 
-## apolline-scene
-
-- Source: `third_party/apolline-scene` (from https://github.com/Pisosenie/apolline-scene, v0.2.0)
-- License: MIT OR Apache-2.0 (see `third_party/apolline-scene/LICENSE-MIT` and `LICENSE-APACHE`)
-- Use: native Wallpaper Engine scene renderer compiled into `libapolline_android.so` together with
-  Omadesk's JNI wrapper in `third_party/apolline-android`.
-
-The bundled native library statically links Rust crates used by apolline-scene, including
-`glow`, `image`, `rquickjs`/QuickJS, `ab_glyph`, `lz4_flex`, `serde`, `serde_json` and their
-transitive dependencies. Their license texts and copyright notices are available from their
-respective crates (see `third_party/apolline-scene/Cargo.lock` for the exact versions).
-
-No Wallpaper Engine application files, shared `assets` or Workshop content are included in the
-repository or APK. Users import their own locally owned copies.
-
 ## @noble crypto (Remote Play browser client)
 
 - Source: `@noble/curves` 2.5.2, `@noble/ciphers` 2.5.0, `@noble/hashes` 2.5.1 (https://github.com/paulmillr/noble-curves,
@@ -27,6 +12,7 @@ repository or APK. Users import their own locally owned copies.
   controller also works on plain-HTTP LAN origins where WebCrypto is unavailable. No CDN or
   external script is loaded.
 
-The full generated notice/license bundle for the statically linked Rust crates and the JVM
-libraries (JavaSteam, ZXing, Ktor client/server, OkHttp, kotlinx, etc.) is bundled in
-`app/src/main/assets/third_party_notices.txt`.
+The notice/license bundle for the bundled JVM libraries (JavaSteam, ZXing, Ktor client/server,
+OkHttp, kotlinx, protobuf, zstd-jni, Bouncy Castle, etc.) is bundled in
+`app/src/main/assets/third_party_notices.txt`. No native Wallpaper Engine scene renderer,
+WebView wallpaper host or Wallpaper Engine assets are bundled.

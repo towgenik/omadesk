@@ -18,6 +18,7 @@ import android.widget.FrameLayout
 import dev.omadesk.config.Prefs
 import dev.omadesk.we.WeActive
 import dev.omadesk.we.WeStore
+import dev.omadesk.we.WeType
 import dev.omadesk.ui.C
 import dev.omadesk.wm.Wallpaper
 import java.util.concurrent.ExecutorService
@@ -37,10 +38,10 @@ import java.util.concurrent.Executors
  *
  * Wallpaper Engine mode: when [Prefs.weWallpaper] resolves to a valid project through [WeStore.active],
  * the Canvas stops its loop and paints the decoded preview (or theme fallback) as a still, while a
- * child [WeDynamicWallpaper] renders Video/Web/Scene projects only while the same animating predicate holds.
+ * child [WeDynamicWallpaper] renders Video/GIF projects only while the same animating predicate holds.
  * The child is clipped with the same [area]/[clippedRects] in [dispatchDraw]. Switching/removing the
- * WE item, detaching or releasing fully destroys the child player/WebView/scene renderer; Reduce
- * motion/live off release it too so no decoder, EGL scene thread or page timers keep running.
+ * WE item, detaching or releasing fully destroys the child player/decoder; Reduce motion/live off
+ * release it too so no decoder or GIF animation keeps running.
  */
 class StageWallpaperView(
     ctx: Context,
@@ -348,9 +349,9 @@ class StageWallpaperView(
     }
 
     /**
-     * Draws the dynamic child (TextureView/WebView) clipped with the exact same area/window
-     * exclusions as the Canvas. TextureView is a texture layer in this window's hierarchy, so the
-     * parent clip applies; WebView is drawn through the same clipped HWUI canvas.
+     * Draws the dynamic child (TextureView for video, ImageView for GIF) clipped with the exact
+     * same area/window exclusions as the Canvas. Both are ordinary children in this window's
+     * hierarchy, so the parent clip applies to them.
      */
     override fun dispatchDraw(canvas: Canvas) {
         val host = weHost
@@ -373,7 +374,7 @@ class StageWallpaperView(
         val aw = area.width()
         val ah = area.height()
         if (weMode && key == weKey && weActive != null) {
-            // Same project: keep the running WebView/player across theme/style toggles, but refresh
+            // Same project: keep the running video/GIF across theme/style toggles, but refresh
             // playback state and re-decode the preview when the surface size changed.
             if (aw > 0 && ah > 0 && (wePreviewRequestedW != aw || wePreviewRequestedH != ah)) {
                 loadWePreview(active, aw, ah)
@@ -426,7 +427,9 @@ class StageWallpaperView(
         weHost = host
         addView(host, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         host.visibility = View.GONE
-        val supported = try {
+        // The host can only play VIDEO/GIF projects that actually resolve an entry file; legacy
+        // unsupported items and missing files stay on the preview/theme fallback.
+        val supported = active.entryFile != null && try {
             host.setSource(active)
         } catch (t: Throwable) {
             Log.w(TAG, "Wallpaper Engine source setup failed", t)
@@ -435,7 +438,11 @@ class StageWallpaperView(
         weSupported = supported
         if (!supported) {
             weFailed = true
-            weFallbackReason = "unsupported wallpaper type: ${active.item.type.label}"
+            weFallbackReason = if (active.entryFile == null) {
+                "wallpaper entry missing: ${active.item.type.label}"
+            } else {
+                "unsupported wallpaper type: ${active.item.type.label}"
+            }
             Log.w(TAG, "Wallpaper Engine desktop fallback: $weFallbackReason (${active.item.id})")
         }
         if (aw > 0 && ah > 0) loadWePreview(active, aw, ah)
@@ -466,7 +473,9 @@ class StageWallpaperView(
         val gen = ++wePreviewGen
         wePreviewRequestedW = aw
         wePreviewRequestedH = ah
+        // A GIF may have no separate preview; its first frame is a valid still.
         val file = active.previewFile
+            ?: active.entryFile?.takeIf { active.item.type == WeType.GIF }
         if (file == null) {
             wePreview = null
             wePreviewLoading = false
@@ -485,15 +494,11 @@ class StageWallpaperView(
                 } catch (_: Throwable) {
                     null
                 }
-                if (released || gen != wePreviewGen) {
-                    bmp?.let { if (!it.isRecycled) it.recycle() }
-                    return@execute
-                }
+                // Preview bitmaps may be shared through a cache: never recycle a result here, a
+                // stale one can still be referenced by HWUI or by the cache itself.
+                if (released || gen != wePreviewGen) return@execute
                 handler.post {
-                    if (released || gen != wePreviewGen || !weMode) {
-                        bmp?.let { if (!it.isRecycled) it.recycle() }
-                        return@post
-                    }
+                    if (released || gen != wePreviewGen || !weMode) return@post
                     wePreviewLoading = false
                     // Swap references without calling recycle() on the old bitmap: a prior HWUI
                     // display list may still reference it. GC reclaims it once unreferenced.
@@ -522,7 +527,7 @@ class StageWallpaperView(
         }
         val motionAllowed = Prefs.liveWallpaper && !Prefs.reduceMotion
         if (!motionAllowed) {
-            // Reduce motion / static wallpaper: no decoder or WebView may exist at all.
+            // Reduce motion / static wallpaper: no decoder may exist at all.
             host.pause(release = true)
             if (weDynamicReady) {
                 weDynamicReady = false
@@ -737,6 +742,8 @@ class StageWallpaperView(
         releaseRenderer()
         recycleLegacy()
         teardownWe()
+        decodeExecutor?.shutdownNow()
+        decodeExecutor = null
         if (!released) {
             needsReloadOnAttach = true
             phaseClock.advance(SystemClock.uptimeMillis(), false)

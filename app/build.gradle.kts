@@ -126,7 +126,6 @@ dependencies {
     implementation("com.github.luben:zstd-jni:1.5.7-4@aar")
     implementation("org.bouncycastle:bcprov-jdk15to18:1.81")
     implementation("com.google.zxing:core:3.5.3")
-    implementation("androidx.webkit:webkit:1.12.1")
 
     testImplementation("junit:junit:4.13.2")
 }

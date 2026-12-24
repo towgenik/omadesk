@@ -31,6 +31,7 @@ import dev.omadesk.shell.ShellClient
 import dev.omadesk.ui.C
 import dev.omadesk.ui.DeskTheme
 import dev.omadesk.we.WeStore
+import dev.omadesk.we.WeType
 import dev.omadesk.we.WeWallpaper
 import dev.omadesk.wm.Wallpaper
 
@@ -50,6 +51,7 @@ class MainActivity : ComponentActivity() {
     private var configStatus by mutableStateOf("")
     private var weStatus by mutableStateOf("")
     private var weBusy by mutableStateOf(false)
+    private val weFavoriteSeq = mutableMapOf<String, Int>()
     private var foreground by mutableStateOf(false)
 
     private val askPairingPermissions = registerForActivityResult(
@@ -178,7 +180,7 @@ class MainActivity : ComponentActivity() {
     private val importWeFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@registerForActivityResult
         runWeOperation(
-            busyText = "Importing Wallpaper Engine wallpaper…",
+            busyText = "Importing wallpaper…",
             errorPrefix = "Import failed",
             work = { app -> WeStore.importDocument(app, uri) },
             onSuccess = { _, value -> selectImportedWe(value as WeWallpaper) },
@@ -195,21 +197,6 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    private val importWeAssets = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri == null) return@registerForActivityResult
-        runWeOperation(
-            busyText = "Importing Wallpaper Engine assets…",
-            errorPrefix = "Import failed",
-            work = { app -> WeStore.importAssetsTree(app, uri) },
-            onSuccess = { _, value ->
-                val count = value as? Int ?: 0
-                Prefs.weRevision = Prefs.weRevision + 1
-                DeskService.instance?.desk?.decor?.reloadWallpaper()
-                if (count == 0) "No Wallpaper Engine asset files found." else "Imported $count Wallpaper Engine asset files"
-            },
-        )
-    }
-
     private fun selectImportedWe(item: WeWallpaper): String {
         Prefs.weWallpaper = item.id
         Prefs.liveWallpaper = true
@@ -220,13 +207,62 @@ class MainActivity : ComponentActivity() {
 
     private fun removeWe(id: String) {
         runWeOperation(
-            busyText = "Removing Wallpaper Engine wallpaper…",
+            busyText = "Removing wallpaper…",
             errorPrefix = "Remove failed",
             work = { app -> WeStore.remove(app, id) },
             onSuccess = { _, _ ->
                 if (Prefs.weWallpaper == id) Prefs.weWallpaper = ""
                 DeskService.instance?.desk?.decor?.reloadWallpaper()
-                "Removed from the Wallpaper Engine library."
+                "Removed from the wallpaper library."
+            },
+        )
+    }
+
+    private fun toggleWeFavorite(item: WeWallpaper) {
+        val app = applicationContext
+        val seq = (weFavoriteSeq[item.id] ?: 0) + 1
+        weFavoriteSeq[item.id] = seq
+        Thread {
+            val next = try {
+                WeStore.toggleFavorite(app, item.id)
+            } catch (_: Throwable) {
+                null
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (weFavoriteSeq[item.id] != seq) return@runOnUiThread
+                weFavoriteSeq.remove(item.id)
+                if (next != null) {
+                    weStatus = if (next) "Added ${item.title} to favourites." else "Removed ${item.title} from favourites."
+                    configVersion++
+                } else {
+                    weStatus = "Could not update favourite."
+                }
+            }
+        }.start()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE) {
+            dev.omadesk.wallpaper.WePreviewBitmap.evictAll()
+        }
+    }
+
+    private fun cleanupWeLegacy() {
+        runWeOperation(
+            busyText = "Removing older scene/web wallpapers…",
+            errorPrefix = "Cleanup failed",
+            work = { app ->
+                val legacy = WeStore.library(app).filter { it.type == WeType.UNSUPPORTED }
+                legacy.forEach { WeStore.remove(app, it.id) }
+                legacy.size
+            },
+            onSuccess = { _, value ->
+                val count = value as? Int ?: 0
+                DeskService.instance?.desk?.decor?.reloadWallpaper()
+                if (count == 0) "No older wallpapers to remove."
+                else "Removed $count older scene/web wallpaper${if (count == 1) "" else "s"}."
             },
         )
     }
@@ -352,8 +388,9 @@ class MainActivity : ComponentActivity() {
                         weBusy = weBusy,
                         onImportWeFile = { if (!weBusy) importWeFile.launch(arrayOf("*/*")) },
                         onImportWeFolder = { if (!weBusy) importWeFolder.launch(null) },
-                        onImportWeAssets = { if (!weBusy) importWeAssets.launch(null) },
                         onRemoveWe = { id -> if (!weBusy) removeWe(id) },
+                        onFavoriteWe = ::toggleWeFavorite,
+                        onCleanupWeLegacy = ::cleanupWeLegacy,
                     )
                 }
             }

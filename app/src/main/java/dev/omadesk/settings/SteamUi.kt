@@ -124,9 +124,9 @@ fun SteamSyncSection() {
         12.sp, C.dim, maxLines = 6,
     )
     Label(
-        "Subscriptions are managed in Steam; download only your own Workshop items. " +
-            "Omadesk does not upload or share them.",
-        12.sp, C.dim, maxLines = 2,
+        "Only video wallpapers are supported. Workshop scenes and web wallpapers are skipped after download " +
+            "(nothing is imported). Subscriptions are managed in Steam; Omadesk does not upload or share them.",
+        12.sp, C.dim, maxLines = 3,
     )
     Column(
         Modifier.fillMaxWidth().background(C.field).border(1.dp, C.stroke).padding(12.dp),

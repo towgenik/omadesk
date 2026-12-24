@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import dev.omadesk.config.Prefs
 import java.io.File
 import java.io.FileInputStream
@@ -11,41 +12,44 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Files
+import java.util.Locale
 import java.util.UUID
 
 /** The resolved on-disk state of the currently selected imported wallpaper. */
 data class WeActive(
     val item: WeWallpaper,
     val dir: File,
-    /** For SCENE: scene.pkg if present, else the declared entry; for VIDEO/WEB: declared entry; null otherwise. */
+    /** The playable media file (video or animated GIF); null when it is missing. */
     val entryFile: File?,
-    /** Declared preview if present and safe, else the first preview.* candidate at the project root. */
+    /** Declared preview if present and safe, else the first preview.* candidate at the item root. */
     val previewFile: File?,
-    /** dir/scene.pkg when present. */
-    val scenePkgFile: File?,
-    /** Shared imported assets directory when it exists and has at least one file. */
-    val assetsDir: File?,
 )
 
 /**
- * On-device storage and SAF importer for user-owned Wallpaper Engine projects.
+ * On-device storage and SAF importer for user-owned Wallpaper Engine video projects and raw
+ * video/GIF files.
  *
- * Everything lives under app-private storage (`files/we`): `library.json` is the manifest, each
- * project is extracted into `projects/<id>/`, and the optional shared `assets` tree lives in
- * `assets/`. Imports are validated through the pure [dev.omadesk.we] core, run synchronously
- * (callers dispatch to a background thread), and are committed atomically with the manifest
- * written last. No network access and no storage permissions outside the picked SAF URIs.
+ * Everything lives under app-private storage (`files/we`): `library.json` is the manifest and
+ * each wallpaper is extracted or copied into `projects/<id>/`. Imports are validated through the
+ * pure [dev.omadesk.we] core, run synchronously (callers dispatch to a background thread), and are
+ * committed atomically with the manifest written last. Legacy scene/web/application entries stay
+ * in the manifest as [WeType.UNSUPPORTED] so they are hidden but still removable. No network
+ * access and no storage permissions outside the picked SAF URIs.
  */
 object WeStore {
     private const val LIBRARY_NAME = "library.json"
     private const val MAX_LIBRARY_BYTES = 32L * 1024 * 1024
-
-    private const val MAX_ASSET_FILES = 60_000
-    private const val MAX_ASSET_DIRS = 20_000
-    private const val MAX_ASSET_ENTRIES = MAX_ASSET_FILES + MAX_ASSET_DIRS
-    private const val MAX_ASSET_TOTAL_BYTES = 4L * 1024 * 1024 * 1024
-    private const val MAX_ASSET_FILE_BYTES = 512L * 1024 * 1024
     private const val MAX_TREE_DEPTH = 64
+
+    private const val MEDIA_ONLY_MESSAGE =
+        "Unsupported file \u2014 import a video (MP4/WebM/MKV/MOV/AVI/M4V) or an animated GIF"
+
+    private val VIDEO_FTYP_BRANDS = setOf(
+        "isom", "iso2", "iso3", "iso4", "iso5", "iso6", "mp41", "mp42", "avc1",
+        "M4V ", "M4VH", "M4VP", "qt  ", "dash", "msnv", "MSNV", "f4v ", "F4V ",
+        "mmp4", "mp71", "ndsc", "ndsh", "ndsm", "ndsp", "ndss", "ndxc", "ndxh", "ndxm", "ndxp", "ndxs",
+        "3gp4", "3gp5", "3gp6", "3gp7", "3gp8", "3gp9", "3g2a", "3g2b", "3g2c",
+    )
 
     private val ID_RE = Regex("^[A-Za-z0-9_-]+$")
     private val ORIGIN_RE = Regex("^[a-z0-9][a-z0-9_-]{0,31}$")
@@ -67,7 +71,8 @@ object WeStore {
     }
 
     /**
-     * Decoded library manifest; missing or corrupt manifests yield an empty list.
+     * Decoded library manifest, including legacy unsupported entries; missing or corrupt
+     * manifests yield an empty list.
      *
      * Reads are lock-free: the manifest is only ever replaced atomically by renaming a completed
      * temp file, so main-thread callers never block behind a long import holding the write lock.
@@ -77,7 +82,22 @@ object WeStore {
         return loadLibrary(File(Prefs.files, "we")).toList()
     }
 
-    /** Active imported wallpaper, or null when nothing is selected or its files are missing. */
+    /** Items the picker may show: playable video/GIF entries only. */
+    fun supportedLibrary(ctx: Context): List<WeWallpaper> {
+        ensurePrefs(ctx)
+        return loadLibrary(File(Prefs.files, "we")).filter { it.isSupported }
+    }
+
+    /** Number of hidden legacy entries (scene/web/application) still kept in the manifest. */
+    fun legacyCount(ctx: Context): Int {
+        ensurePrefs(ctx)
+        return loadLibrary(File(Prefs.files, "we")).count { !it.isSupported }
+    }
+
+    /**
+     * Active imported wallpaper, or null when nothing is selected or its files are missing.
+     * Legacy unsupported entries are never returned; the theme wallpaper takes over.
+     */
     fun active(ctx: Context): WeActive? {
         ensurePrefs(ctx)
         val id = try {
@@ -87,23 +107,12 @@ object WeStore {
         }.trim()
         if (!isSafeId(id)) return null
         val item = library(ctx).firstOrNull { it.id == id } ?: return null
+        if (!item.isSupported) return null
         val dir = dirOf(ctx, id) ?: return null
-        val scenePkgFile = safeFileInside(dir, "scene.pkg")
-        val entryFile = when (item.type) {
-            WeType.SCENE -> scenePkgFile ?: safeFileInside(dir, item.entry)
-            WeType.VIDEO, WeType.WEB -> safeFileInside(dir, item.entry)
-            else -> null
-        }
+        val entryFile = safeFileInside(dir, item.entry)
         val previewFile = safeFileInside(dir, item.preview) ?: previewCandidate(dir)
-        val assets = assetsDir(ctx).let { if (hasFiles(it)) it else null }
-        return WeActive(
-            item = item,
-            dir = dir,
-            entryFile = entryFile,
-            previewFile = previewFile,
-            scenePkgFile = scenePkgFile,
-            assetsDir = assets,
-        )
+        if (entryFile == null && previewFile == null) return null
+        return WeActive(item = item, dir = dir, entryFile = entryFile, previewFile = previewFile)
     }
 
     /** Project directory for a library id, or null when the id is unsafe or the directory is missing. */
@@ -119,63 +128,91 @@ object WeStore {
     }
 
     /**
-     * Imports a Wallpaper Engine ZIP, .mpkg or single project.json document picked via SAF.
-     * Blocking: call from a background thread. Rejects a bare project.json with a clear message.
+     * Imports a picked document. Video/GIF files (by display name or MIME) become raw media
+     * wallpapers; anything else must be a Wallpaper Engine video ZIP/.mpkg or project.json.
+     * Blocking: call from a background thread.
      */
     fun importDocument(ctx: Context, uri: Uri): WeWallpaper {
         val app = ensurePrefs(ctx)
         return synchronized(lock) {
-            val base = File(Prefs.files, "we")
-            val (stagingRoot, tmpRoot) = prepareWorkDirs(base)
-            val nonce = UUID.randomUUID().toString()
-            val staging = File(stagingRoot, nonce)
-            val temp = File(tmpRoot, "$nonce.part")
-            try {
-                if (!staging.mkdirs() && !staging.isDirectory) {
-                    throw WeImportException("Could not prepare import storage")
-                }
-                copyUriToFile(app.contentResolver, uri, temp, WeLimits.MAX_TOTAL_BYTES, "The selected file")
-                val spec = when (detectContainer(temp)) {
-                    Container.ZIP -> {
-                        WeZip.extractProject(
-                            temp,
-                            staging,
-                            WeLimits.MAX_ENTRIES,
-                            WeLimits.MAX_TOTAL_BYTES,
-                            WeLimits.MAX_FILE_BYTES,
-                        )
-                        val project = parseProjectJson(staging, "The ZIP archive")
-                        specFromProject(staging, project, "zip")
-                    }
-                    Container.MPKG -> prepareMpkg(temp, staging)
-                    Container.JSON -> throw WeImportException(
-                        "project payload is missing — import the whole folder or a ZIP/.mpkg"
-                    )
-                    Container.UNKNOWN -> throw WeImportException(
-                        "Unsupported file — choose a Wallpaper Engine project folder, ZIP, or .mpkg"
-                    )
-                }
-                finishImport(base, spec)
-            } catch (e: WeImportException) {
-                throw e
-            } catch (e: SecurityException) {
-                throw WeImportException("Could not read the selected file — choose it again")
-            } catch (e: IOException) {
-                throw WeImportException("Could not import wallpaper: ${e.message ?: "I/O error"}")
-            } catch (e: Exception) {
-                throw WeImportException("Could not import wallpaper: ${e.message ?: "unexpected error"}")
-            } finally {
-                deleteTree(staging)
+            val resolver = app.contentResolver
+            val name = displayName(resolver, uri)
+            val mime = try {
+                resolver.getType(uri)
+            } catch (_: Exception) {
+                null
+            }
+            if (WeMedia.resolveKind(name, mime) != null) {
+                importMediaLocked(app, uri, name, mime)
+            } else {
+                val base = File(Prefs.files, "we")
+                val (stagingRoot, tmpRoot) = prepareWorkDirs(base)
+                val nonce = UUID.randomUUID().toString()
+                val staging = File(stagingRoot, nonce)
+                val temp = File(tmpRoot, "$nonce.part")
                 try {
-                    if (temp.exists()) temp.delete()
-                } catch (_: Exception) {
+                    if (!staging.mkdirs() && !staging.isDirectory) {
+                        throw WeImportException("Could not prepare import storage")
+                    }
+                    copyUriToFile(app.contentResolver, uri, temp, WeLimits.MAX_TOTAL_BYTES, "The selected file")
+                    val container = detectContainer(temp)
+                    val spec = when (container) {
+                        Container.ZIP -> {
+                            WeZip.extractProject(
+                                temp,
+                                staging,
+                                WeLimits.MAX_ENTRIES,
+                                WeLimits.MAX_TOTAL_BYTES,
+                                WeLimits.MAX_FILE_BYTES,
+                            )
+                            val project = parseProjectJson(staging, "The ZIP archive")
+                            specFromProject(staging, project, "zip")
+                        }
+                        Container.MPKG -> prepareMpkg(temp, staging)
+                        Container.JSON -> throw WeImportException(
+                            "A bare project.json is not enough \u2014 import the whole folder, a ZIP/.mpkg, or pick a video/GIF file directly"
+                        )
+                        Container.VIDEO, Container.GIF -> {
+                            val type = if (container == Container.GIF) WeType.GIF else WeType.VIDEO
+                            val ext = WeMedia.extensionFor(name, mime)
+                                ?: if (type == WeType.GIF) "gif" else "mp4"
+                            val entryName = "wallpaper.$ext"
+                            val title = if (WeMedia.kindForName(name) != null) {
+                                WeMedia.titleFromFileName(name)
+                            } else {
+                                if (type == WeType.GIF) "Imported GIF" else "Imported video"
+                            }
+                            FileInputStream(temp).use {
+                                copyStreamToFile(it, File(staging, entryName), WeLimits.MAX_FILE_BYTES, "The selected file")
+                            }
+                            return finishMediaImport(base, staging, entryName, type, title)
+                        }
+                        Container.UNKNOWN -> throw WeImportException(
+                            "Unsupported file \u2014 choose a Wallpaper Engine video project (folder, ZIP or .mpkg) or a video/GIF file"
+                        )
+                    }
+                    finishImport(base, spec)
+                } catch (e: WeImportException) {
+                    throw e
+                } catch (e: SecurityException) {
+                    throw WeImportException("Could not read the selected file \u2014 choose it again")
+                } catch (e: IOException) {
+                    throw WeImportException("Could not import wallpaper: ${e.message ?: "I/O error"}")
+                } catch (e: Exception) {
+                    throw WeImportException("Could not import wallpaper: ${e.message ?: "unexpected error"}")
+                } finally {
+                    deleteTree(staging)
+                    try {
+                        if (temp.exists()) temp.delete()
+                    } catch (_: Exception) {
+                    }
                 }
             }
         }
     }
 
     /**
-     * Copies a SAF folder tree into staging and imports its single Wallpaper Engine project.
+     * Copies a SAF folder tree into staging and imports its single Wallpaper Engine video project.
      * Blocking: call from a background thread.
      */
     fun importTree(ctx: Context, uri: Uri): WeWallpaper {
@@ -205,7 +242,64 @@ object WeStore {
             } catch (e: WeImportException) {
                 throw e
             } catch (e: SecurityException) {
-                throw WeImportException("Could not read the selected folder — choose it again")
+                throw WeImportException("Could not read the selected folder \u2014 choose it again")
+            } catch (e: IOException) {
+                throw WeImportException("Could not import wallpaper: ${e.message ?: "I/O error"}")
+            } catch (e: Exception) {
+                throw WeImportException("Could not import wallpaper: ${e.message ?: "unexpected error"}")
+            } finally {
+                deleteTree(staging)
+            }
+        }
+    }
+
+    /**
+     * Imports one raw video or animated GIF picked through SAF (or any content Uri).
+     * Blocking: call from a background thread.
+     */
+    fun importMedia(ctx: Context, uri: Uri): WeWallpaper {
+        val app = ensurePrefs(ctx)
+        return synchronized(lock) {
+            val resolver = app.contentResolver
+            val name = displayName(resolver, uri)
+            val mime = try {
+                resolver.getType(uri)
+            } catch (_: Exception) {
+                null
+            }
+            importMediaLocked(app, uri, name, mime)
+        }
+    }
+
+    /** Imports a raw video/GIF from a readable file. The source file is copied, never moved. */
+    fun importMediaFile(ctx: Context, file: File): WeWallpaper {
+        ensurePrefs(ctx)
+        return synchronized(lock) {
+            if (isSymlink(file) || !file.isFile) {
+                throw WeImportException("The selected file is not readable")
+            }
+            if (WePaths.isInside(File(Prefs.files, "we"), file)) {
+                throw WeImportException("The file is already inside the wallpaper library")
+            }
+            val type = WeMedia.kindForName(file.name) ?: throw WeImportException(MEDIA_ONLY_MESSAGE)
+            val ext = WeMedia.extensionFor(file.name, null) ?: throw WeImportException(MEDIA_ONLY_MESSAGE)
+            if (file.length() > WeLimits.MAX_FILE_BYTES) {
+                throw WeImportException("The selected file exceeds the size limit")
+            }
+            val base = File(Prefs.files, "we")
+            val (stagingRoot, _) = prepareWorkDirs(base)
+            val staging = File(stagingRoot, UUID.randomUUID().toString())
+            try {
+                if (!staging.mkdirs() && !staging.isDirectory) {
+                    throw WeImportException("Could not prepare import storage")
+                }
+                val entryName = "wallpaper.$ext"
+                FileInputStream(file).use {
+                    copyStreamToFile(it, File(staging, entryName), WeLimits.MAX_FILE_BYTES, "The selected file")
+                }
+                finishMediaImport(base, staging, entryName, type, WeMedia.titleFromFileName(file.name))
+            } catch (e: WeImportException) {
+                throw e
             } catch (e: IOException) {
                 throw WeImportException("Could not import wallpaper: ${e.message ?: "I/O error"}")
             } catch (e: Exception) {
@@ -219,9 +313,9 @@ object WeStore {
     /**
      * Imports a Wallpaper Engine project folder that already lives in app-private storage,
      * such as a Steam Workshop item downloaded into `files/steam-downloads/<id>`. Reuses the
-     * same project.json validation, platform/type rejection, symlink scan, atomic move and
-     * library manifest update as SAF imports. The source folder must be a real directory
-     * inside `Prefs.files` but outside the library, staging, temp and assets trees.
+     * same project.json validation, video-only policy, symlink scan, atomic move and library
+     * manifest update as SAF imports. The source folder must be a real directory inside
+     * `Prefs.files` but outside the library and staging trees.
      *
      * On validation failure the source folder is left untouched; on success it is moved into
      * `we/projects/<id>`. [origin] is sanitized (default `steam`), and [workshopIdFallback]
@@ -233,7 +327,7 @@ object WeStore {
         origin: String = "steam",
         workshopIdFallback: String? = null,
     ): WeWallpaper {
-        val app = ensurePrefs(ctx)
+        ensurePrefs(ctx)
         return synchronized(lock) {
             val base = File(Prefs.files, "we")
             try {
@@ -246,7 +340,7 @@ object WeStore {
                     throw WeImportException("The project folder is outside app storage")
                 }
                 val baseCanonical = base.canonicalFile
-                val protectedDirs = listOf("projects", "staging", "tmp", "assets")
+                val protectedDirs = listOf("projects", "staging", "tmp")
                     .map { File(base, it).canonicalFile }
                 if (source == baseCanonical ||
                     protectedDirs.any { source == it || WePaths.isInside(it, source) }
@@ -264,22 +358,10 @@ object WeStore {
                 }
                 val project = parseProjectJson(source, "Downloaded Workshop item")
                 val rawSpec = specFromProject(source, project, sanitizeOrigin(origin))
-                val spec = if (rawSpec.workshopId == null && fallback != null) {
-                    Spec(
-                        root = rawSpec.root,
-                        title = rawSpec.title,
-                        type = rawSpec.type,
-                        entry = rawSpec.entry,
-                        preview = rawSpec.preview,
-                        description = rawSpec.description,
-                        tags = rawSpec.tags,
-                        workshopId = fallback,
-                        origin = rawSpec.origin,
-                    )
-                } else {
-                    rawSpec
-                }
-                finishImport(base, spec)
+                finishImport(
+                    base,
+                    if (rawSpec.workshopId == null && fallback != null) rawSpec.copy(workshopId = fallback) else rawSpec,
+                )
             } catch (e: WeImportException) {
                 throw e
             } catch (e: SecurityException) {
@@ -293,11 +375,11 @@ object WeStore {
     }
 
     private fun sanitizeOrigin(raw: String?): String {
-        val value = raw?.trim()?.lowercase() ?: ""
+        val value = raw?.trim()?.lowercase(Locale.ROOT) ?: ""
         return if (ORIGIN_RE.matches(value)) value else "steam"
     }
 
-    /** Removes a project from the library and deletes its private directory. */
+    /** Removes a wallpaper from the library and deletes its private directory. */
     fun remove(ctx: Context, id: String) {
         ensurePrefs(ctx)
         synchronized(lock) {
@@ -326,80 +408,50 @@ object WeStore {
         }
     }
 
-    /** Shared Wallpaper Engine `assets` directory inside private storage (may not exist yet). */
-    fun assetsDir(ctx: Context): File {
+    /**
+     * Sets the favorite flag of one library item in the manifest. Returns true when the item was
+     * found and the manifest saved (or already had that value), false for an unknown id or a save
+     * failure. Deliberately does not bump [Prefs.weRevision]: favoriting changes no wallpaper files.
+     */
+    fun setFavorite(ctx: Context, id: String, favorite: Boolean): Boolean {
         ensurePrefs(ctx)
-        return File(Prefs.files, "we/assets")
-    }
-
-    /** True when the shared assets directory exists and contains at least one regular file. */
-    fun hasAssets(ctx: Context): Boolean {
-        ensurePrefs(ctx)
-        return hasFiles(File(Prefs.files, "we/assets"))
+        synchronized(lock) {
+            if (!isSafeId(id)) return false
+            val base = File(Prefs.files, "we")
+            val items = loadLibrary(base)
+            val index = items.indexOfFirst { it.id == id }
+            if (index < 0) return false
+            if (items[index].favorite == favorite) return true
+            items[index] = items[index].copy(favorite = favorite)
+            return try {
+                saveLibrary(base, items)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
     }
 
     /**
-     * Copies Wallpaper Engine's shared `assets` folder tree into private storage, replacing any
-     * previously imported assets atomically. Returns the number of files copied. Blocking.
+     * Flips the favorite flag of one library item under the store lock, reading the current manifest
+     * so rapid taps/races cannot clobber each other. Returns the new flag, or null on unknown id or
+     * save failure.
      */
-    fun importAssetsTree(ctx: Context, uri: Uri): Int {
-        val app = ensurePrefs(ctx)
-        return synchronized(lock) {
+    fun toggleFavorite(ctx: Context, id: String): Boolean? {
+        ensurePrefs(ctx)
+        synchronized(lock) {
+            if (!isSafeId(id)) return null
             val base = File(Prefs.files, "we")
-            val (stagingRoot, _) = prepareWorkDirs(base)
-            val staging = File(stagingRoot, UUID.randomUUID().toString())
-            try {
-                if (!staging.mkdirs() && !staging.isDirectory) {
-                    throw WeImportException("Could not prepare asset storage")
-                }
-                val treeId = treeDocumentId(uri, "Choose the Wallpaper Engine assets folder")
-                val stats = CopyStats()
-                copyTree(
-                    resolver = app.contentResolver,
-                    treeUri = uri,
-                    parentDocId = treeId,
-                    destDir = staging,
-                    limits = CopyLimits.forAssets(),
-                    stats = stats,
-                    depth = 0,
-                )
-                if (stats.files <= 0) {
-                    throw WeImportException("No files found in the selected assets folder")
-                }
-                if (!base.isDirectory && !base.mkdirs() && !base.isDirectory) {
-                    throw WeImportException("Could not prepare storage")
-                }
-                val assets = File(base, "assets")
-                val backup = File(base, "assets.old-${UUID.randomUUID()}")
-                val hadAssets = assets.exists() || isSymlink(assets)
-                if (hadAssets) {
-                    if (!assets.renameTo(backup)) {
-                        throw WeImportException("Could not replace the existing assets folder")
-                    }
-                }
-                if (!staging.renameTo(assets)) {
-                    if (hadAssets) {
-                        try {
-                            backup.renameTo(assets)
-                        } catch (_: Exception) {
-                        }
-                    }
-                    throw WeImportException("Could not save the assets folder")
-                }
-                deleteTree(backup)
-                cleanAssetBackups(base)
-                Prefs.weRevision = Prefs.weRevision + 1
-                stats.files
-            } catch (e: WeImportException) {
-                throw e
-            } catch (e: SecurityException) {
-                throw WeImportException("Could not read the selected folder — choose it again")
-            } catch (e: IOException) {
-                throw WeImportException("Could not import assets: ${e.message ?: "I/O error"}")
-            } catch (e: Exception) {
-                throw WeImportException("Could not import assets: ${e.message ?: "unexpected error"}")
-            } finally {
-                deleteTree(staging)
+            val items = loadLibrary(base)
+            val index = items.indexOfFirst { it.id == id }
+            if (index < 0) return null
+            val next = !items[index].favorite
+            items[index] = items[index].copy(favorite = next)
+            return try {
+                saveLibrary(base, items)
+                next
+            } catch (_: Exception) {
+                null
             }
         }
     }
@@ -407,7 +459,7 @@ object WeStore {
     // ---------------------------------------------------------------------------------------------
     // Import staging and validation
 
-    private class Spec(
+    private data class Spec(
         val root: File,
         val title: String,
         val type: WeType,
@@ -417,6 +469,9 @@ object WeStore {
         val tags: List<String>,
         val workshopId: String?,
         val origin: String,
+        val durationMs: Long = 0L,
+        val width: Int = 0,
+        val height: Int = 0,
     )
 
     private fun specFromProject(root: File, project: WeProject, origin: String): Spec =
@@ -433,6 +488,25 @@ object WeStore {
         )
 
     private fun prepareMpkg(mpkg: File, staging: File): Spec {
+        // Inspect the container table first so a scene-only package is rejected before extraction.
+        val entries = WeMpkg.list(
+            file = mpkg,
+            maxEntries = WeLimits.MAX_ENTRIES,
+            maxTotal = WeLimits.MAX_TOTAL_BYTES,
+            maxFile = WeLimits.MAX_FILE_BYTES,
+        )
+        val hasPlayableName =
+            entries.any { it.name == "wallpaper.mp4" || WeMedia.kindForName(it.name) != null }
+        val hasProjectJson = entries.any { it.name == "project.json" }
+        if (!hasPlayableName && !hasProjectJson) {
+            throw WeImportException(
+                if (entries.any { it.name == "scene.pkg" }) {
+                    "This .mpkg contains a scene wallpaper, which is no longer supported \u2014 import a video wallpaper or a GIF instead."
+                } else {
+                    "The .mpkg package has no video or GIF wallpaper \u2014 only video and GIF wallpapers are supported."
+                }
+            )
+        }
         WeMpkg.extract(
             file = mpkg,
             destDir = staging,
@@ -440,65 +514,127 @@ object WeStore {
             maxTotal = WeLimits.MAX_TOTAL_BYTES,
             maxFile = WeLimits.MAX_FILE_BYTES,
         )
+        val projectJson = safeFileInside(staging, "project.json")
         val mp4 = safeFileInside(staging, "wallpaper.mp4")
         if (mp4 != null) {
             val parsed = try {
-                val json = safeFileInside(staging, "project.json")
-                if (json != null) WeProjectParser.parseFile(json) else null
+                projectJson?.let { WeProjectParser.parseFile(it) }
             } catch (_: Exception) {
                 null
             }
-            val preview = pickPreviewRel(staging, parsed?.preview)
             return Spec(
                 root = staging,
                 title = parsed?.title?.trim()?.takeIf { it.isNotEmpty() } ?: "Wallpaper Engine export",
                 type = WeType.VIDEO,
                 entry = "wallpaper.mp4",
-                preview = preview,
+                preview = pickPreviewRel(staging, parsed?.preview),
                 description = parsed?.description ?: "",
                 tags = parsed?.tags ?: emptyList(),
                 workshopId = parsed?.workshopId,
                 origin = "mpkg",
             )
         }
-        val project = parseProjectJson(staging, "The .mpkg package")
-        val entryExists = safeFileInside(staging, project.file) != null
-        val previewExists = resolvePreviewFile(staging, project.preview) != null
-        val scenePkgExists = safeFileInside(staging, "scene.pkg") != null
-        if (!entryExists && !previewExists && !scenePkgExists) {
-            throw WeImportException("The .mpkg package has no usable entry file or preview")
+        if (projectJson == null) {
+            val fallback = entries.firstOrNull { WeMedia.kindForName(it.name) != null }
+                ?: throw WeImportException(
+                    "The .mpkg package has no video or GIF wallpaper \u2014 only video and GIF wallpapers are supported."
+                )
+            val fallbackEntry = WePaths.normalize(fallback.name)
+                ?.takeIf { safeFileInside(staging, it) != null }
+                ?: throw WeImportException("The .mpkg package has an invalid media file path")
+            val fallbackType = WeMedia.kindForName(fallbackEntry)
+                ?: throw WeImportException(
+                    "The .mpkg package has no video or GIF wallpaper \u2014 only video and GIF wallpapers are supported."
+                )
+            return Spec(
+                root = staging,
+                title = WeMedia.titleFromFileName(fallbackEntry),
+                type = fallbackType,
+                entry = fallbackEntry,
+                preview = pickPreviewRel(staging, null),
+                description = "",
+                tags = emptyList(),
+                workshopId = null,
+                origin = "mpkg",
+            )
         }
-        return specFromProject(staging, project, "mpkg")
+        val project = WeProjectParser.parseFile(projectJson)
+        if (project.type != WeType.VIDEO && project.type != WeType.GIF) {
+            throw WeImportException(
+                "The .mpkg package has no video or GIF wallpaper \u2014 only video and GIF wallpapers are supported."
+            )
+        }
+        val entry = WePaths.normalize(project.file)
+            ?.takeIf { safeFileInside(staging, it) != null }
+            ?: entries.firstOrNull { WeMedia.kindForName(it.name) == project.type }
+                ?.name
+                ?.takeIf { safeFileInside(staging, it) != null }
+            ?: throw WeImportException(
+                "The .mpkg package's wallpaper file is missing \u2014 only video and GIF wallpapers are supported."
+            )
+        return Spec(
+            root = staging,
+            title = project.title,
+            type = project.type,
+            entry = entry,
+            preview = pickPreviewRel(staging, project.preview),
+            description = project.description,
+            tags = project.tags,
+            workshopId = project.workshopId,
+            origin = "mpkg",
+        )
     }
 
     private fun finishImport(base: File, spec: Spec): WeWallpaper {
-        when (spec.type) {
-            WeType.APPLICATION -> throw WeImportException("Application wallpapers are not supported")
-            WeType.UNKNOWN -> throw WeImportException(
-                "Unsupported wallpaper type — only video, web, and scene wallpapers can be imported"
+        if (spec.type != WeType.VIDEO && spec.type != WeType.GIF) {
+            throw WeImportException(
+                "Unsupported wallpaper type \u2014 import a video wallpaper or a video or GIF file instead."
             )
-            WeType.VIDEO, WeType.WEB, WeType.SCENE -> Unit
         }
-        val scan = scanProject(spec.root)
         val entry = WePaths.normalize(spec.entry)
-            ?: throw WeImportException("The project has an invalid entry file path")
+            ?: throw WeImportException("The wallpaper has an invalid media file path")
         val entryFile = safeFileInside(spec.root, entry)
-        val previewFile = resolvePreviewFile(spec.root, spec.preview)
-        val scenePkg = safeFileInside(spec.root, "scene.pkg")
-        when (spec.type) {
-            WeType.VIDEO, WeType.WEB -> {
-                if (entryFile == null) {
-                    throw WeImportException("The project's entry file is missing: $entry")
-                }
-            }
-            WeType.SCENE -> {
-                if (scenePkg == null && entryFile == null && previewFile == null) {
-                    throw WeImportException("The scene project has no scene.pkg, entry file, or preview image")
-                }
-            }
-            else -> Unit
+            ?: throw WeImportException("The wallpaper's media file is missing: $entry")
+        val extensionKind = WeMedia.kindForName(entry)
+        if (extensionKind != null && extensionKind != spec.type) {
+            throw WeImportException(
+                "The wallpaper's declared type does not match its media file \u2014 import a video or animated GIF instead."
+            )
         }
 
+        var previewRel = spec.preview
+            ?.let { WePaths.normalize(it) }
+            ?.takeIf { safeFileInside(spec.root, it) != null }
+            ?: previewCandidate(spec.root)?.let { WePaths.normalize(it.name) }
+        var durationMs = spec.durationMs
+        var width = spec.width
+        var height = spec.height
+
+        val meta: WeThumbMeta? = if (previewRel == null || spec.type == WeType.GIF) {
+            val generated = WeThumbnails.generate(entryFile, spec.type, File(spec.root, "thumb.jpg"))
+            if (generated != null && safeFileInside(spec.root, generated.previewRel) != null) {
+                previewRel = generated.previewRel
+            }
+            generated
+        } else {
+            // A preview already exists: probe duration/dimensions without replacing it.
+            val probe = File(spec.root, ".probe-thumb.jpg")
+            try {
+                WeThumbnails.generate(entryFile, spec.type, probe)
+            } finally {
+                try {
+                    if (probe.exists()) probe.delete()
+                } catch (_: Exception) {
+                }
+            }
+        }
+        if (meta != null) {
+            if (meta.durationMs > 0L) durationMs = meta.durationMs
+            if (meta.width > 0) width = meta.width
+            if (meta.height > 0) height = meta.height
+        }
+
+        val scan = scanProject(spec.root)
         val projects = File(base, "projects")
         if (!projects.isDirectory && !projects.mkdirs() && !projects.isDirectory) {
             throw WeImportException("Could not prepare wallpaper storage")
@@ -519,13 +655,17 @@ object WeStore {
             title = spec.title.trim().ifEmpty { "Untitled" },
             type = spec.type,
             entry = entry,
-            preview = spec.preview?.let { WePaths.normalize(it) },
+            preview = previewRel,
             description = spec.description,
             tags = spec.tags,
             workshopId = spec.workshopId,
             origin = spec.origin,
             importedAt = System.currentTimeMillis(),
             bytes = scan.bytes,
+            favorite = false,
+            durationMs = durationMs,
+            width = width,
+            height = height,
         )
         try {
             existing.add(item)
@@ -537,6 +677,109 @@ object WeStore {
         }
         Prefs.weRevision = Prefs.weRevision + 1
         return item
+    }
+
+    /** Copies one validated raw media file into the library and commits it atomically. */
+    private fun finishMediaImport(
+        base: File,
+        staging: File,
+        entryName: String,
+        type: WeType,
+        title: String,
+    ): WeWallpaper {
+        val entry = File(staging, entryName)
+        if (!entry.isFile || entry.length() <= 0L) throw WeImportException("The selected file is empty")
+        return finishImport(
+            base,
+            Spec(
+                root = staging,
+                title = title,
+                type = type,
+                entry = entryName,
+                preview = null,
+                description = if (type == WeType.GIF) "Imported GIF" else "Imported video",
+                tags = emptyList(),
+                workshopId = null,
+                origin = "file",
+            ),
+        )
+    }
+
+    private fun importMediaLocked(app: Context, uri: Uri, name: String, mime: String?): WeWallpaper {
+        val resolver = app.contentResolver
+        val type = WeMedia.resolveKind(name, mime) ?: throw WeImportException(MEDIA_ONLY_MESSAGE)
+        val ext = WeMedia.extensionFor(name, mime) ?: throw WeImportException(MEDIA_ONLY_MESSAGE)
+        declaredSize(resolver, uri)?.let {
+            if (it > WeLimits.MAX_FILE_BYTES) throw WeImportException("The selected file exceeds the size limit")
+        }
+        val base = File(Prefs.files, "we")
+        val (stagingRoot, _) = prepareWorkDirs(base)
+        val staging = File(stagingRoot, UUID.randomUUID().toString())
+        try {
+            if (!staging.mkdirs() && !staging.isDirectory) {
+                throw WeImportException("Could not prepare import storage")
+            }
+            val entryName = "wallpaper.$ext"
+            val input = try {
+                resolver.openInputStream(uri)
+            } catch (e: SecurityException) {
+                throw WeImportException("Could not read the selected file \u2014 choose it again")
+            } catch (_: Exception) {
+                throw WeImportException("Could not open the selected file")
+            } ?: throw WeImportException("Could not open the selected file")
+            val copied = File(staging, entryName)
+            input.use {
+                copyStreamToFile(it, copied, WeLimits.MAX_FILE_BYTES, "The selected file")
+            }
+            var finalType = type
+            var finalEntryName = entryName
+            val sniffed = when (detectContainer(copied)) {
+                Container.GIF -> WeType.GIF
+                Container.VIDEO -> WeType.VIDEO
+                else -> null
+            }
+            if (sniffed != null && sniffed != finalType) {
+                // The provider's name/MIME lied (for example a GIF saved as .mp4); trust the bytes.
+                finalType = sniffed
+                finalEntryName = "wallpaper." + if (sniffed == WeType.GIF) "gif" else "mp4"
+                val renamed = File(staging, finalEntryName)
+                if (!copied.renameTo(renamed)) {
+                    copied.copyTo(renamed, overwrite = true)
+                    copied.delete()
+                }
+            }
+            return finishMediaImport(base, staging, finalEntryName, finalType, WeMedia.titleFromFileName(name))
+        } catch (e: WeImportException) {
+            throw e
+        } catch (e: SecurityException) {
+            throw WeImportException("Could not read the selected file")
+        } catch (e: IOException) {
+            throw WeImportException("Could not import wallpaper: ${e.message ?: "I/O error"}")
+        } catch (e: Exception) {
+            throw WeImportException("Could not import wallpaper: ${e.message ?: "unexpected error"}")
+        } finally {
+            deleteTree(staging)
+        }
+    }
+
+    private fun displayName(resolver: ContentResolver, uri: Uri): String {
+        val queried = try {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+        } catch (_: Exception) {
+            null
+        }
+        return queried?.trim()?.takeIf { it.isNotEmpty() }
+            ?: uri.lastPathSegment?.substringAfterLast('/')?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "media"
+    }
+
+    private fun declaredSize(resolver: ContentResolver, uri: Uri): Long? = try {
+        resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)
+            ?.use { cursor -> if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else null }
+            ?.takeIf { it >= 0L }
+    } catch (_: Exception) {
+        null
     }
 
     private fun scanProject(root: File): ProjectScan {
@@ -621,15 +864,15 @@ object WeStore {
         }
         return when (candidates.size) {
             1 -> candidates[0]
-            0 -> throw WeImportException("No project.json found — select a Wallpaper Engine project folder")
-            else -> throw WeImportException("Multiple projects found — select one wallpaper project folder")
+            0 -> throw WeImportException("No project.json found \u2014 select a Wallpaper Engine project folder")
+            else -> throw WeImportException("Multiple projects found \u2014 select one wallpaper project folder")
         }
     }
 
     // ---------------------------------------------------------------------------------------------
     // Container detection (ZIP / PKGM / JSON)
 
-    private enum class Container { ZIP, MPKG, JSON, UNKNOWN }
+    private enum class Container { ZIP, MPKG, JSON, VIDEO, GIF, UNKNOWN }
 
     private fun detectContainer(file: File): Container {
         val head = ByteArray(16)
@@ -651,6 +894,33 @@ object WeStore {
             head[6] == 'G'.code.toByte() && head[7] == 'M'.code.toByte()
         ) {
             return Container.MPKG
+        }
+        if (n >= 6 && head[0] == 'G'.code.toByte() && head[1] == 'I'.code.toByte() && head[2] == 'F'.code.toByte() &&
+            head[3] == '8'.code.toByte() && (head[4] == '7'.code.toByte() || head[4] == '9'.code.toByte()) &&
+            head[5] == 'a'.code.toByte()
+        ) {
+            return Container.GIF
+        }
+        // Video containers, even when the provider gave no usable name or MIME type. Only accept
+        // ISO-BMFF major brands that are video containers: HEIC/AVIF still images also start with
+        // an "ftyp" box and must not be imported as videos.
+        if (n >= 12 && head[4] == 'f'.code.toByte() && head[5] == 't'.code.toByte() &&
+            head[6] == 'y'.code.toByte() && head[7] == 'p'.code.toByte()
+        ) {
+            val brand = String(head, 8, 4, Charsets.ISO_8859_1)
+            if (brand in VIDEO_FTYP_BRANDS) return Container.VIDEO
+        }
+        if (n >= 4 && head[0] == 0x1A.toByte() && head[1] == 0x45.toByte() &&
+            head[2] == 0xDF.toByte() && head[3] == 0xA3.toByte()
+        ) {
+            return Container.VIDEO
+        }
+        if (n >= 12 && head[0] == 'R'.code.toByte() && head[1] == 'I'.code.toByte() &&
+            head[2] == 'F'.code.toByte() && head[3] == 'F'.code.toByte() &&
+            head[8] == 'A'.code.toByte() && head[9] == 'V'.code.toByte() &&
+            head[10] == 'I'.code.toByte() && head[11] == ' '.code.toByte()
+        ) {
+            return Container.VIDEO
         }
         if (looksLikeJsonObject(file)) return Container.JSON
         return Container.UNKNOWN
@@ -766,35 +1036,7 @@ object WeStore {
         ensureDir(tmp)
         cleanChildren(staging)
         cleanChildren(tmp)
-        recoverAssetBackup(base)
-        if (File(base, "assets").isDirectory) cleanAssetBackups(base)
         return staging to tmp
-    }
-
-    private fun recoverAssetBackup(base: File) {
-        try {
-            val assets = File(base, "assets")
-            if (assets.exists() || isSymlink(assets)) return
-            val backups = base.listFiles()
-                ?.filter { it.name.startsWith("assets.old-") }
-                ?.sortedByDescending { it.lastModified() }
-                ?: return
-            if (backups.isNotEmpty()) {
-                backups[0].renameTo(assets)
-            }
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun cleanAssetBackups(base: File) {
-        try {
-            base.listFiles()?.forEach { entry ->
-                if (entry.name.startsWith("assets.old-")) {
-                    deleteTree(entry)
-                }
-            }
-        } catch (_: Exception) {
-        }
     }
 
     private fun ensureDir(dir: File) {
@@ -829,14 +1071,6 @@ object WeStore {
                 maxDirs = WeLimits.MAX_ENTRIES,
                 maxTotalBytes = WeLimits.MAX_TOTAL_BYTES,
                 maxFileBytes = WeLimits.MAX_FILE_BYTES,
-            )
-
-            fun forAssets(): CopyLimits = CopyLimits(
-                maxEntries = MAX_ASSET_ENTRIES,
-                maxFiles = MAX_ASSET_FILES,
-                maxDirs = MAX_ASSET_DIRS,
-                maxTotalBytes = MAX_ASSET_TOTAL_BYTES,
-                maxFileBytes = MAX_ASSET_FILE_BYTES,
             )
         }
     }
@@ -881,7 +1115,7 @@ object WeStore {
         val cursor = try {
             resolver.query(childrenUri, projection, null, null, null)
         } catch (e: SecurityException) {
-            throw WeImportException("Could not read the selected folder — choose it again")
+            throw WeImportException("Could not read the selected folder \u2014 choose it again")
         } catch (_: Exception) {
             throw WeImportException("Could not read the selected folder")
         } ?: throw WeImportException("The selected folder is unavailable")
@@ -949,7 +1183,7 @@ object WeStore {
         } catch (e: WeImportException) {
             throw e
         } catch (e: SecurityException) {
-            throw WeImportException("Could not read the selected folder — choose it again")
+            throw WeImportException("Could not read the selected folder \u2014 choose it again")
         } catch (e: IOException) {
             throw WeImportException("Could not read the selected folder: ${e.message ?: "I/O error"}")
         } catch (_: Exception) {
@@ -970,7 +1204,7 @@ object WeStore {
         val input = try {
             resolver.openInputStream(uri)
         } catch (e: SecurityException) {
-            throw WeImportException("Could not read the selected file — choose it again")
+            throw WeImportException("Could not read the selected file \u2014 choose it again")
         } catch (_: Exception) {
             throw WeImportException("Could not open the selected file")
         } ?: throw WeImportException("Could not open the selected file")
@@ -1030,9 +1264,6 @@ object WeStore {
         }
     }
 
-    private fun resolvePreviewFile(dir: File, declared: String?): File? =
-        safeFileInside(dir, declared) ?: previewCandidate(dir)
-
     private fun previewCandidate(dir: File): File? {
         val files = try {
             dir.listFiles()
@@ -1059,28 +1290,6 @@ object WeStore {
         if (norm != null && safeFileInside(root, norm) != null) return norm
         val candidate = previewCandidate(root) ?: return null
         return WePaths.normalize(candidate.name)
-    }
-
-    private fun hasFiles(dir: File): Boolean {
-        if (isSymlink(dir) || !dir.isDirectory) return false
-        val stack = ArrayDeque<File>()
-        stack.addLast(dir)
-        var visited = 0
-        while (stack.isNotEmpty()) {
-            val cur = stack.removeLast()
-            if (++visited > 200_000) return false
-            val children = try {
-                cur.listFiles()
-            } catch (_: Exception) {
-                null
-            } ?: continue
-            for (child in children) {
-                if (isSymlink(child)) continue
-                if (child.isFile) return true
-                if (child.isDirectory) stack.addLast(child)
-            }
-        }
-        return false
     }
 
     private fun deleteTree(file: File): Boolean {

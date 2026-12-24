@@ -5,8 +5,11 @@ import android.content.SharedPreferences
 import android.app.WallpaperColors
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Movie
+import android.graphics.Paint
 import android.media.MediaPlayer
 import android.os.Handler
 import android.os.HandlerThread
@@ -14,7 +17,6 @@ import android.os.Looper
 import android.os.SystemClock
 import android.service.wallpaper.WallpaperService
 import android.util.Log
-import android.view.Surface
 import android.view.SurfaceHolder
 import dev.omadesk.config.Prefs
 import dev.omadesk.ui.Themes
@@ -26,9 +28,9 @@ import java.util.concurrent.CopyOnWriteArraySet
 
 /**
  * System live-wallpaper host for the phone's home screen, lock screen and the system picker
- * preview. It shares the pure scene model and [LiveWallpaperRenderer] with the desktop shell,
- * but owns its own worker thread, renderer and phase clock per engine so the picker preview
- * and the active wallpaper never interfere with each other.
+ * preview. It shares the built-in wallpaper scene model and [LiveWallpaperRenderer] with the
+ * desktop shell, but owns its own worker thread, renderer and phase clock per engine so the
+ * picker preview and the active wallpaper never interfere with each other.
  *
  * Every Engine callback only posts work to that engine's [HandlerThread]; drawing and renderer
  * lifecycle run there. Surface validity is guarded synchronously so [onSurfaceDestroyed] waits
@@ -39,31 +41,27 @@ import java.util.concurrent.CopyOnWriteArraySet
  *  - `VIDEO`: muted looping [MediaPlayer] straight onto the engine surface. It owns the surface
  *    while attached, so the Canvas frame loop and every `lockCanvas` call stay off until the
  *    player is released (switch, surface loss, error, shutdown).
- *  - `SCENE`: native GLES3 rendering through [EglSceneRenderer] (its own EGL thread and surface
- *    wrapper, never releasing the service's Surface). While attached, no Canvas frame loop or lock
- *    runs. A renderer/GL failure falls back to the preview/built-in path.
- *  - `PREVIEW` (web with a preview, or the fallback after a video/scene error): static
+ *  - `GIF`: animated GIF decoded with [Movie] and drawn frame by frame on the engine worker with
+ *    a software [SurfaceHolder.lockCanvas] (never a hardware canvas: the movie's mutable composite
+ *    may still be uploaded by HWUI after unlock). Frame ticks are handler-driven while the engine
+ *    is visible and the surface is valid.
+ *  - `PREVIEW` (the fallback after a video/GIF error, or an item with only a preview): static
  *    cover-cropped preview bitmap drawn on Canvas on demand, never per frame.
- *  - No usable preview (for example a web wallpaper on the phone, where there is no Activity to
- *    host a sandboxed WebView, or a missing preview file): the existing built-in renderer runs
- *    unchanged. Stale active ids or unreadable items also fall back to the built-in path.
+ *  - No usable media or preview: the existing built-in renderer runs unchanged. Stale active ids
+ *    or unreadable items also fall back to the built-in path.
  * Playback is independent of the desktop `liveWallpaper`/`reduceMotion` switches just like the
  * built-in phone wallpaper: it plays whenever the engine is visible and has a ready surface.
  */
 class OmadeskWallpaperService : WallpaperService() {
 
-    private enum class WeMode { NONE, VIDEO, SCENE, PREVIEW }
+    private enum class WeMode { NONE, VIDEO, GIF, PREVIEW }
 
     private data class WeResolution(
         val key: String?,
         val mode: WeMode,
-        val videoFile: File?,
+        val mediaFile: File?,
         val previewFile: File?,
-        val sceneDir: String? = null,
-        val sceneAssetsDir: String? = null,
     )
-
-    private class SceneAttachment(val surface: Surface, val width: Int, val height: Int)
 
     private val engines = CopyOnWriteArraySet<OmadeskEngine>()
     private var prefs: SharedPreferences? = null
@@ -124,11 +122,9 @@ class OmadeskWallpaperService : WallpaperService() {
         private var weKey: String? = null
         private var weLastResolvedKey: String? = null
         private var weFailedVideoKey: String? = null
-        private var weFailedSceneKey: String? = null
+        private var weFailedGifKey: String? = null
         private var weFailedPreviewKey: String? = null
-        private var weVideoFile: File? = null
-        private var weSceneDir: String? = null
-        private var weSceneAssetsDir: String? = null
+        private var weMediaFile: File? = null
         private var wePreviewFile: File? = null
         private var wePreview: Bitmap? = null
         private var wePreviewDecodeKey: String? = null
@@ -139,9 +135,13 @@ class OmadeskWallpaperService : WallpaperService() {
         private var mediaSurfaceGen = -1
         private var mediaKey: String? = null
 
-        @Volatile private var sceneRenderer: EglSceneRenderer? = null
-        private var sceneGen = 0L
-        private var sceneKey: String? = null
+        // Animated GIF playback. [gifKey] is the cache generation: the same string that resolved
+        // the source, so any prefs/revision/file change decodes a fresh [Movie] and drops the old.
+        private var gifMovie: Movie? = null
+        private var gifKey: String? = null
+        private var gifPositionMs = 0L
+        private val gifClock = PhaseClock()
+        private val gifPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
 
         @Volatile private var visible = false
         @Volatile private var released = false
@@ -198,7 +198,7 @@ class OmadeskWallpaperService : WallpaperService() {
                 if (current) {
                     stopFrames()
                     releasePlayer()
-                    releaseSceneOnWorker()
+                    releaseGifOnWorker()
                     surfaceWidth = 0
                     surfaceHeight = 0
                     phaseClock.advance(SystemClock.uptimeMillis(), false)
@@ -244,21 +244,13 @@ class OmadeskWallpaperService : WallpaperService() {
             handler.removeCallbacks(frameRunnable)
             if (shutdownStarted) return
             val activeWe = weMode != WeMode.NONE
-            if (weMode == WeMode.SCENE) {
-                // Destroy the EGL surface wrapper before the framework tears down holder.surface;
-                // waiting is bounded by EglSceneRenderer's detach latch.
-                try {
-                    sceneRenderer?.detach(holder.surface, block = true)
-                } catch (_: Exception) {
-                }
-            }
             val latch = if (activeWe) java.util.concurrent.CountDownLatch(1) else null
             val posted = handler.post {
                 try {
                     if (released) return@post
                     stopFrames()
                     releasePlayer()
-                    releaseSceneOnWorker()
+                    releaseGifOnWorker()
                     phaseClock.advance(SystemClock.uptimeMillis(), false)
                 } finally {
                     latch?.countDown()
@@ -310,12 +302,6 @@ class OmadeskWallpaperService : WallpaperService() {
                 handler.removeCallbacks(reloadRunnable)
             }
             val activeWe = weMode != WeMode.NONE
-            if (weMode == WeMode.SCENE) {
-                try {
-                    sceneRenderer?.detach(null, block = true)
-                } catch (_: Exception) {
-                }
-            }
             // Invalidate the surface synchronously and wait for any in-flight draw to finish.
             synchronized(surfaceLock) {
                 surfaceValid = false
@@ -329,7 +315,7 @@ class OmadeskWallpaperService : WallpaperService() {
                         handler.removeCallbacks(frameRunnable)
                         handler.removeCallbacks(reloadRunnable)
                         releasePlayer()
-                        releaseSceneOnWorker()
+                        releaseGifOnWorker()
                         recyclePreview()
                         if (::renderer.isInitialized) {
                             renderer.onPhotoReady = null
@@ -360,7 +346,7 @@ class OmadeskWallpaperService : WallpaperService() {
 
         private fun cleanupOnCallerThread() {
             releasePlayer()
-            releaseSceneOnWorker()
+            releaseGifOnWorker()
             recyclePreview()
             if (::renderer.isInitialized) {
                 renderer.onPhotoReady = null
@@ -391,7 +377,7 @@ class OmadeskWallpaperService : WallpaperService() {
                 handler.removeCallbacks(frameRunnable)
                 animating = false
                 if (weMode == WeMode.VIDEO) pauseVideoOnWorker()
-                if (weMode == WeMode.SCENE) sceneRenderer?.setPlaying(false)
+                if (weMode == WeMode.GIF) gifClock.advance(SystemClock.uptimeMillis(), false)
                 return
             }
 
@@ -419,7 +405,7 @@ class OmadeskWallpaperService : WallpaperService() {
             if (mode != WeMode.NONE) {
                 when (mode) {
                     WeMode.VIDEO -> syncVideoPlayback()
-                    WeMode.SCENE -> syncScenePlayback()
+                    WeMode.GIF -> syncGifPlayback()
                     WeMode.PREVIEW -> drawPreviewNow()
                     WeMode.NONE -> Unit
                 }
@@ -447,9 +433,10 @@ class OmadeskWallpaperService : WallpaperService() {
             // A newer onVisibilityChanged callback has already superseded this one.
             if (show != visible) return
             if (!show) {
+                // stopFrames() removes the shared frame runnable and holds both clocks, so a
+                // hidden GIF neither schedules ticks nor jumps ahead while hidden.
                 stopFrames()
                 if (weMode == WeMode.VIDEO) pauseVideoOnWorker()
-                if (weMode == WeMode.SCENE) sceneRenderer?.setPlaying(false)
                 phaseClock.advance(SystemClock.uptimeMillis(), false)
                 return
             }
@@ -468,7 +455,7 @@ class OmadeskWallpaperService : WallpaperService() {
                 }
                 when (mode) {
                     WeMode.VIDEO -> syncVideoPlayback()
-                    WeMode.SCENE -> syncScenePlayback()
+                    WeMode.GIF -> syncGifPlayback()
                     WeMode.PREVIEW -> drawPreviewNow()
                     WeMode.NONE -> Unit
                 }
@@ -503,7 +490,6 @@ class OmadeskWallpaperService : WallpaperService() {
             if (surfaceWidth <= 0 || surfaceHeight <= 0) {
                 stopFrames()
                 if (mode == WeMode.VIDEO) pauseVideoOnWorker()
-                if (mode == WeMode.SCENE) sceneRenderer?.setPlaying(false)
                 return
             }
 
@@ -516,7 +502,7 @@ class OmadeskWallpaperService : WallpaperService() {
                 }
                 when (mode) {
                     WeMode.VIDEO -> syncVideoPlayback()
-                    WeMode.SCENE -> syncScenePlayback()
+                    WeMode.GIF -> syncGifPlayback()
                     WeMode.PREVIEW -> drawPreviewNow()
                     WeMode.NONE -> Unit
                 }
@@ -550,8 +536,8 @@ class OmadeskWallpaperService : WallpaperService() {
                 if (released) return
                 when (mode) {
                     WeMode.VIDEO -> return
-                    WeMode.SCENE -> {
-                        syncScenePlayback()
+                    WeMode.GIF -> {
+                        drawGifCurrent()
                         return
                     }
                     WeMode.PREVIEW -> {
@@ -566,8 +552,8 @@ class OmadeskWallpaperService : WallpaperService() {
             } else {
                 when (weMode) {
                     WeMode.VIDEO -> return
-                    WeMode.SCENE -> {
-                        syncScenePlayback()
+                    WeMode.GIF -> {
+                        drawGifCurrent()
                         return
                     }
                     WeMode.PREVIEW -> {
@@ -633,7 +619,9 @@ class OmadeskWallpaperService : WallpaperService() {
             handler.removeCallbacks(frameRunnable)
             animating = false
             nextFrameAtMs = 0L
-            phaseClock.advance(SystemClock.uptimeMillis(), false)
+            val now = SystemClock.uptimeMillis()
+            phaseClock.advance(now, false)
+            gifClock.advance(now, false)
         }
 
         private fun currentDensity(): Float = try {
@@ -679,9 +667,24 @@ class OmadeskWallpaperService : WallpaperService() {
 
         private fun frameTick() {
             if (released) return
-            if (weMode != WeMode.NONE) {
-                stopFrames()
-                return
+            when (weMode) {
+                WeMode.GIF -> {
+                    if (!drawGifFrame()) {
+                        stopFrames()
+                    } else if ((gifMovie?.duration() ?: 0) > 0) {
+                        scheduleNextGifFrame()
+                    } else {
+                        // A single-frame GIF is a still image: draw it once, then stop ticking.
+                        stopFrames()
+                    }
+                    return
+                }
+                WeMode.NONE -> Unit
+                // VIDEO owns the surface through MediaPlayer and PREVIEW draws on demand only.
+                else -> {
+                    stopFrames()
+                    return
+                }
             }
             if (!shouldAnimateNow()) {
                 stopFrames()
@@ -806,79 +809,51 @@ class OmadeskWallpaperService : WallpaperService() {
             if (active == null) {
                 weLastResolvedKey = null
                 weFailedVideoKey = null
-                weFailedSceneKey = null
+                weFailedGifKey = null
                 weFailedPreviewKey = null
                 return WeResolution(null, WeMode.NONE, null, null)
             }
             val type = active.item.type
             val entry = active.entryFile?.takeIf { it.isFile && it.length() > 0L }
             val preview = active.previewFile?.takeIf { it.isFile && it.length() > 0L }
-            val sceneFile = if (type == WeType.SCENE) {
-                (active.scenePkgFile ?: active.entryFile)?.takeIf { it.isFile && it.length() > 0L }
-            } else {
-                null
-            }
             val key = buildString {
                 append(Prefs.weWallpaper)
                 append('|').append(Prefs.weRevision)
                 append('|').append(type.name)
                 append('|').append(active.item.id)
                 append('|').append(active.dir.absolutePath)
-                append('|').append(active.assetsDir?.absolutePath ?: "-")
                 append('|').append(entry?.absolutePath ?: "-")
                 append('|').append(entry?.length() ?: 0L)
-                append('|').append(sceneFile?.absolutePath ?: "-")
-                append('|').append(sceneFile?.length() ?: 0L)
                 append('|').append(preview?.absolutePath ?: "-")
                 append('|').append(preview?.length() ?: 0L)
             }
             if (key != weLastResolvedKey) {
                 weLastResolvedKey = key
                 weFailedVideoKey = null
-                weFailedSceneKey = null
+                weFailedGifKey = null
                 weFailedPreviewKey = null
             }
             if (type == WeType.VIDEO && entry != null && weFailedVideoKey != key) {
                 return WeResolution(key, WeMode.VIDEO, entry, preview)
             }
-            val sceneDirsSafe = if (type == WeType.SCENE && sceneFile != null) {
-                try {
-                    val appDir = java.io.File(applicationContext.applicationInfo.dataDir).canonicalFile
-                    val projectDir = active.dir.canonicalFile
-                    fun inside(dir: java.io.File): Boolean {
-                        val prefix = if (appDir.path.endsWith(java.io.File.separator)) appDir.path else appDir.path + java.io.File.separator
-                        return dir.path.startsWith(prefix)
-                    }
-                    projectDir.isDirectory && inside(projectDir) &&
-                        (active.assetsDir == null || active.assetsDir!!.canonicalFile.let { it.isDirectory && inside(it) })
-                } catch (_: Throwable) {
-                    false
-                }
-            } else {
-                false
+            if (type == WeType.GIF && entry != null && weFailedGifKey != key) {
+                return WeResolution(key, WeMode.GIF, entry, preview)
             }
-            if (type == WeType.SCENE && sceneFile != null && weFailedSceneKey != key && sceneDirsSafe) {
-                // Native GLES3 scene via Apolline; if it cannot start, onFallback marks this key
-                // failed and the next resolution falls through to the preview/built-in path.
-                return WeResolution(
-                    key = key,
-                    mode = WeMode.SCENE,
-                    videoFile = null,
-                    previewFile = preview,
-                    sceneDir = active.dir.absolutePath,
-                    sceneAssetsDir = active.assetsDir?.absolutePath,
-                )
+            // A legacy unsupported item never plays and resolves to the built-in path.
+            if (type == WeType.UNSUPPORTED) {
+                return WeResolution(key, WeMode.NONE, null, null)
             }
+            // A video/GIF that has no entry file or already failed falls back to its preview.
             if (preview != null && previewFileKey(preview) != weFailedPreviewKey) {
-                // WEB (no Activity on a phone wallpaper surface), a failed VIDEO/SCENE, or a
-                // scene without native support share the static preview fallback.
                 return WeResolution(key, WeMode.PREVIEW, null, preview)
             }
             return WeResolution(key, WeMode.NONE, null, null)
         }
 
         private fun applyWeState(res: WeResolution) {
-            if (res.mode != WeMode.NONE) stopFrames()
+            // Also stop when a GIF is about to be dropped even if the new mode is NONE, so no
+            // queued GIF tick can outlive the movie it would draw.
+            if (res.mode != WeMode.NONE || gifMovie != null || gifKey != null) stopFrames()
             val samePreview = res.mode == WeMode.PREVIEW &&
                 res.key == weKey && res.previewFile == wePreviewFile
             if (!samePreview) {
@@ -888,14 +863,12 @@ class OmadeskWallpaperService : WallpaperService() {
             if (mediaPlayer != null && (res.mode != WeMode.VIDEO || res.key != mediaKey)) {
                 releasePlayer()
             }
-            if (sceneRenderer != null && (res.mode != WeMode.SCENE || res.key != sceneKey)) {
-                releaseSceneOnWorker()
+            if ((gifMovie != null || gifKey != null) && (res.mode != WeMode.GIF || res.key != gifKey)) {
+                releaseGifOnWorker()
             }
             weMode = res.mode
             weKey = res.key
-            weVideoFile = if (res.mode == WeMode.VIDEO) res.videoFile else null
-            weSceneDir = if (res.mode == WeMode.SCENE) res.sceneDir else null
-            weSceneAssetsDir = if (res.mode == WeMode.SCENE) res.sceneAssetsDir else null
+            weMediaFile = if (res.mode == WeMode.VIDEO || res.mode == WeMode.GIF) res.mediaFile else null
             wePreviewFile = res.previewFile
         }
 
@@ -913,10 +886,9 @@ class OmadeskWallpaperService : WallpaperService() {
             if (wePreviewDecodeKey == key) return wePreview?.let { !it.isRecycled } ?: false
             wePreviewDecodeKey = key
             val decoded = WePreviewBitmap.load(f, w, h)
-            if (released) {
-                if (decoded != null && !decoded.isRecycled) decoded.recycle()
-                return false
-            }
+            // [WePreviewBitmap.load] returns bitmaps shared through its cache: never recycle one,
+            // even at release; just drop the reference.
+            if (released) return false
             if (decoded != null) {
                 // Drop the old reference without recycling: the render thread may still be
                 // uploading it from the previous frame. GC reclaims it once unreferenced.
@@ -938,7 +910,7 @@ class OmadeskWallpaperService : WallpaperService() {
         private fun syncVideoPlayback() {
             if (released || weMode != WeMode.VIDEO) return
             val key = weKey ?: return
-            val file = weVideoFile ?: return
+            val file = weMediaFile ?: return
             if (!visible) {
                 pauseVideoOnWorker()
                 return
@@ -1061,8 +1033,21 @@ class OmadeskWallpaperService : WallpaperService() {
 
         private fun onMediaPrepared(gen: Long) {
             if (released || gen != mediaGen) return
-            if (mediaPlayer == null) return
+            val p = mediaPlayer ?: return
             if (weMode != WeMode.VIDEO) return
+            val hasVideo = try {
+                p.videoWidth > 0 && p.videoHeight > 0
+            } catch (_: Throwable) {
+                false
+            }
+            if (!hasVideo) {
+                // Audio-only or no decodable video track: show the preview/built-in fallback
+                // instead of leaving the wallpaper surface black forever.
+                val key = mediaKey ?: weKey
+                releasePlayer()
+                if (key != null) handleVideoFailureOnWorker(key)
+                return
+            }
             mediaPrepared = true
             if (visible && mediaKey == weKey) startPlayerOnWorker(gen)
         }
@@ -1094,110 +1079,171 @@ class OmadeskWallpaperService : WallpaperService() {
             }
         }
 
-        private fun sceneAttachmentNow(): SceneAttachment? = synchronized(surfaceLock) {
-            if (released || weMode != WeMode.SCENE) return null
-            if (!surfaceValid || holderRef == null || sizedGen != surfaceGen) return null
-            if (surfaceWidth <= 0 || surfaceHeight <= 0) return null
-            val surface = try {
-                holderRef?.surface
-            } catch (e: Exception) {
-                Log.w(TAG, "WE scene surface unavailable", e)
-                null
-            } ?: return null
-            if (!surface.isValid) return null
-            SceneAttachment(surface, surfaceWidth, surfaceHeight)
-        }
-
-        private fun syncScenePlayback() {
-            if (released || weMode != WeMode.SCENE) return
+        /**
+         * Ensures the [Movie] for the current GIF source is cached and that its clock is running,
+         * then draws the frame for the current position and schedules the next tick.
+         */
+        private fun syncGifPlayback() {
+            if (released || weMode != WeMode.GIF) return
             val key = weKey ?: return
-            val dir = weSceneDir ?: return
+            val file = weMediaFile ?: return
             if (!visible) {
-                sceneRenderer?.let { if (sceneKey == key) it.setPlaying(false) }
+                stopFrames()
                 return
             }
-            val attachment = sceneAttachmentNow()
-            if (attachment == null) {
-                sceneRenderer?.setPlaying(false)
-                return
-            }
-            var renderer = sceneRenderer?.takeIf { sceneKey == key }
-            if (renderer == null) {
-                if (sceneRenderer != null) releaseSceneOnWorker()
-                renderer = createSceneRenderer(key, dir, weSceneAssetsDir)
-                if (renderer == null) {
-                    weFailedSceneKey = key
+            if (!revalidateSurfaceIfAttached()) return
+            if (gifMovie == null || gifKey != key) {
+                releaseGifOnWorker()
+                if (!gifPlayable(file)) {
+                    weFailedGifKey = key
                     rebuildAfterWeFailureOnWorker()
                     return
                 }
+                val movie = try {
+                    Movie.decodeFile(file.absolutePath)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "WE GIF decode failed", t)
+                    null
+                }
+                if (movie == null) {
+                    weFailedGifKey = key
+                    rebuildAfterWeFailureOnWorker()
+                    return
+                }
+                gifMovie = movie
+                gifKey = key
+                gifClock.reset()
             }
-            // attach() only creates/updates EglSceneRenderer's own EGLSurface wrapper; the
-            // WallpaperService's Surface is owned by the framework and is never released here.
-            renderer.attach(attachment.surface, attachment.width, attachment.height)
-            renderer.setPlaying(true)
+            if (!drawGifFrame()) {
+                stopFrames()
+                return
+            }
+            if ((gifMovie?.duration() ?: 0) > 0) {
+                scheduleNextGifFrame()
+            } else {
+                // A single-frame GIF is a still image: draw it once and stop ticking.
+                stopFrames()
+            }
         }
 
-        private fun createSceneRenderer(key: String, dir: String, assetsDir: String?): EglSceneRenderer? {
-            val gen = ++sceneGen
-            val renderer = try {
-                EglSceneRenderer(
-                    projectDir = dir,
-                    assetsDir = assetsDir,
-                    onFallback = { reason ->
-                        // EglSceneRenderer posts fallbacks on the main looper; move all state
-                        // changes back to this engine's worker and ignore stale renderers.
-                        handler.post {
-                            if (!released && gen == sceneGen && weMode == WeMode.SCENE && weKey == key) {
-                                handleSceneFailureOnWorker(gen, key, reason)
-                            }
-                        }
-                    },
-                    onFirstFrame = {
-                        // Palette/colors come from the theme spec and are already published.
-                    },
-                )
-            } catch (e: Exception) {
-                Log.w(TAG, "WE scene renderer setup failed", e)
-                null
-            } catch (e: LinkageError) {
-                Log.w(TAG, "WE scene renderer linkage error", e)
-                null
+        /** Rejects oversized GIFs from bounds metadata before decoding the whole animation. */
+        private fun gifPlayable(file: File): Boolean {
+            return try {
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(file.absolutePath, opts)
+                val w = opts.outWidth
+                val h = opts.outHeight
+                w > 0 && h > 0 && maxOf(w, h) <= GIF_MAX_EDGE && w.toLong() * h <= GIF_MAX_PIXELS
+            } catch (_: Throwable) {
+                false
             }
-            if (renderer == null) return null
-            sceneRenderer = renderer
-            sceneKey = key
-            return renderer
-        }
-
-        private fun handleSceneFailureOnWorker(gen: Long, key: String, reason: String) {
-            if (released || gen != sceneGen) return
-            if (weMode != WeMode.SCENE || weKey != key) return
-            Log.w(TAG, "WE scene failed, falling back to preview: $reason")
-            releaseSceneOnWorker()
-            weFailedSceneKey = key
-            rebuildAfterWeFailureOnWorker()
         }
 
         /**
-         * Stops the native scene renderer, removes its EGL surface wrapper and destroys its EGL
-         * context/thread. Never touches the service's Surface and never runs under [surfaceLock]:
-         * the renderer has its own thread, and the detach message is queued ahead of the blocking
-         * release so cleanup (including EGL surface destruction) completes before returning.
+         * Re-blits the current GIF frame (redraw-needed path) without advancing the clock or
+         * scheduling another tick.
          */
-        private fun releaseSceneOnWorker() {
-            sceneGen++
-            val r = sceneRenderer
-            sceneRenderer = null
-            sceneKey = null
-            if (r == null) return
-            try {
-                r.detach(null, block = false)
-            } catch (_: Exception) {
+        private fun drawGifCurrent() {
+            if (released || weMode != WeMode.GIF || !visible) return
+            if (!revalidateSurfaceIfAttached()) return
+            if (gifMovie == null) {
+                syncGifPlayback()
+                return
             }
-            try {
-                r.release(block = true)
-            } catch (_: Exception) {
+            drawGifFrame(advance = false)
+        }
+
+        /**
+         * Draws one GIF frame while holding [surfaceLock]. The Canvas is deliberately a software
+         * [SurfaceHolder.lockCanvas]: [Movie] composites into a mutable internal bitmap, and a
+         * hardware canvas may still hold it for GPU upload after `unlockCanvasAndPost`. Returns
+         * true only when the frame was posted on a still-valid surface.
+         */
+        private fun drawGifFrame(advance: Boolean = true): Boolean {
+            val movie = gifMovie ?: return false
+            if (released || weMode != WeMode.GIF || !visible) return false
+            val duration = movie.duration()
+            val pos = if (advance) {
+                gifClock.advance(SystemClock.uptimeMillis(), true).also { gifPositionMs = it }
+            } else {
+                gifPositionMs
             }
+            movie.setTime(if (duration > 0) (pos % duration).toInt() else 0)
+            val bg = currentPalette?.bg ?: Color.BLACK
+            synchronized(surfaceLock) {
+                if (released || weMode != WeMode.GIF || !visible || !surfaceValid) return false
+                val holder = holderRef ?: run {
+                    surfaceValid = false
+                    return false
+                }
+                val w = surfaceWidth
+                val h = surfaceHeight
+                if (w <= 0 || h <= 0) return false
+                val canvas = try {
+                    holder.lockCanvas()
+                } catch (e: Exception) {
+                    Log.w(TAG, "GIF lockCanvas failed", e)
+                    surfaceValid = false
+                    return false
+                } ?: run {
+                    surfaceValid = false
+                    return false
+                }
+                var ok = true
+                try {
+                    canvas.drawColor(bg)
+                    drawGifCover(canvas, movie, w, h)
+                } catch (e: Exception) {
+                    Log.w(TAG, "GIF draw failed", e)
+                    surfaceValid = false
+                    ok = false
+                } finally {
+                    try {
+                        holder.unlockCanvasAndPost(canvas)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "GIF unlock failed", e)
+                        surfaceValid = false
+                        ok = false
+                    }
+                }
+                return ok && surfaceValid
+            }
+        }
+
+        /** Centre-crops ("cover") the movie's intrinsic frame into the w x h surface. */
+        private fun drawGifCover(canvas: Canvas, movie: Movie, w: Int, h: Int) {
+            val mw = movie.width()
+            val mh = movie.height()
+            if (mw <= 0 || mh <= 0) return
+            val scale = maxOf(w / mw.toFloat(), h / mh.toFloat())
+            val dx = (w - mw * scale) / 2f
+            val dy = (h - mh * scale) / 2f
+            canvas.save()
+            try {
+                canvas.translate(dx, dy)
+                canvas.scale(scale, scale)
+                movie.draw(canvas, 0f, 0f, gifPaint)
+            } finally {
+                canvas.restore()
+            }
+        }
+
+        private fun scheduleNextGifFrame() {
+            if (released || weMode != WeMode.GIF || !visible) return
+            handler.removeCallbacks(frameRunnable)
+            handler.postDelayed(frameRunnable, GIF_FRAME_INTERVAL_MS)
+        }
+
+        /**
+         * Drops the cached GIF. [Movie] has no explicit release API: its native animation data is
+         * reclaimed by its finalizer once the reference is gone, so forgetting it (and resetting
+         * the clock) is the release.
+         */
+        private fun releaseGifOnWorker() {
+            gifMovie = null
+            gifKey = null
+            gifPositionMs = 0L
+            gifClock.reset()
         }
 
         private fun handleVideoFailureOnWorker(key: String) {
@@ -1205,6 +1251,11 @@ class OmadeskWallpaperService : WallpaperService() {
             if (weMode != WeMode.VIDEO) return
             if (weKey != key) return
             releasePlayer()
+            if (!mediaSurfaceStillReady()) {
+                // The surface vanished under MediaPlayer (picker close, lock, surface churn):
+                // don't latch the failure; the next surface-created/sync pass retries the source.
+                return
+            }
             weFailedVideoKey = key
             rebuildAfterWeFailureOnWorker()
         }
@@ -1219,7 +1270,7 @@ class OmadeskWallpaperService : WallpaperService() {
                 if (ready && visible) drawPreviewNow()
                 return
             }
-            if (mode == WeMode.VIDEO || mode == WeMode.SCENE) return
+            if (mode == WeMode.VIDEO || mode == WeMode.GIF) return
             // Built-in fallback when no preview is available (or it could not be decoded).
             if (!ready || !visible) return
             replaceRendererIfDensityChanged()
@@ -1385,6 +1436,13 @@ class OmadeskWallpaperService : WallpaperService() {
     private companion object {
         private const val TAG = "OmadeskWallpaper"
         private const val PREFS_NAME = "omadesk"
+
+        /** ~30 fps tick for animated GIF playback; the movie itself holds the exact frame time. */
+        private const val GIF_FRAME_INTERVAL_MS = 33L
+
+        /** Guard against giant GIF allocations before Movie.decodeFile can throw. */
+        private const val GIF_MAX_EDGE = 4096
+        private const val GIF_MAX_PIXELS = 16L * 1024 * 1024
         private val WALLPAPER_PREF_KEYS = setOf(
             "themeName",
             "wallpaper",

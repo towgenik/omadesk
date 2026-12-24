@@ -8,6 +8,7 @@ import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 
 object WeProjectParser {
     fun parse(text: String): WeProject {
@@ -110,36 +111,36 @@ object WeProjectParser {
     private fun parseType(value: WeJsonValue?, file: String): WeType {
         val declared = when (value) {
             null, WeJsonValue.Null -> null
-            is WeJsonValue.Str -> value.value.trim().lowercase()
+            is WeJsonValue.Str -> value.value.trim().lowercase(Locale.ROOT)
             else -> throw WeImportException("\"type\" must be a string")
         }
         if (!declared.isNullOrEmpty()) {
             when (declared) {
-                "scene" -> return WeType.SCENE
                 "video" -> return WeType.VIDEO
-                "web" -> return WeType.WEB
-                "application" -> return WeType.APPLICATION
+                "gif" -> return WeType.GIF
+                "scene" -> throw WeImportException(SCENE_REMOVED)
+                "web" -> throw WeImportException(WEB_REMOVED)
+                "application" -> throw WeImportException(APPLICATION_REMOVED)
             }
         }
         return inferType(file)
     }
 
-    private fun inferType(file: String): WeType {
-        val base = file.substringAfterLast('/')
-        val dot = base.lastIndexOf('.')
-        val ext = if (dot >= 0 && dot < base.length - 1) {
-            base.substring(dot + 1).lowercase()
-        } else {
-            ""
-        }
-        return when (ext) {
-            "mp4", "webm", "mkv", "mov", "avi", "m4v" -> WeType.VIDEO
-            "html", "htm" -> WeType.WEB
-            "json", "pkg" -> WeType.SCENE
-            "exe", "bat", "cmd" -> WeType.APPLICATION
-            else -> WeType.UNKNOWN
-        }
+    private fun inferType(file: String): WeType = when (WeMedia.extensionOf(file)) {
+        in WeMedia.VIDEO_EXTENSIONS -> WeType.VIDEO
+        in WeMedia.GIF_EXTENSIONS -> WeType.GIF
+        "html", "htm" -> throw WeImportException(WEB_REMOVED)
+        "json", "pkg" -> throw WeImportException(SCENE_REMOVED)
+        "exe", "bat", "cmd" -> throw WeImportException(APPLICATION_REMOVED)
+        else -> WeType.UNSUPPORTED
     }
+
+    private const val SCENE_REMOVED =
+        "Scene wallpapers are no longer supported \u2014 import a video wallpaper or a video or GIF file instead."
+    private const val WEB_REMOVED =
+        "Web wallpapers are no longer supported \u2014 import a video wallpaper or a video or GIF file instead."
+    private const val APPLICATION_REMOVED =
+        "Application wallpapers are not supported"
 
     private fun fallbackTitle(file: String): String {
         val base = file.substringAfterLast('/')

@@ -1600,7 +1600,7 @@ class SteamSync(context: Context) {
                 )
             } catch (e: WeImportException) {
                 throw SteamFailure(
-                    e.message?.takeIf { it.isNotBlank() } ?: "Couldn't import the downloaded wallpaper."
+                    "Not imported: " + (e.message?.takeIf { it.isNotBlank() } ?: "Only video wallpapers are supported.")
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -1666,7 +1666,9 @@ class SteamSync(context: Context) {
                         ownsWallpaperEngine = true,
                         downloadingId = null,
                         downloadProgress = null,
-                        status = "Download failed: ${userMessage(t)}",
+                        status = userMessage(t).let { msg ->
+                            if (msg.startsWith("Not imported:")) msg else "Download failed: $msg"
+                        },
                     )
                 }
             }

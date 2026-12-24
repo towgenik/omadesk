@@ -116,8 +116,9 @@ fun SettingsScreen(
     weBusy: Boolean = false,
     onImportWeFile: () -> Unit = {},
     onImportWeFolder: () -> Unit = {},
-    onImportWeAssets: () -> Unit = {},
     onRemoveWe: (String) -> Unit = {},
+    onFavoriteWe: (WeWallpaper) -> Unit = {},
+    onCleanupWeLegacy: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     var flags by remember { mutableStateOf(Sys.flagsOn(ctx)) }
@@ -720,21 +721,21 @@ fun SettingsScreen(
                 SubSection("Wallpaper")
                 val phoneWallpaperStatus = remember(foreground, configVersion, resumeTick) { readPhoneWallpaperStatus(ctx) }
                 val photoSelected = wallpaper == -1 && photoPreview != null
-                val weActive = weSelected.isNotBlank()
                 val weLibrary = remember(ctx, configVersion, weRevision) {
                     try {
-                        WeStore.library(ctx)
+                        WeStore.supportedLibrary(ctx)
                     } catch (_: Throwable) {
                         emptyList<WeWallpaper>()
                     }
                 }
-                val weAssetsPresent = remember(ctx, configVersion, weRevision) {
+                val weLegacyCount = remember(ctx, configVersion, weRevision) {
                     try {
-                        WeStore.hasAssets(ctx)
+                        WeStore.legacyCount(ctx)
                     } catch (_: Throwable) {
-                        false
+                        0
                     }
                 }
+                val weActive = weSelected.isNotBlank() && weLibrary.any { it.id == weSelected }
                 val themePreview = remember(configVersion, themeId, C.dark) {
                     Wallpaper.render(360, 150, 0).asImageBitmap()
                 }
@@ -857,8 +858,8 @@ fun SettingsScreen(
                 WeWallpaperSection(
                     ctx = ctx,
                     items = weLibrary,
-                    selectedId = weSelected,
-                    assetsPresent = weAssetsPresent,
+                    selectedId = if (weActive) weSelected else "",
+                    legacyCount = weLegacyCount,
                     status = weStatus,
                     busy = weBusy,
                     liveWallpaper = liveWallpaper,
@@ -870,9 +871,10 @@ fun SettingsScreen(
                         DeskService.instance?.desk?.decor?.reloadWallpaper()
                     },
                     onRemove = { id -> if (!weBusy) onRemoveWe(id) },
+                    onFavorite = { item -> if (!weBusy) onFavoriteWe(item) },
                     onImportFile = { if (!weBusy) onImportWeFile() },
                     onImportFolder = { if (!weBusy) onImportWeFolder() },
-                    onImportAssets = { if (!weBusy) onImportWeAssets() },
+                    onCleanupLegacy = { if (!weBusy) onCleanupWeLegacy() },
                 )
                 SubSection("Phone home screen")
                 val phoneWallpaperLabel = if (phoneWallpaperStatus.ours) {

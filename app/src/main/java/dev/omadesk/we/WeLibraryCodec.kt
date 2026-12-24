@@ -1,7 +1,9 @@
 package dev.omadesk.we
 
+import java.util.Locale
+
 object WeLibraryCodec {
-    private val ORIGINS = setOf("folder", "zip", "mpkg")
+    private val ORIGINS = setOf("folder", "zip", "mpkg", "steam", "file")
 
     fun encode(items: List<WeWallpaper>): String {
         val array = ArrayList<WeJsonValue>(items.size)
@@ -18,6 +20,10 @@ object WeLibraryCodec {
             o["origin"] = WeJsonValue.Str(w.origin)
             o["importedAt"] = WeJsonValue.Num(w.importedAt.toString())
             o["bytes"] = WeJsonValue.Num(w.bytes.toString())
+            o["favorite"] = WeJsonValue.Bool(w.favorite)
+            o["durationMs"] = WeJsonValue.Num(w.durationMs.toString())
+            o["width"] = WeJsonValue.Num(w.width.toString())
+            o["height"] = WeJsonValue.Num(w.height.toString())
             array.add(WeJsonValue.Obj(o))
         }
         return WeJson.stringify(WeJsonValue.Arr(array))
@@ -59,6 +65,10 @@ object WeLibraryCodec {
             val origin = (m["origin"] as? WeJsonValue.Str)?.value?.takeIf { it in ORIGINS } ?: "folder"
             val importedAt = numericNonNegative(m["importedAt"])
             val bytes = numericNonNegative(m["bytes"])
+            val favorite = boolField(m["favorite"])
+            val durationMs = numericNonNegative(m["durationMs"])
+            val width = numericNonNegative(m["width"]).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            val height = numericNonNegative(m["height"]).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 
             out.add(
                 WeWallpaper(
@@ -73,16 +83,39 @@ object WeLibraryCodec {
                     origin = origin,
                     importedAt = importedAt,
                     bytes = bytes,
+                    favorite = favorite,
+                    durationMs = durationMs,
+                    width = width,
+                    height = height,
                 )
             )
         }
         return out
     }
 
+    /**
+     * Legacy tokens (scene/web/application/unknown) deliberately collapse to [WeType.UNSUPPORTED]:
+     * the entry is kept in the manifest so the UI can hide it and the user can still remove it.
+     * Truly unknown tokens return null and the entry is skipped.
+     */
     private fun typeFromToken(token: String): WeType? {
         val t = token.trim()
         if (t.isEmpty()) return null
-        return WeType.entries.firstOrNull { it.name.equals(t, ignoreCase = true) || it.label.equals(t, ignoreCase = true) }
+        when (t.lowercase(Locale.ROOT)) {
+            "video" -> return WeType.VIDEO
+            "gif" -> return WeType.GIF
+            "scene", "web", "application", "unknown", "unsupported" -> return WeType.UNSUPPORTED
+        }
+        return WeType.entries.firstOrNull {
+            it.name.equals(t, ignoreCase = true) || it.label.equals(t, ignoreCase = true)
+        }
+    }
+
+    private fun boolField(value: WeJsonValue?): Boolean = when (value) {
+        is WeJsonValue.Bool -> value.value
+        is WeJsonValue.Num -> value.raw == "1"
+        is WeJsonValue.Str -> value.value.trim().let { it == "1" || it.equals("true", ignoreCase = true) }
+        else -> false
     }
 
     private fun numericNonNegative(value: WeJsonValue?): Long {

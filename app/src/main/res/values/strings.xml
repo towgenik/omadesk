@@ -2,5 +2,5 @@
 <resources>
     <string name="service_description">Draws the taskbar and start menu on an external monitor, tracks open windows there and handles desktop keyboard shortcuts. It does not read or store screen content.</string>
     <string name="wallpaper_label">Omadesk Live Wallpaper</string>
-    <string name="wallpaper_description">Animated wallpaper in Omadesk\'s theme colours, a slow drift of your own photo, or an imported Wallpaper Engine video or scene. Changes with your Omadesk theme, live wallpaper style and Wallpaper Engine selection.</string>
+    <string name="wallpaper_description">Animated wallpaper in Omadesk\'s theme colours, a slow drift of your own photo, or an imported video or GIF, including Wallpaper Engine videos. Changes with your Omadesk theme, live wallpaper style and imported wallpaper selection.</string>
 </resources>

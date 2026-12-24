@@ -135,11 +135,11 @@ fun Appear(origin: TransformOrigin = TransformOrigin(0.5f, 1f), content: @Compos
     ) { content() }
 }
 
-enum class Icon { Wifi, Bluetooth, Phone, Camera, Record, Volume, Gear, Prev, Play, Next, Search, Globe, Equals, Layout, Dock, Moon, Terminal }
+enum class Icon { Wifi, Bluetooth, Phone, Camera, Record, Volume, Gear, Prev, Play, Next, Search, Globe, Equals, Layout, Dock, Moon, Terminal, Heart, Shuffle, Close }
 
 /** Small line icons drawn in code, so they stay crisp at any density and need no assets. */
 @Composable
-fun Glyph(icon: Icon, color: Color, size: Dp = 18.dp) = Canvas(Modifier.size(size)) {
+fun Glyph(icon: Icon, color: Color, size: Dp = 18.dp, filled: Boolean = false) = Canvas(Modifier.size(size)) {
     val w = this.size.width
     val h = this.size.height
     val st = Stroke(w * 0.09f, cap = StrokeCap.Round)
@@ -223,6 +223,24 @@ fun Glyph(icon: Icon, color: Color, size: Dp = 18.dp) = Canvas(Modifier.size(siz
             line(0.18f, 0.26f, 0.44f, 0.5f); line(0.44f, 0.5f, 0.18f, 0.74f)
             line(0.54f, 0.74f, 0.82f, 0.74f)
         }
+        Icon.Heart -> {
+            val path = Path().apply {
+                moveTo(w * 0.5f, h * 0.84f)
+                cubicTo(w * 0.16f, h * 0.60f, w * 0.04f, h * 0.42f, w * 0.16f, h * 0.24f)
+                cubicTo(w * 0.28f, h * 0.08f, w * 0.44f, h * 0.14f, w * 0.5f, h * 0.28f)
+                cubicTo(w * 0.56f, h * 0.14f, w * 0.72f, h * 0.08f, w * 0.84f, h * 0.24f)
+                cubicTo(w * 0.96f, h * 0.42f, w * 0.84f, h * 0.60f, w * 0.5f, h * 0.84f)
+                close()
+            }
+            if (filled) drawPath(path, color) else drawPath(path, color, style = st)
+        }
+        Icon.Shuffle -> {
+            line(0.10f, 0.28f, 0.34f, 0.28f); line(0.34f, 0.28f, 0.66f, 0.72f); line(0.66f, 0.72f, 0.90f, 0.72f)
+            line(0.10f, 0.72f, 0.34f, 0.72f); line(0.34f, 0.72f, 0.66f, 0.28f); line(0.66f, 0.28f, 0.90f, 0.28f)
+            line(0.78f, 0.13f, 0.92f, 0.28f); line(0.92f, 0.28f, 0.78f, 0.43f)
+            line(0.78f, 0.57f, 0.92f, 0.72f); line(0.92f, 0.72f, 0.78f, 0.87f)
+        }
+        Icon.Close -> { line(0.20f, 0.20f, 0.80f, 0.80f); line(0.80f, 0.20f, 0.20f, 0.80f) }
     }
 }
 
