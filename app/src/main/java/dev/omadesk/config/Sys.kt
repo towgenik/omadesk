@@ -54,6 +54,21 @@ object Sys {
     fun ensureServiceBound(ctx: Context) {
         val app = ctx.applicationContext
         if (!canWrite(app) || !serviceOn(app) || DeskService.instance != null) return
+        toggleService(app)
+    }
+
+    /**
+     * Switches the service off and on again so the system reconnects it. A reconnect recreates the
+     * accessibility overlay tokens for every connected display, which is what recovers a display
+     * hot-plugged after the service first bound (see DeskHotplugPolicy).
+     */
+    fun rebindService(ctx: Context) {
+        val app = ctx.applicationContext
+        if (!canWrite(app) || !serviceOn(app)) return
+        toggleService(app)
+    }
+
+    private fun toggleService(app: Context, delayMs: Long = 700) {
         val cr = app.contentResolver
         val others = (Settings.Secure.getString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: "")
             .split(':').filter { it.isNotEmpty() && !it.startsWith("dev.omadesk/") }.joinToString(":")
@@ -61,7 +76,7 @@ object Sys {
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
             Settings.Secure.putString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, if (others.isEmpty()) SERVICE else "$others:$SERVICE")
             Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
-        }, 700)
+        }, delayMs)
     }
 
     fun applyHideDevOptions(ctx: Context, enable: Boolean, syncBoot: Boolean = true): Boolean {

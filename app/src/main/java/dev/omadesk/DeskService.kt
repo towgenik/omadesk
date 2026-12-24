@@ -26,7 +26,12 @@ class DeskService : AccessibilityService(), DisplayManager.DisplayListener {
     companion object {
         @Volatile var instance: DeskService? = null
         private const val PHONE_TRIGGER_DEBOUNCE_MS = 200L
+        /** Displays that already triggered one accessibility reject in this process. */
+        private val reboundDisplays = java.util.Collections.synchronizedSet(HashSet<Int>())
+        @Volatile private var lastRebindAt = 0L
     }
+
+    private val startFailures = HashMap<Int, Int>()
 
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var dm: DisplayManager
@@ -176,6 +181,8 @@ class DeskService : AccessibilityService(), DisplayManager.DisplayListener {
         cancelStartDeskRetry()
         val liveIds = dm.displays.map { it.displayId }.toSet()
         displaySigs.keys.retainAll(liveIds)
+        startFailures.keys.retainAll(liveIds)
+        synchronized(reboundDisplays) { reboundDisplays.retainAll(liveIds) }
         for (d in dm.displays) {
             val next = displaySig(d)
             val prev = displaySigs.put(d.displayId, next)
@@ -244,10 +251,16 @@ class DeskService : AccessibilityService(), DisplayManager.DisplayListener {
         try {
             d.start()
             desk = d
+            startFailures.remove(target.displayId)
             TouchpadActivity.refreshDisplayTargets()
         } catch (e: Exception) {
             try { d.stop() } catch (_: Exception) {}
             android.util.Log.w("Omadesk", "desk start failed (attempt $attempt)", e)
+            val failures = (startFailures[target.displayId] ?: 0) + 1
+            startFailures[target.displayId] = failures
+            if (e is android.view.WindowManager.BadTokenException &&
+                maybeRebindAccessibility(monitor?.displayId ?: target.displayId, failures)
+            ) return
             if (attempt < 5 && dm.getDisplay(target.displayId) != null) {
                 lateinit var retry: Runnable
                 retry = Runnable {
@@ -258,6 +271,31 @@ class DeskService : AccessibilityService(), DisplayManager.DisplayListener {
                 handler.postDelayed(retry, 400L * (attempt + 1))
             }
         }
+    }
+
+    /**
+     * A hot-plugged secondary display can lack its accessibility overlay token until the service
+     * reconnects, so every overlay add fails with BadTokenException. Rebind once per display (with a
+     * cooldown) so [syncDisplays] starts the desk with fresh tokens; never while a desk is running.
+     */
+    internal fun maybeRebindAccessibility(displayId: Int, failures: Int): Boolean {
+        val already = synchronized(reboundDisplays) { displayId in reboundDisplays }
+        val now = SystemClock.uptimeMillis()
+        if (!DeskHotplugPolicy.shouldRebind(
+                displayId = displayId,
+                isDefaultDisplay = displayId == Display.DEFAULT_DISPLAY,
+                deskRunning = desk != null,
+                failures = failures,
+                alreadyRebound = already,
+                canWriteSecureSettings = dev.omadesk.config.Sys.canWrite(this),
+                msSinceLastRebind = now - lastRebindAt,
+            )
+        ) return false
+        synchronized(reboundDisplays) { reboundDisplays.add(displayId) }
+        lastRebindAt = now
+        android.util.Log.i("Omadesk", "rebinding accessibility to create overlay tokens for display $displayId")
+        dev.omadesk.config.Sys.rebindService(this)
+        return true
     }
 
     /** A click just landed somewhere on the monitor: re-read the window stack shortly after. */

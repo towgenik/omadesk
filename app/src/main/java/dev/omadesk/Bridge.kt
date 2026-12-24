@@ -46,6 +46,7 @@ class Bridge(private val svc: DeskService, val monitor: Display, private val cha
     private var generation = 0
     private var holderGeneration = 0
     private var retries = 0
+    private var windowFailures = 0
     private var stopped = false
     private val ui = android.os.Handler(android.os.Looper.getMainLooper())
 
@@ -116,9 +117,14 @@ class Bridge(private val svc: DeskService, val monitor: Display, private val cha
         try {
             wm.addView(r, lp)
             root = r
+            windowFailures = 0
         } catch (e: Exception) {
             android.util.Log.e("Omadesk", "bridge window failed", e)
             root = null
+            windowFailures++
+            if (e is WindowManager.BadTokenException &&
+                svc.maybeRebindAccessibility(monitor.displayId, windowFailures)
+            ) return
             if (!stopped) ui.postDelayed({ if (!stopped && root == null) addWindow() }, 1000L)
         }
     }
