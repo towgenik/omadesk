@@ -599,7 +599,7 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
         showTaskbar()
         updateDock()
         bindMice(offerTouchpad = true)
-        if (Prefs.panelOff) setPanel(false)
+        if (Prefs.panelOff && miuiFreeformAvailable) setPanel(false)
         ShellClient.request("fixnav")
         ensureNotificationAccess()
         applyScale()
@@ -677,7 +677,7 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
         applyScale()
         setMonitorIme(true)
         bindMice(offerTouchpad = true)
-        if (Prefs.panelOff) setPanel(false)
+        if (Prefs.panelOff && miuiFreeformAvailable) setPanel(false)
         refreshDisplays()
         refresh()
     }

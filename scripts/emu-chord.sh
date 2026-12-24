@@ -9,7 +9,15 @@ A=${ANDROID_HOME:-$HOME/Android/Sdk}/platform-tools/adb
 KEYS=""
 for k in "$@"; do case "$k" in META) k=LEFTMETA;; ALT) k=LEFTALT;; SHIFT) k=LEFTSHIFT;; CTRL) k=LEFTCTRL;; esac; KEYS="$KEYS KEY_$k"; done
 KEYS=${KEYS# }
-PID=$($A -s "$S" shell dumpsys SurfaceFlinger --display-id | awk '/scrcpy/{gsub(/\(/,""); print $2}' | head -1)
+# Logical display id of the scrcpy virtual display (used for SurfaceFlinger display lookup).
+# Android 16+ lists virtual displays in `--display-id`, Android 15 only in `--displays`.
+DISP=$($A -s "$S" shell dumpsys SurfaceFlinger --displays | awk '/^Virtual Display/{id=$3} /name="scrcpy"/{print id; exit}')
+[ -n "$DISP" ] || { echo "no scrcpy display"; exit 1; }
+if $A -s "$S" shell dumpsys SurfaceFlinger --display-id | grep -q 'Virtual display'; then
+  PID=$($A -s "$S" shell dumpsys SurfaceFlinger --display-id | awk '/Virtual display/{gsub(/\(/,""); print $2}' | tail -1)
+else
+  PID=$DISP
+fi
 [ -n "$PID" ] || { echo "no scrcpy display"; exit 1; }
 
 $A -s "$S" shell screencap -d "$PID" -p /sdcard/chord0.png

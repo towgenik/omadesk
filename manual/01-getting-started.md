@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- **Phone:** Xiaomi phone running **HyperOS 3 (Android 16)** or **HyperOS 4 (Android 17)** with USB-C video output (DisplayPort Alt Mode — flagships have it; most Redmi and POCO phones do not).
+- **Phone:** Xiaomi phone running **HyperOS 3 (Android 16)** or **HyperOS 4 (Android 17)** with USB-C video output (DisplayPort Alt Mode — flagships have it; most Redmi and POCO phones do not). Stock **Android 15 (API 35)** is also supported, including virtual displays created with `scrcpy --new-display` for testing without a monitor; desktop system-bar insets are respected and virtual-display screenshots/region capture work (screen recording of a virtual display is not available on Android 15 and shows a clear message).
 - **Display:** An external monitor connected directly via USB-C or through a USB-C dock/hub.
 - **Wi-Fi:** Needed during initial Wireless debugging setup and once after each phone reboot so Omadesk can restart its helper (unless you use Shizuku).
 - **Optional Xiaomi setting:** *USB debugging (Security settings)* in Developer options (requires a Mi account). Omadesk only asks for it if HyperOS denies the `WRITE_SECURE_SETTINGS` permission grant.

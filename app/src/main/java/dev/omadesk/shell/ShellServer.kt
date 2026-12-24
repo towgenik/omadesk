@@ -1223,7 +1223,22 @@ object ShellServer {
         panelDisplayControl.getMethod("getPhysicalDisplayToken", Long::class.javaPrimitiveType)
     }
 
+    private val miuiPowerSupported by lazy {
+        try {
+            val sp = Class.forName("android.os.SystemProperties")
+            val get = sp.getMethod("get", String::class.java, String::class.java)
+            val os = get.invoke(null, "ro.mi.os.version.name", "") as String
+            val ui = get.invoke(null, "ro.miui.ui.version.name", "") as String
+            os.isNotEmpty() || ui.isNotEmpty()
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     private fun panel(mode: Int) {
+        // SurfaceControl power mode bypasses DisplayManager; only HyperOS keeps the two in sync.
+        // On stock Android 15 this left display 0 blank until a power-button/reboot cycle.
+        if (!miuiPowerSupported) throw IllegalStateException("phone screen power is only supported on HyperOS")
         val unique = displayUniqueId(0) ?: throw IllegalStateException("no default display")
         val local = unique.substringAfter("local:", missingDelimiterValue = "")
         val physicalId = local.toLongOrNull() ?: throw IllegalStateException("bad default display id")

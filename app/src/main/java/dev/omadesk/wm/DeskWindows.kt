@@ -19,6 +19,13 @@ import dev.omadesk.shell.Task
 fun Desk.closeApp(pkg: String) = tasks.filter { it.pkg == pkg }.forEach(::close)
 
 fun Desk.setPanel(on: Boolean) {
+    // Direct SurfaceControl display power only stays in sync with DisplayManager on HyperOS; on stock
+    // Android 15 it leaves the phone panel blank/out of the display manager's power state.
+    if (!miuiFreeformAvailable) {
+        panelOff = false
+        toast("Phone screen off is only available on HyperOS")
+        return
+    }
     ShellClient.request("panel", if (on) 2 else 0) { r ->
         if (!stopped && r != null) panelOff = !on
     }

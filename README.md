@@ -1,6 +1,6 @@
 # Omadesk
 
-A rootless tiling desktop for an external monitor on Xiaomi HyperOS phones (HyperOS 3 / Android 16 and HyperOS 4 / Android 17). Plug into a USB-C dock or monitor to turn video output into a Hyprland/Omarchy-inspired workspace with real resizable windows, an arrangeable bar, an auto-hiding dock, and your phone as a precision trackpad, split keyboard, and virtual Xbox 360 gamepad — and invite friends to play from their browser with [Remote Play](manual/07-remote-play.md) on trusted Wi-Fi or the optional HTTPS Internet link.
+A rootless tiling desktop for an external monitor — built for Xiaomi HyperOS phones (HyperOS 3 / Android 16 and HyperOS 4 / Android 17) and tested on stock Android 15 (API 35, including scrcpy virtual displays). Plug into a USB-C dock or monitor to turn video output into a Hyprland/Omarchy-inspired workspace with real resizable windows, an arrangeable bar, an auto-hiding dock, and your phone as a precision trackpad, split keyboard, and virtual Xbox 360 gamepad — and invite friends to play from their browser with [Remote Play](manual/07-remote-play.md) on trusted Wi-Fi or the optional HTTPS Internet link.
 
 ## Features
 

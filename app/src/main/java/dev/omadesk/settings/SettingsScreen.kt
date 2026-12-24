@@ -954,8 +954,10 @@ fun SettingsScreen(
                     autoMouse = it; Prefs.autoMouse = it
                     ShellClient.request("mouse", if (it) Sys.monitor(ctx)?.displayId ?: -1 else -1)
                 }
-                Toggle("Turn the phone screen off when docked", "The monitor stays on. Press the power button to bring the phone screen back.", panelOff) {
-                    panelOff = it; Prefs.panelOff = it
+                if (LaunchPolicy.miuiFreeformAvailable()) {
+                    Toggle("Turn the phone screen off when docked", "The monitor stays on. Press the power button to bring the phone screen back.", panelOff) {
+                        panelOff = it; Prefs.panelOff = it
+                    }
                 }
                 if (canWrite) {
                     Toggle("Hide Developer options", "Turns Developer options off for banking and game apps while keeping Wireless debugging working.", hideDevOptions) { on ->
