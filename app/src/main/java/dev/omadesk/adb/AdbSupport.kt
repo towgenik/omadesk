@@ -46,6 +46,53 @@ fun platformDebugSwitchState(key: String, rawOn: Boolean?, sdkInt: Int): DebugSw
     else -> DebugSwitchState.OFF
 }
 
+const val RESTRICTED_SETTINGS_APPOP = "ACCESS_RESTRICTED_SETTINGS"
+
+/**
+ * Shell command that lifts Android 13+ restricted settings for [packageName]. Run via the
+ * on-device ADB/Shizuku shell before enabling a sideloaded accessibility service; callers should
+ * treat unknown-op failures on older/OEM shells as best-effort.
+ */
+fun allowRestrictedSettingsCommand(packageName: String): String =
+    "cmd appops set $packageName $RESTRICTED_SETTINGS_APPOP allow 2>&1"
+
+/**
+ * Parses `dumpsys accessibility` output and returns whether its `Enabled services:{…}` list(s)
+ * contain a component for [packageName]. Returns `null` when the dump has no such list (unexpected
+ * format), so callers do not mistake a parse failure for a restricted service.
+ */
+fun accessibilityDumpHasEnabledService(dump: String, packageName: String): Boolean? {
+    val blocks = Regex("""Enabled services:[ \t]*\{([^}]*)\}""").findAll(dump).toList()
+    if (blocks.isEmpty()) return null
+    val prefix = "$packageName/"
+    return blocks.any { match ->
+        match.groupValues[1]
+            .split(',', '\n')
+            .any { it.trim().startsWith(prefix) }
+    }
+}
+
+/**
+ * Returns true when AccessibilityManagerService logged that it skipped Omadesk's service because
+ * Android's restricted-settings/device-admin policy disallowed it.
+ */
+fun accessibilityRestrictedSettingsSkipped(logcat: String, packageName: String): Boolean =
+    logcat.lineSequence().any { line ->
+        line.contains("Skipping enabling service disallowed", ignoreCase = true) &&
+            (line.contains(packageName, ignoreCase = true) || !line.contains('/'))
+    }
+
+/**
+ * Classifies a failed accessibility enable attempt: the service was stripped from the secure
+ * setting, the accessibility dump no longer lists it as enabled, or the system logged that it
+ * skipped the service by policy. [dumpListsService] is `null` when the dump could not be parsed.
+ */
+fun restrictedSettingsBlocked(
+    serviceListed: Boolean,
+    dumpListsService: Boolean?,
+    skipLogged: Boolean,
+): Boolean = !serviceListed || dumpListsService == false || skipLogged
+
 /**
  * Returns the runtime permission required for NSD local-network ADB discovery on [sdkInt], or
  * `null` when none is required.

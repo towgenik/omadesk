@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.hardware.display.DisplayManager
+import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.service.quicksettings.TileService
@@ -134,6 +135,16 @@ object Sys {
             } catch (_: Exception) {
                 open(ctx, Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
             }
+        }
+    }
+
+    fun openAppInfo(ctx: Context) {
+        try {
+            ctx.startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        } catch (_: Exception) {
         }
     }
 

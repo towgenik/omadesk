@@ -7,6 +7,9 @@ Each `vX.Y.Z` tag publishes a GitHub Release whose notes are taken from the matc
 
 ## [Unreleased]
 
+### Fixed
+- **Android 13+ restricted settings during on-device setup:** provisioning now allows `ACCESS_RESTRICTED_SETTINGS` via the ADB/Shizuku shell before enabling the sideloaded accessibility service (best-effort; shells without the app-op are ignored). It verifies the service actually registered and bound instead of reporting success when Android silently strips it, and when restricted settings still block it the setup guide and Settings status explain how to open **App info → ⋮ → Allow restricted settings** (with an **Open App info** shortcut). The setup guide also mentions this fix when Android keeps turning accessibility off or says “App was denied access”.
+
 ## [0.3.0] - 2026-12-24
 
 ### Added

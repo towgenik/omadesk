@@ -143,4 +143,75 @@ class AdbSupportTest {
         assertEquals("android.permission.ACCESS_LOCAL_NETWORK", localNetworkPermission(37))
         assertEquals("android.permission.ACCESS_LOCAL_NETWORK", localNetworkPermission(38))
     }
+
+    @Test
+    fun allowRestrictedSettingsCommandUsesAppOps() {
+        assertEquals(
+            "cmd appops set dev.omadesk ACCESS_RESTRICTED_SETTINGS allow 2>&1",
+            allowRestrictedSettingsCommand("dev.omadesk"),
+        )
+    }
+
+    @Test
+    fun accessibilityDumpHasEnabledServiceParsesEnabledBlocks() {
+        val dump = """
+            User state:
+              Enabled services:{dev.omadesk/dev.omadesk.DeskService}
+              Enabled UI target services:{}
+        """.trimIndent()
+        assertEquals(true, accessibilityDumpHasEnabledService(dump, "dev.omadesk"))
+
+        val shortName = "Enabled services:{com.other/.Svc, dev.omadesk/.DeskService}\n"
+        assertEquals(true, accessibilityDumpHasEnabledService(shortName, "dev.omadesk"))
+
+        val multiline = "Enabled services:{\n  dev.omadesk/dev.omadesk.DeskService\n}\n"
+        assertEquals(true, accessibilityDumpHasEnabledService(multiline, "dev.omadesk"))
+
+        assertEquals(false, accessibilityDumpHasEnabledService("Enabled services:{}", "dev.omadesk"))
+        assertEquals(
+            false,
+            accessibilityDumpHasEnabledService("Enabled services:{com.other/com.other.Svc}", "dev.omadesk"),
+        )
+        assertEquals(
+            false,
+            accessibilityDumpHasEnabledService("Enabled services:{dev.omadesk.other/.Svc}", "dev.omadesk"),
+        )
+
+        // Missing block (unexpected format) is unknown, not "disabled".
+        assertNull(accessibilityDumpHasEnabledService("no accessibility state here", "dev.omadesk"))
+    }
+
+    @Test
+    fun accessibilityRestrictedSettingsSkippedMatchesPolicyLogForPackage() {
+        val skipped = "12-24 10:00:00.000  1234  1234 E AccessibilityManagerService: " +
+            "Skipping enabling service disallowed by device admin policy: " +
+            "ComponentInfo{dev.omadesk/dev.omadesk.DeskService}"
+        assertEquals(true, accessibilityRestrictedSettingsSkipped(skipped, "dev.omadesk"))
+        assertEquals(
+            true,
+            accessibilityRestrictedSettingsSkipped("Skipping enabling service disallowed by device admin policy", "dev.omadesk"),
+        )
+        assertEquals(
+            false,
+            accessibilityRestrictedSettingsSkipped(
+                "E AccessibilityManagerService: Skipping enabling service disallowed by device admin policy: " +
+                    "ComponentInfo{com.other/com.other.Svc}",
+                "dev.omadesk",
+            ),
+        )
+        assertEquals(
+            false,
+            accessibilityRestrictedSettingsSkipped("E AccessibilityManagerService: Enabled services updated", "dev.omadesk"),
+        )
+    }
+
+    @Test
+    fun restrictedSettingsBlockedUsesAnyBlockingSignal() {
+        assertEquals(true, restrictedSettingsBlocked(serviceListed = false, dumpListsService = null, skipLogged = false))
+        assertEquals(true, restrictedSettingsBlocked(serviceListed = true, dumpListsService = false, skipLogged = false))
+        assertEquals(true, restrictedSettingsBlocked(serviceListed = true, dumpListsService = true, skipLogged = true))
+        assertEquals(true, restrictedSettingsBlocked(serviceListed = true, dumpListsService = null, skipLogged = true))
+        assertEquals(false, restrictedSettingsBlocked(serviceListed = true, dumpListsService = true, skipLogged = false))
+        assertEquals(false, restrictedSettingsBlocked(serviceListed = true, dumpListsService = null, skipLogged = false))
+    }
 }

@@ -151,6 +151,7 @@ object Adb {
     private fun updateTransport(value: AdbTransport) = runOnMain { transport = value }
     private fun updateSteps(value: List<Step>) = runOnMain { steps = value }
     private fun updateNeedsSecurityToggle(value: Boolean) = runOnMain { needsSecurityToggle = value }
+    private fun updateNeedsRestrictedSettings(value: Boolean) = runOnMain { needsRestrictedSettings = value }
 
     private fun clearPairing() {
         runOnMain {
@@ -254,6 +255,10 @@ object Adb {
 
     /** Set when granting the permission was refused, which on Xiaomi means "USB debugging (Security settings)" is off. */
     var needsSecurityToggle by mutableStateOf(false)
+        private set
+
+    /** Set when Android's restricted-settings policy blocked the sideloaded accessibility service. */
+    var needsRestrictedSettings by mutableStateOf(false)
         private set
 
     private class Link(
@@ -540,6 +545,7 @@ object Adb {
             updateStatus(value)
         }
         updateNeedsSecurityToggle(false)
+        updateNeedsRestrictedSettings(false)
         publishStatus("")
         val labels = listOf(
             "Permission to change settings",
@@ -590,13 +596,40 @@ object Adb {
             }
             step(1) { Sys.enableFlags(app); Sys.flagsOn(app) }
             step(2) {
+                // Android 13+ restricted settings can silently strip a sideloaded accessibility
+                // service. Ask the shell to allow it first; older/OEM shells may reject the op, so
+                // ignore its output and verify the result below instead.
+                runCatching { runPrivileged(allowRestrictedSettingsCommand(pkg)) }
                 if (Sys.serviceOn(app)) Sys.ensureServiceBound(app) else Sys.enableService(app)
                 var waited = 0
                 while (DeskService.instance == null && waited < 5000) {
                     Thread.sleep(250)
                     waited += 250
                 }
-                DeskService.instance != null
+                if (DeskService.instance != null) return@step true
+                val registered = Sys.serviceOn(app)
+                val skipLogged = runCatching {
+                    val logs = runPrivileged(
+                        "logcat -d -s AccessibilityManagerService 2>&1 | tail -n 80",
+                    )
+                    accessibilityRestrictedSettingsSkipped(logs, pkg)
+                }.getOrDefault(false)
+                val dumpListsService = runCatching {
+                    accessibilityDumpHasEnabledService(runPrivileged("dumpsys accessibility 2>&1"), pkg)
+                }.getOrNull()
+                if (restrictedSettingsBlocked(registered, dumpListsService, skipLogged)) {
+                    updateNeedsRestrictedSettings(true)
+                    publishStatus(
+                        "Android blocked the accessibility service (restricted settings). " +
+                            "Open App info → ⋮ → Allow restricted settings, then try again.",
+                    )
+                } else {
+                    publishStatus(
+                        "The taskbar service did not start. Try again; if Android keeps turning " +
+                            "accessibility off, allow restricted settings in App info → ⋮.",
+                    )
+                }
+                false
             }
             step(3) { runPrivileged("cmd notification allow_listener $pkg/${NotifService::class.java.name} 2>&1"); true }
             step(4) {

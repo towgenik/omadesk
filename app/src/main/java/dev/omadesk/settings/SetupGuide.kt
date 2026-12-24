@@ -275,6 +275,18 @@ fun SetupGuide(
 
                     if (!all && !Adb.working) {
                         if (Adb.status.isNotEmpty()) Label(Adb.status, 13.sp, C.accent, maxLines = 5)
+                        if (Adb.needsRestrictedSettings) GuideCard {
+                            Label("Allow restricted settings", 14.sp, C.text, FontWeight.Medium, mono = true)
+                            Bullet("Android blocked the accessibility service because Omadesk was installed from a browser or file manager.")
+                            Bullet("Open App info → ⋮ → Allow restricted settings, then tap Try again. Do this if Android keeps turning accessibility off or says “App was denied access”.")
+                            Pill("Open App info") { Sys.openAppInfo(ctx) }
+                        }
+                        if (!service && !Adb.needsRestrictedSettings) {
+                            Label(
+                                "Installed from a browser or file manager? If Android keeps turning accessibility off or says “App was denied access”, open App info → ⋮ → Allow restricted settings, then tap Try again.",
+                                12.sp, C.dim, maxLines = 4,
+                            )
+                        }
                         if (Adb.needsSecurityToggle) GuideCard {
                             Label("One Xiaomi setting needed", 14.sp, C.text, FontWeight.Medium, mono = true)
                             Bullet("In Developer options, turn on “USB debugging (Security settings)”. The phone asks you to sign in to a Mi account and confirm three warnings.")
