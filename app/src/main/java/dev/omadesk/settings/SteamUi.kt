@@ -120,8 +120,9 @@ fun SteamSyncSection() {
             "on Steam, then download them into this device's library. Sign in with your account name and " +
             "password (Steam Guard may ask for a code or confirmation in Steam Mobile) or with a QR code. Your " +
             "password and guard codes are used only for this sign-in and are never stored. Requires owning " +
-            "Wallpaper Engine (Steam app $STEAM_APP_ID).",
-        12.sp, C.dim, maxLines = 6,
+            "Wallpaper Engine (Steam app $STEAM_APP_ID). While signing in or downloading, a Steam sync " +
+            "notification keeps the connection alive if you switch apps; tap its Cancel action to stop.",
+        12.sp, C.dim, maxLines = 9,
     )
     Label(
         "Only video wallpapers are supported. Workshop scenes and web wallpapers are skipped after download " +
@@ -339,8 +340,9 @@ private fun SteamGuardBlock(state: SteamUiState, sync: SteamSync) {
         }
     } else {
         Label(
-            "Switch to the Steam app and approve this sign-in. Omadesk keeps waiting for confirmation.",
-            13.sp, C.dim, maxLines = 3,
+            "Switch to the Steam app and approve this sign-in. Omadesk keeps waiting for confirmation " +
+                "while the Steam sync notification stays on.",
+            13.sp, C.dim, maxLines = 4,
         )
         Pill("Cancel") { sync.cancelLogin() }
     }

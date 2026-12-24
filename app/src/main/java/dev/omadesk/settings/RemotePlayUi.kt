@@ -1,12 +1,17 @@
 package dev.omadesk.settings
 
+import android.Manifest
 import android.app.Activity
+import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,9 +54,13 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
+import dev.omadesk.config.Sys
 import dev.omadesk.remote.RemoteClientInfo
 import dev.omadesk.remote.RemoteHost
 import dev.omadesk.remote.RemoteHostState
@@ -130,22 +140,77 @@ fun RemotePlayCard() {
         }
     }
 
+    // On Android 13+ fresh installs POST_NOTIFICATIONS is not granted until the user allows it;
+    // without it the Remote Play foreground notification (Stop / Panic stop) would be hidden.
+    // Request it while Settings is visible, then always start the host and warn if controls stay hidden.
+    var notificationsAllowed by remember { mutableStateOf(notificationsEnabled(ctx)) }
+    var startWithoutNotificationControls by remember { mutableStateOf(false) }
+    var resumeTick by remember { mutableStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) resumeTick++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(resumeTick, state.running) {
+        notificationsAllowed = notificationsEnabled(ctx)
+    }
+    LaunchedEffect(notificationsAllowed) {
+        if (notificationsAllowed) startWithoutNotificationControls = false
+    }
+    var pendingStart by rememberSaveable { mutableStateOf(false) }
+    var pendingTunnel by rememberSaveable { mutableStateOf(false) }
+    val startHost: (Boolean) -> Unit = { tunnel ->
+        // Persist the tunnel intent before starting: RemoteHostService.startHost()
+        // reads RemotePrefs.tunnelEnabled on its worker after binding the server, so
+        // writing it after startService() races a fast start.
+        try {
+            RemoteHost.setTunnelEnabled(ctx, tunnel)
+        } catch (_: Throwable) {
+            // Host reports tunnel failures through state.tunnelStatus/error.
+        }
+        RemoteHost.startService(ctx)
+    }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        notificationsAllowed = notificationsEnabled(ctx)
+        if (pendingStart) {
+            pendingStart = false
+            startWithoutNotificationControls = !granted || !notificationsAllowed
+            startHost(pendingTunnel)
+        }
+    }
+    val controlsHidden = !notificationsAllowed || startWithoutNotificationControls
+
     Card("Remote Play") {
         Label(REMOTE_SUMMARY, 13.sp, C.dim, maxLines = 4)
 
         if (!state.running) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Pill("Start Remote Play", accent = true) {
-                    // Persist the tunnel intent before starting: RemoteHostService.startHost()
-                    // reads RemotePrefs.tunnelEnabled on its worker after binding the server, so
-                    // writing it after startService() races a fast start.
-                    try {
-                        RemoteHost.setTunnelEnabled(ctx, tunnelWanted)
-                    } catch (_: Throwable) {
-                        // Host reports tunnel failures through state.tunnelStatus/error.
+                    val wantTunnel = tunnelWanted
+                    notificationsAllowed = notificationsEnabled(ctx)
+                    if (!notificationsPermissionGranted(ctx)) {
+                        pendingTunnel = wantTunnel
+                        pendingStart = true
+                        startWithoutNotificationControls = false
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        startWithoutNotificationControls = !notificationsAllowed
+                        startHost(wantTunnel)
                     }
-                    RemoteHost.startService(ctx)
                 }
+            }
+            if (!notificationsAllowed) {
+                Label(
+                    "Notifications are off for Omadesk. If you start Remote Play, its notification with Stop and " +
+                        "Panic stop controls will be hidden; use the host controls in this card or enable notifications.",
+                    12.sp, C.accent, maxLines = 4,
+                )
+                Pill("Notification settings") { Sys.openNotificationSettings(ctx) }
             }
             TunnelToggle(tunnelWanted) { tunnelWanted = it }
             state.error?.takeIf { it.isNotBlank() }?.let {
@@ -183,6 +248,15 @@ fun RemotePlayCard() {
                 })
             }
             if (state.status.isNotBlank()) Label(state.status, 12.sp, C.dim, mono = true, maxLines = 3)
+            if (controlsHidden) {
+                Label(
+                    "Notifications are off: the Remote Play notification with Stop and Panic stop controls " +
+                        "is hidden. Use the host controls in this card, or enable notifications in app settings.",
+                    12.sp, C.accent, maxLines = 4,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+                Pill("Notification settings") { Sys.openNotificationSettings(ctx) }
+            }
 
             TunnelToggle(tunnelWanted) { on ->
                 tunnelWanted = on
@@ -531,4 +605,16 @@ private fun makeQr(text: String, size: Int = 512): ImageBitmap? = try {
     bitmap.asImageBitmap()
 } catch (_: Throwable) {
     null
+}
+
+private fun notificationsEnabled(ctx: Context): Boolean = try {
+    ctx.getSystemService(NotificationManager::class.java)?.areNotificationsEnabled() ?: false
+} catch (_: Throwable) {
+    false
+}
+
+private fun notificationsPermissionGranted(ctx: Context): Boolean = try {
+    ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+} catch (_: Throwable) {
+    false
 }
