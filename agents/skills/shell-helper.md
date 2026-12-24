@@ -36,3 +36,9 @@ HyperOS 4 / Android 17 (`SDK >= 37`) forces external monitors into mirroring mod
 - Never enable R8/minification: `ShellServer` is launched by class name through `app_process`.
 - Keep `HelperProvider` authority `dev.omadesk.helper`, socket `omadesk_shell`, Binder transaction codes (`TRANSACT_REQUEST`..`TRANSACT_GAMEPAD`) and app callback `CALLBACK_GAMEPAD_RUMBLE = 1` stable.
 - `uinput` JSON is concatenated without newlines; parse balanced objects, not lines. Never hold `linkLock` while transacting to the app. `CALLBACK_GAMEPAD_RUMBLE` accepts only calling uid 2000/0 on the app binder.
+
+## Android 15 capture & panel notes (2026-12-24)
+
+- `DisplayCaptureIds` (pure JVM) resolves `sfDisplayId`: physical `local:<id>` directly; virtual prefers Android 16+ `--display-id` `(Virtual display)` lines (name-matched via `--displays` when multiple), else Android 15 `--displays` `Virtual Display <id>` blocks matched by `DisplayInfo.name`; `screencap -d <numeric id>` works for Android 15 virtual displays (1920×1080). If no virtual id is found it throws `no surfaceflinger id for display`.
+- `Recorder.start` rejects virtual displays on SDK < 36 with `HelperError(RECORD_VIRTUAL_UNSUPPORTED_A15)` → `ShellClient.requestWithError`/`DeskCapture` shows “Recording is not supported on this display on Android 15” (API 35 `screenrecord --display-id` only accepts physical display ids). `capture` creates the parent dir of the validated app-files path before `screencap`.
+- `panel(mode)` requires MIUI system properties (`ro.mi.os.version.name` or `ro.miui.ui.version.name`) and otherwise throws a clear error; never use the SurfaceControl power bypass on stock Android 15 (it desyncs DisplayManager and can blank display 0 until a power-button/reboot cycle). `Desk.setPanel` no-ops on non-MIUI.

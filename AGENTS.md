@@ -1,21 +1,33 @@
 # AGENTS.md
 
 Omadesk (`dev.omadesk`) is a rootless tiling desktop for external monitors on Xiaomi HyperOS phones
-(Kotlin, Jetpack Compose, `minSdk 33`, `targetSdk 35`, JDK 17).
+and stock Android 15 (API 35) (Kotlin, Jetpack Compose, `minSdk 33`, `targetSdk 35`, JDK 17).
 
 ## Architecture
 
 - **`DeskService` (`AccessibilityService`):** owns display detection, `Desk` overlay windows (bar, dock,
   launcher, window frames, capture), and `Super` keyboard interception (`onKeyEvent`). On Android 17+
-  (`SDK >= 37`), `Bridge` hosts a full-screen `SurfaceView` displaying a virtual desktop display.
+  (`SDK >= 37`), `Bridge` hosts a full-screen `SurfaceView` displaying a virtual desktop display. On
+  Android 15/16 the desktop runs directly on the external/virtual display; `Desk` reads system-bar insets
+  from `WindowManager.maximumWindowMetrics` (`DeskInsets`, polled) and shrinks the usable screen so windows,
+  bar, dock and panels stay above the display's navigation/status bar. AOSP mode-5 freeform tasks are
+  adopted directly; MIUI sanitize/relaunch migration only runs when MIUI freeform is present
+  (`miui.app.MiuiFreeFormManager` or Xiaomi manufacturer).
 - **`OmadeskWallpaperService` (`WallpaperService`):** optional system live wallpaper for the phone's Home/lock screen (`BIND_WALLPAPER`, `supportsMultipleDisplays=false`, always animates imported videos/GIFs and built-in live wallpapers while visible; missing/corrupt media falls back to the generated preview/built-in background); shares `dev.omadesk.wallpaper` built-in renderer and media hosts with the desktop's `StageWallpaperView` under-chrome child of `Decor`'s single overlay window (`WeDynamicWallpaper` video/GIF).
-- **Wallpaper Engine (`dev.omadesk.we`, `dev.omadesk.steam`):** video/GIF-only strict local media and WE project import/library (`WeStore`: raw video/GIF files, WE video folders, ZIP and `.mpkg`), Video + GIF hosts (desktop `TextureView`/`MediaPlayer` + `ImageDecoder`, phone `MediaPlayer` + `Movie`), generated thumbnails, searchable/filterable/favourites/Shuffle library (`WeLibrary`), and an optional opt-in Steam sign-in (account name/password with Steam Guard or QR; password/codes never stored) + owned Workshop subscription downloader using pinned MIT JavaSteam jars (scenes/web are skipped after download; no GameNative GPL code; no Steam login/network starts automatically). Legacy scene/web manifest entries decode as `WeType.UNSUPPORTED`, stay hidden and are removable from the library banner.
+- **Wallpaper Engine (`dev.omadesk.we`, `dev.omadesk.steam`):** video/GIF-only strict local media and WE project import/library (`WeStore`: raw video/GIF files, WE video folders, ZIP and `.mpkg`), Video + GIF hosts (desktop `TextureView`/`MediaPlayer` + `ImageDecoder`, phone `MediaPlayer` + `Movie`), generated thumbnails, searchable/filterable/favourites/Shuffle library (`WeLibrary`), and an optional opt-in Steam sign-in (account name/password with Steam Guard or QR; password/codes never stored) + owned Workshop subscription downloader using pinned MIT JavaSteam jars (scenes/web are skipped after download; no GameNative GPL code; no Steam login/network starts automatically). While a Steam operation is active (connect/QR/Guard wait/refresh/download) a non-exported `dataSync` foreground service (`SteamSyncService`, `FOREGROUND_SERVICE_DATA_SYNC`) keeps network access on Android 15 with a Cancel notification and `onTimeout` handling (`SteamSyncOperationPolicy`). Legacy scene/web manifest entries decode as `WeType.UNSUPPORTED`, stay hidden and are removable from the library banner.
 - **`ShellServer` (`omadesk_shell`):** runs as `uid 2000` via `app_process`, sending its `IBinder` to
   `HelperProvider` (`dev.omadesk.helper`) to move/resize/hide tasks, capture frames, and expose the
-  `uinput` `"Omadesk Touchpad"` pointer.
+  `uinput` `"Omadesk Touchpad"` pointer. Capture display IDs for `screencap` are resolved by
+  `DisplayCaptureIds` (physical `local:<id>`; Android 16+ `--display-id` virtual lines; Android 15
+  `--displays` `Virtual Display <id> name="…"` blocks), and recording a virtual display is rejected on
+  API < 36 because `screenrecord --display-id` only accepts physical IDs. `panel <mode>` (phone screen off)
+  is HyperOS-only and returns a clear error on stock Android.
 - **`Adb` & `ShizukuBridge`:** provisions `WRITE_SECURE_SETTINGS`, desktop flags, and `omadesk_shell`
-  from the phone via Shizuku/Shizuku-Next Binder or loopback Wireless debugging (`PairingService`).
-- **Remote Play (`dev.omadesk.remote`):** optional foreground `RemoteHostService` (non-exported, `specialUse`) runs a Ktor CIO HTTP/WebSocket server on `0.0.0.0:8787` serving the pure-HTML/JS controller from `assets/remote/` (`/join#<payload>` link/QR; gamepad screen mirrors the in-app touchpad Gamepad deck 1:1, topbar removed in favor of a bay HUD + center Leave, and dynamic `/theme.css` follows the active Omadesk theme). Links carry an ephemeral session/ticket in the URL fragment only; browser↔host frames use pure-JS (`@noble` vendored `/vendor.js` for plain-HTTP LAN origins) ↔ JCA P-256 ECDH + HKDF-SHA256 + AES-256-GCM, and every join needs host approval (SAS). Approved remote gamepads get helper `uinput` slots 1..7 (`GamepadHub`/`GamepadRemoteSlot`-style per-slot process); `view`/`pointer` roles are read-only/mouse; disconnect/kick/stop/lock neutralizes input. Optional in-process OpenTunnel HTTPS link (`RemoteTunnel`) is explicit opt-in only; `RemoteHost` is the UI-facing state/control singleton.
+  from the phone via Shizuku/Shizuku-Next Binder or loopback Wireless debugging (`PairingService`). Before
+  enabling sideloaded accessibility it runs `cmd appops set dev.omadesk ACCESS_RESTRICTED_SETTINGS allow`
+  (Android 13+ restricted settings), verifies the service actually bound, and surfaces an
+  “Allow restricted settings” card in Setup/Settings if Android blocked it.
+- **Remote Play (`dev.omadesk.remote`):** optional foreground `RemoteHostService` (non-exported, `specialUse`) runs a Ktor CIO HTTP/WebSocket server on `0.0.0.0:8787` serving the pure-HTML/JS controller from `assets/remote/` (`/join#<payload>` link/QR; gamepad screen mirrors the in-app touchpad Gamepad deck 1:1, topbar removed in favor of a bay HUD + center Leave, and dynamic `/theme.css` follows the active Omadesk theme). Links carry an ephemeral session/ticket in the URL fragment only; browser↔host frames use pure-JS (`@noble` vendored `/vendor.js` for plain-HTTP LAN origins) ↔ JCA P-256 ECDH + HKDF-SHA256 + AES-256-GCM, and every join needs host approval (SAS). Approved remote gamepads get helper `uinput` slots 1..7 (`GamepadHub`/`GamepadRemoteSlot`-style per-slot process); `view`/`pointer` roles are read-only/mouse; disconnect/kick/stop/lock neutralizes input. Starting from visible Settings requests `POST_NOTIFICATIONS` on Android 13+ and warns inline when notifications are denied (Stop/Panic notification hidden). Optional in-process OpenTunnel HTTPS link (`RemoteTunnel`) is explicit opt-in only; `RemoteHost` is the UI-facing state/control singleton.
 - **Termux & CLI harnesses (`dev.omadesk.termux`, `settings/TermuxUi.kt`):** optional Termux integration for the Quake console: commands run via Termux `RUN_COMMAND` (`TermuxBridge`, permission `com.termux.permission.RUN_COMMAND`, requires Termux `allow-external-apps=true`) with helper-shell fallback; there is no harness installer/catalog — the user installs CLI tools themselves inside Termux, `Super+Enter` opens Terminal, `Super+Ctrl+Enter`/System menu opens a fixed CLI launcher, and **Auto-launch in Termux** writes a managed interactive-only block into `~/.bashrc` (`assets/termux/omadesk-auto-launch.sh`, `TermuxAutoLaunch`) for commands such as `fastfetch` or `opencode`.
 
 ## Swarm Chat Room
@@ -58,7 +70,7 @@ export JAVA_HOME=/usr/lib/jvm/java-17-openjdk   # JDK 17 required by AGP
 
 Pure Kotlin modules are covered by JVM unit tests in `app/src/test/java/dev/omadesk/` (`AdbSupportTest`,
 `ConfigTest`, `KeymapTest`, `RulesTest`, `LandscapeKeyboardTest`, `TouchpadMathTest`, `TouchpadDefaultsTest`, `TouchpadOrientationTest`, `GamepadMathTest`, `GamepadHidTest`, `ThemesTest`,
-`BarLayoutTest`, `LayoutEngineTest`, `DeskGuardPolicyTest`, `LaunchPolicyTest`, `WallpaperModelTest`, `WallpaperScenesTest`, `WallpaperPlaybackTest`, `WallpaperCoverageTest`, `WeMediaTest`, `WeLibraryTest`, `WeLibraryCodecTest`, `WeProjectParserTest`, `WeZipTest`, `WeMpkgTest`, `steam/*` helper tests). Keep those models free of Android framework state.
+`BarLayoutTest`, `LayoutEngineTest`, `DeskGuardPolicyTest`, `DeskInsetsTest`, `LaunchPolicyTest`, `DisplayCaptureIdsTest`, `WallpaperModelTest`, `WallpaperScenesTest`, `WallpaperPlaybackTest`, `WallpaperCoverageTest`, `WeMediaTest`, `WeLibraryTest`, `WeLibraryCodecTest`, `WeProjectParserTest`, `WeZipTest`, `WeMpkgTest`, `SteamSyncOperationPolicyTest`, `steam/*` helper tests). Keep those models free of Android framework state.
 
 Kotlin is 2.2.20 (required by the pinned JavaSteam jars). Release builds default to `arm64-v8a` only (`-PomadeskAbis=x86_64` for emulator); verify only `lib/arm64-v8a/` native libs (no `libapolline_android.so`), 16 KiB alignment, bundled notices and the pinned JavaSteam jars in release APKs.
 
@@ -71,7 +83,7 @@ Kotlin is 2.2.20 (required by the pinned JavaSteam jars). Release builds default
 | `app/src/main/java/dev/omadesk/ui/` | Compose shell & themes: `UiTheme` (`C`, `DeskTheme`), `TaskbarUi`, `DockUi`, `LauncherUi`, `CaptureUi`, `FeedbackUi`, `PanelsUi`, `Themes` |
 | `app/src/main/java/dev/omadesk/wallpaper/` | Live wallpaper + Wallpaper Engine hosts: pure scene/playback/coverage model, Canvas `LiveWallpaperRenderer`, under-chrome desktop `StageWallpaperView`, `WeDynamicWallpaper` (video + GIF only), `WePreviewBitmap`, optional system `OmadeskWallpaperService` (built-in, video, GIF, preview) |
 | `app/src/main/java/dev/omadesk/we/` | Pure video/GIF Wallpaper Engine core (`WeModels`, `WeMedia`, `WeLibrary`, `WePaths`, `WeProjectParser`, `WeZip`, `WeMpkg`, `WeLibraryCodec`, limits) + Android `WeStore` (SAF raw video/GIF, folder/ZIP/`.mpkg`, Steam folder imports, manifest with favourites/duration/dimensions, thumbnails via `WeThumbnails`, `active()`, legacy cleanup) |
-| `app/src/main/java/dev/omadesk/steam/` | Optional Steam sign-in (credentials + Steam Guard or QR) + owned Wallpaper Engine Workshop sync (`SteamSync`, encrypted `SteamTokenStore`, `SteamDownloadSupport`/DepotDownloader integration; only video items import) |
+| `app/src/main/java/dev/omadesk/steam/` | Optional Steam sign-in (credentials + Steam Guard or QR) + owned Wallpaper Engine Workshop sync (`SteamSync`, encrypted `SteamTokenStore`, `SteamDownloadSupport`/DepotDownloader integration; only video items import) + `SteamSyncService` (`dataSync` FGS for Android 15 background network) and pure `SteamSyncOperationPolicy` |
 | `app/src/main/java/dev/omadesk/remote/` | Remote Play host: `RemoteServer` (Ktor CIO HTTP/WS + crypto handshake/approval/roster), `RemoteHost`/`RemoteHostService` (FGS, tunnel, locks), `RemoteInputRouter`, `RemoteLink`/`RemotePad`/`RemoteCrypto`, `RemoteTunnel` (in-process OpenTunnel), manifest service |
 | `app/src/main/java/dev/omadesk/termux/` | Termux integration: `TermuxBridge` (`RUN_COMMAND` intents/permission/result), `TermuxProtocol`/`TermuxResult`, pure `TermuxConsole`/`TermuxAutoLaunch`, console/menu/settings wiring |
 | `app/src/main/assets/remote/` & `app/src/main/assets/termux/` | Browser controller (`index.html`, `app.js`, `style.css`, vendored `vendor.js` + noble license) and the `omadesk-auto-launch.sh` helper written to Termux's `~/.bashrc`; no external runtime resources or bundled harnesses |
@@ -80,7 +92,7 @@ Kotlin is 2.2.20 (required by the pinned JavaSteam jars). Release builds default
 | `app/src/main/java/dev/omadesk/touchpad/` | Phone trackpad, keyboard & gamepad: `PadView`, `TouchpadDecks`, `TouchpadTuningOverlay`, `TouchpadMath`, `TouchpadDefaults` (startup orientation/default decks), `LandscapeKeyboard`, `GamepadMath`, `GamepadView` |
 | `app/src/main/java/dev/omadesk/adb/` | On-device provisioning: `Adb`, `AdbSupport`, `WirelessPortFinder`, `ShizukuBridge` |
 | `app/src/main/java/dev/omadesk/config/` | Persistence & config: `Prefs`, `Sys`, `Apps`, `AppIcon`, `Search`, `Keymap`, `Rules`, `Config`, `ConfigStore` |
-| `app/src/main/java/dev/omadesk/shell/` | Unprivileged shell helper (`uid 2000`): `ShellServer` (`omadesk_shell`), `ShellClient`, `HelperProvider` (`dev.omadesk.helper`), `GamepadHid` (uinput Xbox 360 gamepad JSON + FF_RUMBLE protocol/rumble parser) |
+| `app/src/main/java/dev/omadesk/shell/` | Unprivileged shell helper (`uid 2000`): `ShellServer` (`omadesk_shell`), `ShellClient`, `HelperProvider` (`dev.omadesk.helper`), pure `DisplayCaptureIds` (Android 15/16 virtual-display capture IDs), `GamepadHid` (uinput Xbox 360 gamepad JSON + FF_RUMBLE protocol/rumble parser) |
 | `app/src/main/aidl/moe/shizuku/server/` | Upstream-compatible Shizuku Binder AIDL (`IRemoteProcess`, `IShizukuApplication`, `IShizukuService`) |
 | `scripts/` & `manual/` | Device scripts (`build.sh`, `od`, `dbg`, `emu-chord.sh`, `release.sh`) and end-user manual |
 

@@ -10,9 +10,11 @@
 
 ## Install
 
-1. Download `omadesk-X.Y.Z.apk` from [Releases](../../releases) on your phone.
+1. Download `omadesk-X.Y.Z.apk` from [Releases](https://github.com/towgenik/omadesk/releases) on your phone.
 2. Open the APK and allow installs from your browser or file manager if prompted.
 3. Launch **Omadesk** to open the 2-step setup guide (**Set up** → **Start using**).
+
+> **Android 13+ sideloading note:** Android can block accessibility for apps installed from a browser or file manager ("App was denied access", or the service silently switches itself off). Omadesk's provisioning first runs `cmd appops set dev.omadesk ACCESS_RESTRICTED_SETTINGS allow` through the setup shell and verifies the service actually bound. If it is still blocked, the guide shows **Allow restricted settings**: open **App info → ⋮ → Allow restricted settings**, then tap **Try again**.
 
 ## Step 1: Set Up
 
@@ -37,8 +39,9 @@ If **Shizuku** or **Shizuku-Next** is running on your phone, Omadesk shows a **F
 
 Once paired, Omadesk automatically advances to **Start using**, enables the Android desktop-mode flags, turns on `DeskService`, and starts `ShellServer`.
 
-- **Connect your monitor:** Plug in the USB-C monitor or dock. On HyperOS 3 the desktop opens directly on the external display; on HyperOS 4 (Android 17), where external monitors default to mirroring, Omadesk creates a virtual desktop display and mirrors it full-screen via `Bridge`.
+- **Connect your monitor:** Plug in the USB-C monitor or dock. On HyperOS 3 the desktop opens directly on the external display; on HyperOS 4 (Android 17), where external monitors default to mirroring, Omadesk creates a virtual desktop display and mirrors it full-screen via `Bridge`. On stock Android 15 (API 35) the desktop opens directly on the external display, or on a virtual display created with `scrcpy --new-display=1920x1080/180`; the desk keeps its windows, bar and dock inside the display's system-bar insets, and AOSP freeform tasks are adopted directly as managed windows.
 - **Notifications on the monitor:** Grant **Notification access** when prompted (or in *Settings → Notification access*) to mirror phone notifications and incoming call banners onto the desktop.
+- **Background work on Android 15:** Steam sign-in, Steam Guard waits, subscription refresh and Workshop downloads run in a `dataSync` foreground service with a **Steam sync** notification and **Cancel** action while they are active, so they keep network access if you switch to Steam Mobile. Remote Play is a `specialUse` foreground service; on Android 13+ Omadesk asks for notification permission when you start it and warns in Settings if the notification's Stop/Panic controls are hidden. Android 15's 6-hour `dataSync` limit stops Steam sync cleanly with a retryable message instead of crashing.
 
 ## Keep Omadesk Running on HyperOS
 
