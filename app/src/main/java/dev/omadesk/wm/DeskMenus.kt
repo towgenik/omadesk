@@ -40,7 +40,7 @@ fun Desk.showMenu() {
     menuCategory = null
     menuQuery = ""
     menuIndex = menuSelectable().firstOrNull() ?: 0
-    menuWin.show(dp(380), WindowManager.LayoutParams.WRAP_CONTENT, Gravity.CENTER, 0, 0)
+    menuWin.show(dp(380), WindowManager.LayoutParams.WRAP_CONTENT, Gravity.CENTER, centerXOffset, centerYOffset)
     menuOpen = menuWin.showing
 }
 
@@ -52,7 +52,7 @@ fun Desk.showApps() {
     dismissPopup(); hideQuick(); hideHelp(); hideMenu(); hideQuake(); hideClipboard()
     appsQuery = ""
     appsIndex = 0
-    appsWin.show(dp(460), minOf(dp(540), deskArea.height() - dp(48)), Gravity.CENTER, 0, 0)
+    appsWin.show(dp(460), minOf(dp(540), deskArea.height() - dp(48)), Gravity.CENTER, centerXOffset, centerYOffset)
     appsOpen = appsWin.showing
 }
 
@@ -265,14 +265,22 @@ fun Desk.showPopup(anchorX: Int, items: List<MenuItem>, fromBottom: Boolean = fa
     val w = OverlayWindow(this, focusable = false, onOutside = { outsideDismiss(channel, anchorX, 0) { dismissPopup() } }) {
         PopupContent(items) { dismissPopup() }
     }
-    val x = anchorX.coerceIn(dp(8), maxOf(dp(8), screen.width() - dp(260)))
+    val gravity = if (fromBottom) Gravity.TOP or Gravity.LEFT else barGravity(Gravity.LEFT)
+    // Dock callers pass screen-absolute x; bar callers pass x within the inset taskbar window.
+    val x = if (fromBottom) {
+        anchorX.coerceIn(screen.left + dp(8), maxOf(screen.left + dp(8), screen.right - dp(260)))
+    } else {
+        screen.left + anchorX.coerceIn(dp(8), maxOf(dp(8), screen.width() - dp(260)))
+    }
     // A dock menu opens above the dock; bar menus open just past the bar's edge.
     val y = if (fromBottom) {
-        (screen.height() - dp(66) - dp(42) * items.size - dp(12) - if (barTop) 0 else barH).coerceAtLeast(dp(8))
+        (screen.bottom - dp(66) - dp(42) * items.size - dp(12) - (if (barTop) 0 else barH))
+            .coerceAtLeast(screen.top + dp(8))
+    } else if (barTop) {
+        topInset(dp(8))
     } else {
-        barH + dp(8)
+        barH + dp(8) + systemBarInsets.bottom
     }
-    val gravity = if (fromBottom) Gravity.TOP or Gravity.LEFT else barGravity(Gravity.LEFT)
     w.show(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, gravity, x, y)
     popup = w.takeIf { it.showing }
 }
@@ -298,7 +306,7 @@ fun Desk.switchNext(reverse: Boolean) {
         switcher = list
         loadPreviews(list)
         switcherIndex = if (reverse) list.size - 1 else minOf(1, list.size - 1)
-        switcherWin.show(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, Gravity.CENTER, 0, 0)
+        switcherWin.show(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, Gravity.CENTER, centerXOffset, centerYOffset)
     } else {
         val n = switcher.size
         switcherIndex = (switcherIndex + (if (reverse) -1 else 1) + n) % n
@@ -325,7 +333,7 @@ fun Desk.showHelp() {
     if (stopped) return
     outsideGuard.clear()
     hideMenu(); hideQuick(); hideClipboard(); dismissPopup()
-    helpWin.show(dp(640), minOf(dp(780), deskArea.height() - dp(40)), Gravity.CENTER, 0, 0)
+    helpWin.show(dp(640), minOf(dp(780), deskArea.height() - dp(40)), Gravity.CENTER, centerXOffset, centerYOffset)
     helpOpen = helpWin.showing
 }
 
@@ -340,7 +348,7 @@ fun Desk.showThemePicker() {
     if (stopped) return
     outsideGuard.clear()
     dismissPopup(); hideQuick(); hideHelp(); hideMenu(); hideClipboard()
-    themeWin.show(dp(640), minOf(dp(760), deskArea.height() - dp(40)), Gravity.CENTER, 0, 0)
+    themeWin.show(dp(640), minOf(dp(760), deskArea.height() - dp(40)), Gravity.CENTER, centerXOffset, centerYOffset)
     themeOpen = themeWin.showing
 }
 
@@ -486,22 +494,27 @@ internal fun Desk.updateDock() {
         Prefs.DOCK_OFF -> false
         else -> dockRevealed || !workspaceHasWindows(workspace)
     }
+    val dockGravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+    val dockX = centerXOffset
+    val dockY = systemBarInsets.bottom + (if (barTop) 0 else barH)
     if (want != dockVisible) {
         dockVisible = want
         if (want) {
-            dockWin.show(
-                WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, if (barTop) 0 else barH,
-            )
+            dockWin.show(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, dockGravity, dockX, dockY)
         } else {
             hideTip()
             dockWin.hide()
         }
+    } else if (want && dockWin.showing) {
+        dockWin.layout(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, dockGravity, dockX, dockY)
     }
     val edge = dockMode == Prefs.DOCK_AUTO && !want && !blocked
-    if (edge && !dockEdge.showing) {
-        dockEdge.show(WindowManager.LayoutParams.MATCH_PARENT, dp(3), Gravity.BOTTOM, 0, if (barTop) 0 else barH)
-    } else if (!edge && dockEdge.showing) {
+    val edgeGravity = Gravity.BOTTOM or Gravity.LEFT
+    val edgeY = systemBarInsets.bottom + (if (barTop) 0 else barH)
+    if (edge) {
+        if (!dockEdge.showing) dockEdge.show(screen.width(), dp(3), edgeGravity, screen.left, edgeY)
+        else dockEdge.layout(screen.width(), dp(3), edgeGravity, screen.left, edgeY)
+    } else if (dockEdge.showing) {
         dockEdge.hide()
     }
 }
@@ -528,7 +541,7 @@ internal fun Desk.updateDesktop() {
 /** The rectangles of windows really on this monitor: from the helper, or from accessibility when it is offline. */
 private fun Desk.windowRects(): List<Rect> {
     if (helper) {
-        return tasks.filter { it.visible && it.id !in minimized && it.bounds.top < screen.height() }.map { Rect(it.bounds) }
+        return tasks.filter { it.visible && it.id !in minimized && it.bounds.top < displayBounds.height() }.map { Rect(it.bounds) }
     }
     return try {
         svc.windowsOnAllDisplays.get(id).orEmpty().mapNotNull { w ->
@@ -543,7 +556,7 @@ private fun Desk.windowRects(): List<Rect> {
 }
 
 fun Desk.toggleDesktopMenu() {
-    if (popup != null) dismissPopup() else showDesktopMenu(dp(16), deskArea.top + dp(8))
+    if (popup != null) dismissPopup() else showDesktopMenu(screen.left + dp(16), deskArea.top + dp(8))
 }
 
 /** Right-click on the wallpaper: the desktop menu, every entry an action the desk already has. */
@@ -595,8 +608,8 @@ internal fun Desk.popupAt(x: Int, y: Int, items: List<MenuItem>) {
     dismissPopup()
     hideTip()
     val w = OverlayWindow(this, focusable = false, onOutside = { outsideDismiss(OutsideChannel.POPUP_AT, x, y) { dismissPopup() } }) { PopupContent(items) { dismissPopup() } }
-    val px = x.coerceIn(dp(8), maxOf(dp(8), screen.width() - dp(260)))
-    val py = y.coerceIn(dp(8), maxOf(dp(8), deskArea.bottom - dp(44) * items.size - dp(24)))
+    val px = x.coerceIn(screen.left + dp(8), maxOf(screen.left + dp(8), screen.right - dp(260)))
+    val py = y.coerceIn(screen.top + dp(8), maxOf(screen.top + dp(8), deskArea.bottom - dp(44) * items.size - dp(24)))
     w.show(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.LEFT, px, py)
     popup = w.takeIf { it.showing }
 }

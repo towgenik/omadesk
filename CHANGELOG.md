@@ -7,6 +7,9 @@ Each `vX.Y.Z` tag publishes a GitHub Release whose notes are taken from the matc
 
 ## [Unreleased]
 
+### Fixed
+- **Desktop geometry on displays with system bars:** Android 15/AOSP external and virtual displays that show a system navigation/status bar (for example scrcpy displays with system decorations) now shrink the desk's usable screen, wallpaper/stage, taskbar/dock/panels, tiled/maximized/fullscreen tasks and default window bounds to the inset display area, keeping the system bars visible and usable instead of drawing under them. Insets are read from the attached full-screen overlay's `WindowInsets` and handled by the pure `DeskInsets` helper (unit-tested); displays without system bars (HyperOS/phone) see zero insets and keep their previous geometry.
+
 ## [0.3.0] - 2026-12-24
 
 ### Added
