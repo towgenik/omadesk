@@ -343,7 +343,15 @@ fun TermuxCard() {
                     openTermux()
                 }
                 if (termuxState.allowExternalApps != true) {
-                    Pill("Refresh") { termuxState = TermuxBridge.state(ctx) }
+                    Pill("Refresh") {
+                    val next = TermuxBridge.state(ctx)
+                    termuxState = next
+                    externalHint = when (next.allowExternalApps) {
+                        true -> "Termux now allows commands from Omadesk."
+                        false -> "Termux still blocks commands from other apps."
+                        null -> if (!next.installed) "Termux is not installed on this phone." else "Status refreshed."
+                    }
+                }
                 }
             }
         }

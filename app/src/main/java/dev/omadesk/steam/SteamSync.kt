@@ -515,12 +515,52 @@ class SteamSync(context: Context) {
             need = SteamSyncOperationPolicy.needsForeground(closed, s.phase, subsBusy)
             text = SteamSyncOperationPolicy.notificationText(s, subsBusy)
         }
+        var failed = false
         synchronized(fgsLock) {
             if (need == fgsActive && (!need || text == fgsText)) return
-            fgsActive = need
-            fgsText = if (need) text else ""
-            if (need) SteamFgs.start(app, text) else SteamFgs.stop(app)
+            if (need) {
+                if (SteamFgs.start(app, text)) {
+                    fgsActive = true
+                    fgsText = text
+                } else {
+                    // Android refused the foreground service (for example a background start).
+                    // Never keep a network operation running without background network protection.
+                    fgsActive = false
+                    fgsText = ""
+                    failed = true
+                }
+            } else {
+                fgsActive = false
+                fgsText = ""
+                SteamFgs.stop(app)
+            }
         }
+        if (failed) onForegroundUnavailable()
+    }
+
+    /** Foreground service could not be started: stop active work with a clear, retryable error. */
+    internal fun onForegroundUnavailable() {
+        if (closed) return
+        val jobs: List<Job>
+        val conn: Connection?
+        val guard: GuardRequest?
+        synchronized(tokenGate) { generation.incrementAndGet() }
+        synchronized(controlLock) {
+            jobs = takeJobsLocked()
+            conn = activeConn
+            activeConn = null
+            guard = takeGuardLocked()
+        }
+        guard?.code?.cancel(true)
+        jobs.forEach { it.cancel() }
+        conn?.let { stopConnectionInBackground(it) }
+        setState {
+            SteamUiState(
+                phase = SteamUiState.Phase.ERROR,
+                status = SteamSyncOperationPolicy.FOREGROUND_UNAVAILABLE_STATUS,
+            )
+        }
+        updateForeground()
     }
 
     /**

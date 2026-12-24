@@ -127,7 +127,7 @@ fun KeymapScreen(onClose: () -> Unit) {
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Column(Modifier.weight(1f)) {
-                                    Label(g.title, 14.sp, C.text, mono = true)
+                                    Label(g.title, 14.sp, C.text, mono = true, maxLines = 2)
                                     if (changed) Label("Default: ${defaults[b.id]?.let { Keymap.label(it) } ?: ""}", 11.sp, C.dim, mono = true)
                                 }
                                 Spacer(Modifier.width(10.dp))
@@ -135,7 +135,7 @@ fun KeymapScreen(onClose: () -> Unit) {
                             }
                         } else {
                             Column(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Label(g.title, 14.sp, C.text, mono = true)
+                                Label(g.title, 14.sp, C.text, mono = true, maxLines = 2)
                                 val changedList = g.bindings.filter { it.id in overrides }
                                 if (changedList.isNotEmpty()) {
                                     val defText = changedList.joinToString(" / ") { defaults[it.id]?.let { d -> Keymap.label(d) } ?: "" }

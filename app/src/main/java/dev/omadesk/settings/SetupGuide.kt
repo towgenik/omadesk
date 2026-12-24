@@ -201,7 +201,7 @@ fun SetupGuide(
                                     Pill("Stop") { PairingService.stop(ctx) }
                                 }
                             }
-                            if (!prereqsReady && !PairingService.running) {
+                            if (!prereqsReady && !PairingService.running && !all) {
                                 Label("Finish the checklist above first.", 12.sp, C.dim, maxLines = 2)
                             }
                             if (PairingService.running) {

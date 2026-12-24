@@ -235,8 +235,8 @@ internal object SteamFgs {
 
     fun currentText(): String = text
 
-    /** Start (or update) the Steam foreground service with the given non-sensitive status text. */
-    fun start(ctx: Context, newText: String) {
+    /** Start (or update) the Steam foreground service. False if Android rejected the start. */
+    fun start(ctx: Context, newText: String): Boolean {
         val app = ctx.applicationContext ?: ctx
         var running: SteamSyncService? = null
         var launch = false
@@ -252,16 +252,18 @@ internal object SteamFgs {
         }
         running?.let {
             it.updateText(newText)
-            return
+            return true
         }
-        if (!launch) return
-        try {
+        if (!launch) return true
+        return try {
             app.startForegroundService(
                 Intent(app, SteamSyncService::class.java).setAction(SteamSyncService.ACTION_START),
             )
+            true
         } catch (t: Throwable) {
             Log.w("OmadeskSteam", "steam: could not start foreground service (${t.javaClass.simpleName})")
             synchronized(lock) { started = false }
+            false
         }
     }
 

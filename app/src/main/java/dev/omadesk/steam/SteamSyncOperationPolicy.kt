@@ -8,6 +8,8 @@ package dev.omadesk.steam
 internal object SteamSyncOperationPolicy {
     const val TIMEOUT_STATUS =
         "Steam sync stopped: Android's background time limit was reached. Open Omadesk and try again."
+    const val FOREGROUND_UNAVAILABLE_STATUS =
+        "Steam sync stopped: Android blocked the background service. Keep Omadesk open and try again."
     const val CANCELLED_DOWNLOAD_STATUS = "Download cancelled."
     const val CANCELLED_REFRESH_STATUS = "Subscription refresh cancelled."
 
