@@ -39,6 +39,13 @@ object LaunchPolicy {
     fun miuiFreeformAvailable(): Boolean = hasClass(MIUI_FREEFORM_CLASS)
 
     /**
+     * Manufacturer fallback for HyperOS builds where hidden MIUI classes are not visible to the app
+     * process (Redmi/POCO/Xiaomi all report Xiaomi as the manufacturer).
+     */
+    fun isXiaomiManufacturer(manufacturer: String?): Boolean =
+        manufacturer?.trim()?.equals("Xiaomi", ignoreCase = true) == true
+
+    /**
      * True when a task may be in MIUI's freeform bookkeeping. [ffmode] is MIUI's freeform stack
      * window state (-1 when system_server does not expose one; only MIUI builds expose it). Mode 5
      * is stock AOSP's ordinary FREEFORM windowing mode, so it only counts as tracked when

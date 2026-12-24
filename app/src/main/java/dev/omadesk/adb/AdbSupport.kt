@@ -120,19 +120,21 @@ fun accessibilityDumpHasEnabledService(dump: String, packageName: String): Boole
 fun accessibilityRestrictedSettingsSkipped(logcat: String, packageName: String): Boolean =
     logcat.lineSequence().any { line ->
         line.contains("Skipping enabling service disallowed", ignoreCase = true) &&
-            (line.contains(packageName, ignoreCase = true) || !line.contains('/'))
+            line.contains(packageName, ignoreCase = true)
     }
 
 /**
  * Classifies a failed accessibility enable attempt: the service was stripped from the secure
- * setting, the accessibility dump no longer lists it as enabled, or the system logged that it
- * skipped the service by policy. [dumpListsService] is `null` when the dump could not be parsed.
+ * setting, the accessibility dump no longer lists it as enabled, or the dump could not be parsed
+ * and the system logged that it skipped the service by policy. When the dump explicitly lists the
+ * service as enabled, a stale log line does not count as blocked. [dumpListsService] is `null`
+ * when the dump could not be parsed.
  */
 fun restrictedSettingsBlocked(
     serviceListed: Boolean,
     dumpListsService: Boolean?,
     skipLogged: Boolean,
-): Boolean = !serviceListed || dumpListsService == false || skipLogged
+): Boolean = !serviceListed || dumpListsService == false || (dumpListsService == null && skipLogged)
 
 /**
  * Returns the runtime permission required for NSD local-network ADB discovery on [sdkInt], or

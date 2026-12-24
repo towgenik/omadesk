@@ -188,6 +188,41 @@ class DisplayCaptureIdsTest {
     }
 
     @Test
+    fun android16MultipleVirtualsMatchNameViaDisplaysWhenAvailable() {
+        val displayIdDump = """
+            Display 4619827259835644672 (HWC display 0): port=0 pnpId=GGL displayName="EMU_display_0"
+            Display 11529215046664542483 (Virtual display): port=1 pnpId= displayName="scrcpy"
+            Display 11529215046664542999 (Virtual display): port=2 pnpId= displayName="Omadesk"
+        """.trimIndent()
+        val displaysDump = """
+            Virtual Display 11529215046664542483
+                name="scrcpy"
+                powerMode=On
+            Virtual Display 11529215046664542999
+                name="Omadesk"
+                powerMode=On
+        """.trimIndent()
+        val unique = "virtual:com.android.shell,2000,scrcpy,0"
+        assertEquals(
+            "11529215046664542483",
+            DisplayCaptureIds.resolve(unique, "scrcpy", { displayIdDump }, { displaysDump }),
+        )
+        assertEquals(
+            "11529215046664542999",
+            DisplayCaptureIds.resolve(unique, "Omadesk", { displayIdDump }, { displaysDump }),
+        )
+        // Unknown name falls back to the newest virtual display; a throwing --displays dump does too.
+        assertEquals(
+            "11529215046664542999",
+            DisplayCaptureIds.resolve(unique, "missing", { displayIdDump }, { displaysDump }),
+        )
+        assertEquals(
+            "11529215046664542999",
+            DisplayCaptureIds.resolve(unique, "scrcpy", { displayIdDump }, { error("unavailable") }),
+        )
+    }
+
+    @Test
     fun recordingIsRejectedOnlyOnAndroid15VirtualDisplays() {
         val virtual = "virtual:com.android.shell,2000,scrcpy,0"
         val physical = "local:4619827259835644672"

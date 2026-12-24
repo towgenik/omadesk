@@ -114,7 +114,20 @@ object DisplayCaptureIds {
             return localPhysicalId(uniqueId) ?: throw IllegalStateException("bad display id")
         }
         val displayIdVirtuals = parseDisplayIdVirtuals(displayIdDump())
-        if (displayIdVirtuals.isNotEmpty()) return displayIdVirtuals.last()
+        if (displayIdVirtuals.isNotEmpty()) {
+            if (displayIdVirtuals.size == 1) return displayIdVirtuals.single()
+            // Multiple virtual displays (e.g. scrcpy + bridge): match by name via --displays when
+            // that id is also one of the --display-id entries, otherwise keep the newest one.
+            if (!displayName.isNullOrEmpty()) {
+                val named = try {
+                    parseVirtualDisplays(displaysDump()).filter { it.name == displayName }
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+                named.singleOrNull()?.id?.takeIf { it in displayIdVirtuals }?.let { return it }
+            }
+            return displayIdVirtuals.last()
+        }
         return matchVirtualByName(parseVirtualDisplays(displaysDump()), displayName)
             ?: throw IllegalStateException("no surfaceflinger id for display")
     }

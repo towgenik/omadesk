@@ -252,7 +252,8 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
     /** Task ids seen with MIUI freeform tracking; remembered while the task lives because MIUI hides its info after mode 6. */
     internal val legacyFreeform = HashSet<Int>()
     /** True on MIUI/HyperOS where freeform needs cleanup; false on stock AOSP where mode 5 is normal freeform. */
-    internal val miuiFreeformAvailable: Boolean = LaunchPolicy.miuiFreeformAvailable()
+    internal val miuiFreeformAvailable: Boolean =
+        LaunchPolicy.miuiFreeformAvailable() || LaunchPolicy.isXiaomiManufacturer(android.os.Build.MANUFACTURER)
     /** Task ids currently running the bounded in-place freeform-cleanup command. */
     internal val sanitizing = HashSet<Int>()
     /** Task ids whose launch click arrived while they were sanitizing; activate when migration finishes. */

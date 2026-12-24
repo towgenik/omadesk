@@ -226,7 +226,7 @@ class AdbSupportTest {
             "ComponentInfo{dev.omadesk/dev.omadesk.DeskService}"
         assertEquals(true, accessibilityRestrictedSettingsSkipped(skipped, "dev.omadesk"))
         assertEquals(
-            true,
+            false,
             accessibilityRestrictedSettingsSkipped("Skipping enabling service disallowed by device admin policy", "dev.omadesk"),
         )
         assertEquals(
@@ -244,10 +244,10 @@ class AdbSupportTest {
     }
 
     @Test
-    fun restrictedSettingsBlockedUsesAnyBlockingSignal() {
+    fun restrictedSettingsBlockedIgnoresStaleLogWhenDumpListsService() {
         assertEquals(true, restrictedSettingsBlocked(serviceListed = false, dumpListsService = null, skipLogged = false))
         assertEquals(true, restrictedSettingsBlocked(serviceListed = true, dumpListsService = false, skipLogged = false))
-        assertEquals(true, restrictedSettingsBlocked(serviceListed = true, dumpListsService = true, skipLogged = true))
+        assertEquals(false, restrictedSettingsBlocked(serviceListed = true, dumpListsService = true, skipLogged = true))
         assertEquals(true, restrictedSettingsBlocked(serviceListed = true, dumpListsService = null, skipLogged = true))
         assertEquals(false, restrictedSettingsBlocked(serviceListed = true, dumpListsService = true, skipLogged = false))
         assertEquals(false, restrictedSettingsBlocked(serviceListed = true, dumpListsService = null, skipLogged = false))

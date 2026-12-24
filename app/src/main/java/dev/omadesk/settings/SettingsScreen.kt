@@ -304,7 +304,7 @@ fun SettingsScreen(
                         13.sp, C.dim, maxLines = 5,
                     )
                 }
-                if (Adb.needsRestrictedSettings) {
+                if (Adb.needsRestrictedSettings && !live) {
                     Label(
                         "Android blocked the accessibility service (restricted settings). Open App info → ⋮ → Allow restricted settings, then finish setup.",
                         12.sp, C.accent, maxLines = 4,

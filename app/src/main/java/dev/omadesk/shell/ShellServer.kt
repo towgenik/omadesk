@@ -801,6 +801,7 @@ object ShellServer {
     private fun capture(displayId: Int, path: String): String {
         val canonical = validateCapturePath(path)
         val physical = sfDisplayId(displayId)
+        try { java.io.File(canonical).parentFile?.mkdirs() } catch (_: Throwable) {}
         val r = runProcess(15_000L, 64 * 1024, "screencap", "-d", physical, "-p", canonical)
         if (r.timedOut || r.exit != 0 || java.io.File(canonical).length() <= 0) {
             throw IllegalStateException("screencap failed")

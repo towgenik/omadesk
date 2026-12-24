@@ -174,6 +174,15 @@ class LaunchPolicyTest {
         assertTrue(b.claimInPlace(20))
     }
 
+    @Test fun xiaomiManufacturerDetectsHyperOSBuilds() {
+        assertTrue(LaunchPolicy.isXiaomiManufacturer("Xiaomi"))
+        assertTrue(LaunchPolicy.isXiaomiManufacturer(" xiaomi "))
+        assertTrue(LaunchPolicy.isXiaomiManufacturer("XIAOMI"))
+        assertFalse(LaunchPolicy.isXiaomiManufacturer("Google"))
+        assertFalse(LaunchPolicy.isXiaomiManufacturer(""))
+        assertFalse(LaunchPolicy.isXiaomiManufacturer(null))
+    }
+
     @Test fun relaunchBudgetIsOncePerPackageAndResetClearsIt() {
         val b = LaunchPolicy.MigrationBudget()
         assertTrue(b.claimRelaunch("com.example.a"))
