@@ -26,6 +26,11 @@ object ShellServer {
     const val SOCKET = "omadesk_shell"
     const val VERSION = 1
 
+    /** Exception whose toString() is just the message, so helper err replies stay user-readable. */
+    private class HelperError(message: String) : Exception(message) {
+        override fun toString(): String = message ?: ""
+    }
+
     private val associated = HashSet<String>()
     @Volatile private var appUid = -1
 
@@ -760,22 +765,15 @@ object ShellServer {
         480
     }
 
-    private val displayIdRegex = Regex("[0-9]+")
-
-    /** Resolve the SurfaceFlinger display ID for screencap/screenrecord, supporting both physical and virtual displays. */
+    /** Resolve the SurfaceFlinger display ID for screencap, supporting both physical and virtual displays. */
     private fun sfDisplayId(displayId: Int): String {
         val unique = displayUniqueId(displayId) ?: throw IllegalStateException("no display")
-        if (unique.startsWith("local:")) {
-            val id = unique.substringAfter("local:")
-            require(displayIdRegex.matches(id)) { "bad display id" }
-            return id
-        }
-        val dump = sh("dumpsys SurfaceFlinger --display-id")
-        val rx = Regex("""Display\s+(\d+)\s+\(Virtual display\)""")
-        val virtuals = rx.findAll(dump).map { it.groupValues[1] }.toList()
-        val id = virtuals.lastOrNull() ?: throw IllegalStateException("no surfaceflinger id for display $displayId")
-        require(displayIdRegex.matches(id)) { "bad display id" }
-        return id
+        return DisplayCaptureIds.resolve(
+            uniqueId = unique,
+            displayName = displayName(displayId),
+            displayIdDump = { sh("dumpsys SurfaceFlinger --display-id") },
+            displaysDump = { sh("dumpsys SurfaceFlinger --displays") },
+        )
     }
 
     /** Saves a PNG of one display to the phone's Pictures/Screenshots folder and returns its path. */
@@ -878,6 +876,11 @@ object ShellServer {
             session = null
             lastSaved = null
             val limit = (seconds ?: DEFAULT_LIMIT).coerceIn(5, DEFAULT_LIMIT)
+            val unique = displayUniqueId(displayId) ?: throw IllegalStateException("no display")
+            if (DisplayCaptureIds.recordingUnsupportedOnVirtual(unique, android.os.Build.VERSION.SDK_INT)) {
+                // API 35 screenrecord only accepts physical display ids; never fall back to recording the phone.
+                throw HelperError(DisplayCaptureIds.RECORD_VIRTUAL_UNSUPPORTED_A15)
+            }
             val physical = sfDisplayId(displayId)
             try { java.io.File(DIR).mkdirs() } catch (_: Throwable) {}
             val file = "$DIR/Omadesk_" + java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date()) + ".mp4"
@@ -1124,6 +1127,12 @@ object ShellServer {
         val g = Class.forName("android.hardware.display.DisplayManagerGlobal").getMethod("getInstance").invoke(null)
         val info = g.javaClass.getMethod("getDisplayInfo", Int::class.javaPrimitiveType).invoke(g, displayId)
         return field(info, "uniqueId") as? String
+    }
+
+    private fun displayName(displayId: Int): String? {
+        val g = Class.forName("android.hardware.display.DisplayManagerGlobal").getMethod("getInstance").invoke(null)
+        val info = g.javaClass.getMethod("getDisplayInfo", Int::class.javaPrimitiveType).invoke(g, displayId)
+        return field(info, "name") as? String
     }
 
     /**

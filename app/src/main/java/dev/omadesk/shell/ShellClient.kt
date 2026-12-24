@@ -170,7 +170,7 @@ object ShellClient {
         main.post { onConnected.toList().forEach { it() } }
     }
 
-    private fun requestSync(line: String): String? {
+    private fun requestSync(line: String, includeError: Boolean = false): String? {
         val b = remote ?: return null
         if (!b.isBinderAlive) {
             clearRemoteIfSame(b)
@@ -188,7 +188,7 @@ object ShellClient {
             if (r.startsWith("ok\t")) r.substring(3) else {
                 val cmd = line.substringBefore('\t')
                 android.util.Log.w("Omadesk", "helper: $cmd -> $r")
-                null
+                if (includeError) r else null
             }
         } catch (e: Exception) {
             if (e is android.os.DeadObjectException || !b.isBinderAlive) clearRemoteIfSame(b)
@@ -226,6 +226,20 @@ object ShellClient {
         val line = parts.joinToString("\t")
         slow.execute {
             val r = requestSync(line)
+            if (cb != null) main.post { cb(r) }
+        }
+    }
+
+    /**
+     * Like [request], but a helper `err\t<message>` reply is delivered to [cb] verbatim instead of
+     * collapsing to null, so callers can show a specific failure reason.
+     */
+    fun requestWithError(vararg parts: Any, cb: ((String?) -> Unit)? = null) {
+        val line = parts.joinToString("\t")
+        val cmd = parts.firstOrNull()?.toString()
+        val exec = if (cmd == "sh" || cmd == "shot" || cmd == "capture" || cmd == "record") slow else io
+        exec.execute {
+            val r = requestSync(line, includeError = true)
             if (cb != null) main.post { cb(r) }
         }
     }
