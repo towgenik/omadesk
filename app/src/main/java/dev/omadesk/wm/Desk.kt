@@ -163,6 +163,7 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
         const val MODE_WINDOW = 6
         const val OSD_MS = 1200L
         const val OSD_ACTION_MS = 6000L
+        const val INSET_POLL_MS = 1500L
         const val QUAKE_MAX_LINES = 500
         const val QUAKE_MAX_LINE = 2000
         const val QUAKE_HISTORY = 50
@@ -581,12 +582,32 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
         svc.scheduleRefresh(80)
     }
 
-    /** Best-effort initial insets before the stage is attached and its WindowInsets arrive. */
-    private fun readInitialInsets(): DeskInsets {
+    /**
+     * System-bar insets as reported by WindowManager for this overlay WindowContext. The display's
+     * max metrics windowInsets include the nav/status bars even though the overlay itself is laid out
+     * full-display with fitInsetsTypes(0) (which strips systemBars from View WindowInsets on A15).
+     */
+    private fun readWindowManagerInsets(): DeskInsets? {
         val max = try { systemBarInsetsOf(wm.maximumWindowMetrics.windowInsets) } catch (_: Throwable) { null }
         if (max != null && !max.isEmpty) return max
-        val current = try { systemBarInsetsOf(wm.currentWindowMetrics.windowInsets) } catch (_: Throwable) { null }
-        return current ?: max ?: DeskInsets.ZERO
+        return try { systemBarInsetsOf(wm.currentWindowMetrics.windowInsets) } catch (_: Throwable) { max }
+    }
+
+    /** Best-effort initial insets before the stage is attached and the first poll runs. */
+    private fun readInitialInsets(): DeskInsets = readWindowManagerInsets() ?: DeskInsets.ZERO
+
+    /** Re-read the display insets from WindowManager; updates the desk only when they changed. */
+    private fun refreshSystemBarInsets() {
+        val next = readWindowManagerInsets() ?: return
+        if (next != systemBarInsets) onSystemBarInsets(next)
+    }
+
+    private val insetPoll = object : Runnable {
+        override fun run() {
+            if (stopped) return
+            refreshSystemBarInsets()
+            ui.postDelayed(this, INSET_POLL_MS)
+        }
     }
 
     fun start() {
@@ -608,6 +629,7 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
         applyNightLight()
         refreshDisplays()
         refresh()
+        ui.postDelayed(insetPoll, INSET_POLL_MS)
         started = true
     }
 
@@ -652,6 +674,7 @@ class Desk(val svc: DeskService, val display: Display, val captureId: Int = disp
         clearGuardPasses()
         guardTracker.stop()
         hideSystemNav(false)
+        ui.removeCallbacks(insetPoll)
         ui.removeCallbacksAndMessages(null)
         decor.stop()
         taskbar.hide()

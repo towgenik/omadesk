@@ -99,15 +99,23 @@ class Decor(private val desk: Desk) {
         // The stage is the one window that is always there (the taskbar goes away in full screen), so it keeps the monitor awake.
         val lp = params(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT, 0, 0, touchable = false)
         lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-        // The overlay window is full-display (fitInsetsTypes(0)); its WindowInsets still report the
-        // display's system bars. Feed them to Desk so the desk geometry avoids the nav/status bars.
+        // The stage window is full-display (fitInsetsTypes(0)), so the framework delivers an empty
+        // systemBars inset set to it on Android 15. Desk reads the authoritative display insets
+        // from WindowManager.maximumWindowMetrics instead; still accept non-empty listener updates
+        // as a fallback on devices where the overlay does receive them.
         s.setOnApplyWindowInsetsListener { _, insets ->
-            desk.onSystemBarInsets(systemBarInsetsOf(insets))
+            val got = systemBarInsetsOf(insets)
+            if (!got.isEmpty) desk.onSystemBarInsets(got)
             insets
         }
         container.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) {
-                v.post { if (!desk.stopped) v.rootWindowInsets?.let { desk.onSystemBarInsets(systemBarInsetsOf(it)) } }
+                v.post {
+                    if (!desk.stopped) v.rootWindowInsets?.let {
+                        val got = systemBarInsetsOf(it)
+                        if (!got.isEmpty) desk.onSystemBarInsets(got)
+                    }
+                }
             }
             override fun onViewDetachedFromWindow(v: View) {}
         })
