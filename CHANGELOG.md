@@ -7,6 +7,8 @@ Each `vX.Y.Z` tag publishes a GitHub Release whose notes are taken from the matc
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-24
+
 ### Added
 - **Android 15 (API 35) support:** Omadesk now runs and was live-verified on stock Android 15 (Google APIs x86_64 emulator, external and `scrcpy --new-display` virtual displays). The release adds system-bar-inset-aware desk geometry, Android 15 virtual-display capture ID resolution, AOSP freeform adoption, restricted-settings provisioning (`ACCESS_RESTRICTED_SETTINGS`), a `dataSync` foreground service for Steam sync under Android 15's background network restrictions, the Remote Play notification-permission flow, a HyperOS-only guard for the phone screen-off control, and updated README/manual/AGENTS/device-testing documentation plus Android 15 support in `scripts/emu-chord.sh`.
 
@@ -76,7 +78,8 @@ Initial Omadesk release, evolved from [HyperDesk](https://github.com/3ig/hyperde
 - **Precision phone trackpad & landscape split keyboard**: continuous sensitivity/scroll sliders, pointer acceleration, natural & inertial scrolling, multi-finger tap/drag/pinch/workspace gestures, bezel edge swipes, haptics, 16.0u ANSI 65% landscape split keyboard with right-hand trackpad, live tuning overlay, and 3-stage OLED Dim/Blackout with corner wake and Bayer 4×4 pixel dither.
 - **Configuration & rules**: per-app window rules (float, workspace, remember size, maximize, per-app DPI, max-width) with shipped defaults, rebindable `Super` shortcuts (`Settings → Keyboard shortcuts`), and validated JSON configuration export/import (excluding pairing keys and runtime secrets).
 
-[Unreleased]: https://github.com/towgenik/omadesk/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/towgenik/omadesk/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/towgenik/omadesk/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/towgenik/omadesk/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/towgenik/omadesk/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/towgenik/omadesk/releases/tag/v0.1.0
