@@ -144,7 +144,7 @@ internal fun Desk.reconcileGuard() {
             }
             RecoveryAction.WINDOW_MODE -> {
                 val t = tasks.firstOrNull { it.id == c.id } ?: continue
-                if (LaunchPolicy.isFreeformTracked(t.mode, t.ffmode, t.id in legacyFreeform)) {
+                if (LaunchPolicy.isFreeformTracked(t.mode, t.ffmode, t.id in legacyFreeform, miuiFreeformAvailable)) {
                     legacyFreeform.add(t.id)
                     if (t.id !in migrationAttempted && shouldAutoMigrate(t)) {
                         migrationAttempted.add(t.id)

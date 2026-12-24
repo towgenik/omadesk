@@ -7,6 +7,9 @@ Each `vX.Y.Z` tag publishes a GitHub Release whose notes are taken from the matc
 
 ## [Unreleased]
 
+### Fixed
+- **AOSP freeform windows:** MIUI freeform migration and sanitize now run only when `miui.app.MiuiFreeFormManager` exists in the app process. On stock AOSP Android 15, mode-5 freeform tasks are adopted directly into managed mode 6 with intended bounds (and existing ones are activated normally) without the MIUI fullscreen sanitize flash, relaunch, or `legacyFreeform`/migration tracking; HyperOS/MIUI behavior is unchanged.
+
 ## [0.3.0] - 2026-12-24
 
 ### Added
