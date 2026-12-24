@@ -116,6 +116,7 @@ class SteamSync(context: Context) {
     private val stateLock = Any()
     private val controlLock = Any()
     private val httpLock = Any()
+    private val fgsLock = Any()
 
     /**
      * Serializes session-generation bumps against saving the refresh token, so a login that
@@ -138,14 +139,20 @@ class SteamSync(context: Context) {
     private var loginJob: Job? = null
     private var subsJob: Job? = null
     private var downloadJob: Job? = null
+    private var downloadCancelToken: DownloadCancelToken? = null
     private var activeConn: Connection? = null
     private var guardRequest: GuardRequest? = null
+
+    // Foreground-service bookkeeping (fgsLock guards the mirror of the service state).
+    private var fgsActive = false
+    private var fgsText = ""
 
     // Guarded by httpLock.
     private var httpClientInstance: OkHttpClient? = null
 
     init {
         Prefs.init(app)
+        SteamFgs.register(this)
     }
 
     fun currentState(): SteamUiState = state
@@ -343,6 +350,8 @@ class SteamSync(context: Context) {
                 job.cancel()
             }
         }
+        job.invokeOnCompletion { mainHandler.post { updateForeground() } }
+        updateForeground()
     }
 
     /**
@@ -353,12 +362,14 @@ class SteamSync(context: Context) {
     fun downloadAndImport(item: SteamWorkshopItem) {
         var conn: Connection? = null
         var gen = 0L
+        var cancelToken: DownloadCancelToken? = null
         var rejectMessage: String? = null
         var lostConnection = false
         synchronized(controlLock) {
             if (closed) return
             val s = state
-            if (downloadJob?.isActive == true || s.phase == SteamUiState.Phase.DOWNLOADING) return
+            val prior = downloadJob
+            if ((prior != null && !prior.isCompleted) || s.phase == SteamUiState.Phase.DOWNLOADING) return
             if (s.phase != SteamUiState.Phase.READY || !s.ownsWallpaperEngine) return
             val c = activeConn
             if (c == null || !c.loggedOnOk || !c.client.isConnected) {
@@ -372,6 +383,7 @@ class SteamSync(context: Context) {
             } else {
                 conn = c
                 gen = generation.get()
+                cancelToken = DownloadCancelToken().also { downloadCancelToken = it }
             }
         }
         if (lostConnection) {
@@ -398,6 +410,7 @@ class SteamSync(context: Context) {
             return
         }
         val c = conn ?: return
+        val token = cancelToken ?: return
         val title = item.title.trim().ifEmpty { "Workshop item ${item.id}" }
         setState {
             it.copy(
@@ -408,10 +421,18 @@ class SteamSync(context: Context) {
                 status = "Downloading $title…",
             )
         }
-        val job = scope.launch { runDownload(gen, item, c) }
+        val job = scope.launch { runDownload(gen, item, c, token) }
         synchronized(controlLock) {
-            if (!closed && generation.get() == gen) downloadJob = job else job.cancel()
+            if (!closed && generation.get() == gen) {
+                downloadCancelToken = token
+                downloadJob = job
+                if (token.cancelled.get()) job.cancel()
+            } else {
+                job.cancel()
+            }
         }
+        job.invokeOnCompletion { mainHandler.post { updateForeground() } }
+        updateForeground()
     }
 
     /** Clears the saved refresh token, cancels any job, disconnects and returns to SIGNED_OUT. */
@@ -478,6 +499,113 @@ class SteamSync(context: Context) {
                 status = if (tokenStore.hasSaved()) "Disconnected. Saved Steam login is kept." else "Disconnected.",
             )
         }
+        updateForeground()
+        SteamFgs.unregister(this)
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Foreground service (dataSync) for background network while an operation is active
+
+    private fun updateForeground() {
+        val need: Boolean
+        val text: String
+        synchronized(controlLock) {
+            val s = state
+            val subsBusy = subsJob?.isActive == true
+            need = SteamSyncOperationPolicy.needsForeground(closed, s.phase, subsBusy)
+            text = SteamSyncOperationPolicy.notificationText(s, subsBusy)
+        }
+        synchronized(fgsLock) {
+            if (need == fgsActive && (!need || text == fgsText)) return
+            fgsActive = need
+            fgsText = if (need) text else ""
+            if (need) SteamFgs.start(app, text) else SteamFgs.stop(app)
+        }
+    }
+
+    /**
+     * Android 15 `dataSync` foreground-service time limit reached: stop the active Steam
+     * operation with a clear error, disconnect cleanly and keep the saved refresh token so the
+     * user can try again from Omadesk.
+     */
+    internal fun onForegroundTimeout() {
+        if (closed) return
+        val jobs: List<Job>
+        val conn: Connection?
+        val guard: GuardRequest?
+        synchronized(tokenGate) { generation.incrementAndGet() }
+        synchronized(controlLock) {
+            jobs = takeJobsLocked()
+            conn = activeConn
+            activeConn = null
+            guard = takeGuardLocked()
+        }
+        guard?.code?.cancel(true)
+        jobs.forEach { it.cancel() }
+        conn?.let { stopConnectionInBackground(it) }
+        setState {
+            SteamUiState(
+                phase = SteamUiState.Phase.ERROR,
+                status = SteamSyncOperationPolicy.TIMEOUT_STATUS,
+            )
+        }
+        updateForeground()
+    }
+
+    /** Notification Cancel action: cancel whichever Steam network operation is active. */
+    internal fun cancelActiveOperation() {
+        if (closed) return
+        when (state.phase) {
+            SteamUiState.Phase.DOWNLOADING -> cancelDownloadFromNotification()
+            SteamUiState.Phase.READY -> cancelRefreshFromNotification()
+            SteamUiState.Phase.CONNECTING,
+            SteamUiState.Phase.QR,
+            SteamUiState.Phase.SIGNING_IN,
+            SteamUiState.Phase.AWAIT_GUARD -> cancelLogin()
+            else -> Unit
+        }
+        updateForeground()
+    }
+
+    private fun cancelDownloadFromNotification() {
+        val job: Job?
+        synchronized(controlLock) {
+            job = downloadJob
+            downloadCancelToken?.cancelled?.set(true)
+        }
+        job?.cancel()
+        setState {
+            if (it.phase != SteamUiState.Phase.DOWNLOADING) {
+                it
+            } else {
+                it.copy(
+                    phase = SteamUiState.Phase.READY,
+                    ownsWallpaperEngine = true,
+                    downloadingId = null,
+                    downloadProgress = null,
+                    status = SteamSyncOperationPolicy.CANCELLED_DOWNLOAD_STATUS,
+                )
+            }
+        }
+        updateForeground()
+    }
+
+    private fun cancelRefreshFromNotification() {
+        val job = synchronized(controlLock) {
+            val j = subsJob
+            subsJob = null
+            j
+        }
+        if (job == null) return
+        job.cancel()
+        setState {
+            if (it.phase != SteamUiState.Phase.READY) {
+                it
+            } else {
+                it.copy(status = SteamSyncOperationPolicy.CANCELLED_REFRESH_STATUS)
+            }
+        }
+        updateForeground()
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -498,6 +626,7 @@ class SteamSync(context: Context) {
         } else {
             mainHandler.post { listener?.invoke(state) }
         }
+        updateForeground()
     }
 
     private fun isCurrent(gen: Long): Boolean = !closed && generation.get() == gen
@@ -547,6 +676,8 @@ class SteamSync(context: Context) {
         synchronized(controlLock) {
             if (!closed && generation.get() == gen) loginJob = job else job.cancel()
         }
+        job.invokeOnCompletion { mainHandler.post { updateForeground() } }
+        updateForeground()
     }
 
     /** Saves/updates the refresh token only while [gen] is still the current session. */
@@ -1421,7 +1552,12 @@ class SteamSync(context: Context) {
     // ---------------------------------------------------------------------------------------------
     // Download and import
 
-    private suspend fun runDownload(gen: Long, item: SteamWorkshopItem, c: Connection) {
+    private suspend fun runDownload(
+        gen: Long,
+        item: SteamWorkshopItem,
+        c: Connection,
+        token: DownloadCancelToken,
+    ) {
         val targetId = item.id
         val title = item.title.trim().ifEmpty { "Workshop item $targetId" }
         var tempDir: File? = null
@@ -1631,16 +1767,34 @@ class SteamSync(context: Context) {
             }
         } catch (e: CancellationException) {
             if (isCurrent(gen)) {
-                releaseConnection(c, blocking = true)
-                setState {
-                    if (it.phase == SteamUiState.Phase.ERROR) it
-                    else it.copy(
-                        phase = SteamUiState.Phase.ERROR,
-                        qrUrl = null,
-                        downloadingId = null,
-                        downloadProgress = null,
-                        status = CONNECTION_LOST_STATUS,
-                    )
+                if (token.cancelled.get()) {
+                    // Cancelled from the Steam sync notification: keep the signed-in session.
+                    setState {
+                        if (it.phase != SteamUiState.Phase.DOWNLOADING) {
+                            it
+                        } else {
+                            it.copy(
+                                phase = SteamUiState.Phase.READY,
+                                ownsWallpaperEngine = true,
+                                downloadingId = null,
+                                downloadProgress = null,
+                                status = SteamSyncOperationPolicy.CANCELLED_DOWNLOAD_STATUS,
+                            )
+                        }
+                    }
+                    updateForeground()
+                } else {
+                    releaseConnection(c, blocking = true)
+                    setState {
+                        if (it.phase == SteamUiState.Phase.ERROR) it
+                        else it.copy(
+                            phase = SteamUiState.Phase.ERROR,
+                            qrUrl = null,
+                            downloadingId = null,
+                            downloadProgress = null,
+                            status = CONNECTION_LOST_STATUS,
+                        )
+                    }
                 }
             } else {
                 throw e
@@ -1747,6 +1901,9 @@ class SteamSync(context: Context) {
     private class ConnectionLostFailure : Exception()
     private class GuardRequest(val type: SteamUiState.SteamGuard.Type) {
         val code = CompletableFuture<String>()
+    }
+    private class DownloadCancelToken {
+        val cancelled = AtomicBoolean(false)
     }
     private class OneShotSecret(private var value: String?) {
         fun take(): String? { val v = value; value = null; return v }
