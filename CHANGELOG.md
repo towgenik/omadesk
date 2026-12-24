@@ -9,7 +9,7 @@ Each `vX.Y.Z` tag publishes a GitHub Release whose notes are taken from the matc
 
 ### Fixed
 - **Android 13+ restricted settings during on-device setup:** provisioning now allows `ACCESS_RESTRICTED_SETTINGS` via the ADB/Shizuku shell before enabling the sideloaded accessibility service (best-effort; shells without the app-op are ignored). It verifies the service actually registered and bound instead of reporting success when Android silently strips it, and when restricted settings still block it the setup guide and Settings status explain how to open **App info → ⋮ → Allow restricted settings** (with an **Open App info** shortcut). The setup guide also mentions this fix when Android keeps turning accessibility off or says “App was denied access”.
-
+- **Android 15 virtual display capture:** the shell helper now resolves virtual display IDs from `dumpsys SurfaceFlinger --displays` (matched by `DisplayInfo.name`) when `--display-id` has no virtual display entry, so full screenshots, region screenshots and the colour picker work on Android 15 virtual displays (physical displays and Android 16+ `--display-id` virtual displays unchanged). Screen recording on an Android 15 virtual display now fails fast with a clear "Recording is not supported on this display on Android 15" message instead of falling back to recording the phone screen.
 ## [0.3.0] - 2026-12-24
 
 ### Added

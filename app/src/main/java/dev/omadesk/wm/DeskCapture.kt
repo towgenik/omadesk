@@ -94,11 +94,15 @@ fun Desk.toggleRecording() {
     // Let the panel disappear before the first frames.
     ui.postDelayed({
         if (stopped) return@postDelayed
-        ShellClient.request("record", "start", captureId) { r ->
-            if (stopped) return@request
+        ShellClient.requestWithError("record", "start", captureId) { r ->
+            if (stopped) return@requestWithError
             val a = r?.split('\t')
-            if (a == null) { toast("Recording needs the helper"); return@request }
-            if (a.getOrNull(0) != "started" && a.getOrNull(0) != "recording") { toast("Recording failed"); return@request }
+            if (a == null) { toast("Recording needs the helper"); return@requestWithError }
+            if (a.getOrNull(0) == "err") {
+                toast(a.getOrNull(1)?.takeIf { it.isNotBlank() } ?: "Recording failed")
+                return@requestWithError
+            }
+            if (a.getOrNull(0) != "started" && a.getOrNull(0) != "recording") { toast("Recording failed"); return@requestWithError }
             recordingPath = a.getOrNull(1)
             showOsd(
                 when {
