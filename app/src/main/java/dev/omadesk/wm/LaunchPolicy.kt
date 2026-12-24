@@ -20,18 +20,59 @@ object LaunchPolicy {
     /** Extra pair(s) every Desk ActivityOptions bundle must carry. */
     fun windowExtras(): Map<String, Int> = mapOf(WINDOWING_MODE_KEY to WINDOW_MODE)
 
+    /** MIUI/HyperOS freeform bookkeeping class; absent on stock AOSP. */
+    const val MIUI_FREEFORM_CLASS = "miui.app.MiuiFreeFormManager"
+
     /**
-     * True when a task may be in MIUI's freeform bookkeeping. [ffmode] is MIUI's freeform stack window
-     * state (-1 when system_server does not expose one). MIUI/WMShell can keep a stale task id after a
-     * task's windowing mode has changed to 6 and its stack info has disappeared, so [remembered] keeps
-     * a task flagged for the rest of its life once we have seen it tracked.
+     * Class presence check without running the class's static initializer. Defaults to the caller's
+     * class loader so boot-classpath system/MIUI classes are visible from the app process.
      */
-    fun isFreeformTracked(mode: Int, ffmode: Int, remembered: Boolean): Boolean =
-        remembered || mode == FREEFORM_MODE || ffmode >= 0
+    fun hasClass(className: String, classLoader: ClassLoader? = LaunchPolicy::class.java.classLoader): Boolean =
+        try {
+            Class.forName(className, false, classLoader)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+
+    /** True when MIUI/HyperOS freeform bookkeeping exists in this process; false on stock AOSP. */
+    fun miuiFreeformAvailable(): Boolean = hasClass(MIUI_FREEFORM_CLASS)
+
+    /**
+     * True when a task may be in MIUI's freeform bookkeeping. [ffmode] is MIUI's freeform stack
+     * window state (-1 when system_server does not expose one; only MIUI builds expose it). Mode 5
+     * is stock AOSP's ordinary FREEFORM windowing mode, so it only counts as tracked when
+     * [miuiFreeformAvailable] is true. MIUI/WMShell can keep a stale task id after a task's
+     * windowing mode has changed to 6 and its stack info has disappeared, so [remembered] keeps a
+     * task flagged for the rest of its life once we have seen it tracked.
+     */
+    fun isFreeformTracked(
+        mode: Int,
+        ffmode: Int,
+        remembered: Boolean,
+        miuiFreeformAvailable: Boolean,
+    ): Boolean = remembered || ffmode >= 0 || (miuiFreeformAvailable && mode == FREEFORM_MODE)
 
     /** A task that is already in mode 6 and not remembered as tracked. */
-    fun isCleanManaged(mode: Int, ffmode: Int, remembered: Boolean): Boolean =
-        mode == WINDOW_MODE && !isFreeformTracked(mode, ffmode, remembered)
+    fun isCleanManaged(
+        mode: Int,
+        ffmode: Int,
+        remembered: Boolean,
+        miuiFreeformAvailable: Boolean,
+    ): Boolean = mode == WINDOW_MODE && !isFreeformTracked(mode, ffmode, remembered, miuiFreeformAvailable)
+
+    /**
+     * Whether a non-clean existing task found by launch should take the MIUI migration path instead
+     * of plain activation + adoption. MIUI keeps its previous behavior for every existing task;
+     * stock AOSP only migrates on direct MIUI evidence, so an ordinary mode-5 freeform task is
+     * activated and adopted into managed mode 6 without sanitize/relaunch.
+     */
+    fun shouldMigrateOnLaunch(
+        mode: Int,
+        ffmode: Int,
+        remembered: Boolean,
+        miuiFreeformAvailable: Boolean,
+    ): Boolean = miuiFreeformAvailable || isFreeformTracked(mode, ffmode, remembered, miuiFreeformAvailable)
 
     /**
      * Normalised class names by which the launcher root of [pkg] can be identified in task info:

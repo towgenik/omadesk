@@ -17,22 +17,60 @@ class LaunchPolicyTest {
     }
 
     @Test fun cleanManagedTaskIsNotTracked() {
-        assertFalse(LaunchPolicy.isFreeformTracked(mode = 6, ffmode = -1, remembered = false))
-        assertTrue(LaunchPolicy.isCleanManaged(mode = 6, ffmode = -1, remembered = false))
+        assertFalse(LaunchPolicy.isFreeformTracked(mode = 6, ffmode = -1, remembered = false, miuiFreeformAvailable = true))
+        assertTrue(LaunchPolicy.isCleanManaged(mode = 6, ffmode = -1, remembered = false, miuiFreeformAvailable = true))
+        assertFalse(LaunchPolicy.isFreeformTracked(mode = 6, ffmode = -1, remembered = false, miuiFreeformAvailable = false))
+        assertTrue(LaunchPolicy.isCleanManaged(mode = 6, ffmode = -1, remembered = false, miuiFreeformAvailable = false))
     }
 
-    @Test fun freeformModeOrStackInfoMarksTaskTracked() {
-        assertTrue(LaunchPolicy.isFreeformTracked(mode = 5, ffmode = -1, remembered = false))
-        assertTrue(LaunchPolicy.isFreeformTracked(mode = 6, ffmode = 0, remembered = false))
-        assertTrue(LaunchPolicy.isFreeformTracked(mode = 6, ffmode = 3, remembered = false))
-        assertFalse(LaunchPolicy.isCleanManaged(mode = 5, ffmode = -1, remembered = false))
-        assertFalse(LaunchPolicy.isCleanManaged(mode = 6, ffmode = 0, remembered = false))
+    @Test fun miuiFreeformModeOrStackInfoMarksTaskTracked() {
+        assertTrue(LaunchPolicy.isFreeformTracked(mode = 5, ffmode = -1, remembered = false, miuiFreeformAvailable = true))
+        assertTrue(LaunchPolicy.isFreeformTracked(mode = 6, ffmode = 0, remembered = false, miuiFreeformAvailable = true))
+        assertTrue(LaunchPolicy.isFreeformTracked(mode = 6, ffmode = 3, remembered = false, miuiFreeformAvailable = true))
+        assertFalse(LaunchPolicy.isCleanManaged(mode = 5, ffmode = -1, remembered = false, miuiFreeformAvailable = true))
+        assertFalse(LaunchPolicy.isCleanManaged(mode = 6, ffmode = 0, remembered = false, miuiFreeformAvailable = true))
+    }
+
+    @Test fun aospFreeformModeIsNotTrackedWithoutMiui() {
+        // Stock AOSP Android 15 uses mode 5 as an ordinary freeform windowing mode.
+        assertFalse(LaunchPolicy.isFreeformTracked(mode = 5, ffmode = -1, remembered = false, miuiFreeformAvailable = false))
+        assertFalse(LaunchPolicy.isCleanManaged(mode = 5, ffmode = -1, remembered = false, miuiFreeformAvailable = false))
+        assertFalse(LaunchPolicy.shouldMigrateOnLaunch(mode = 5, ffmode = -1, remembered = false, miuiFreeformAvailable = false))
+        // Direct MIUI stack info or a remembered flag still counts, though it cannot occur on AOSP.
+        assertTrue(LaunchPolicy.isFreeformTracked(mode = 6, ffmode = 0, remembered = false, miuiFreeformAvailable = false))
+        assertFalse(LaunchPolicy.isCleanManaged(mode = 6, ffmode = 0, remembered = false, miuiFreeformAvailable = false))
+        assertTrue(LaunchPolicy.isFreeformTracked(mode = 6, ffmode = -1, remembered = true, miuiFreeformAvailable = false))
+        assertFalse(LaunchPolicy.isCleanManaged(mode = 6, ffmode = -1, remembered = true, miuiFreeformAvailable = false))
+        assertTrue(LaunchPolicy.shouldMigrateOnLaunch(mode = 6, ffmode = 0, remembered = false, miuiFreeformAvailable = false))
+        assertTrue(LaunchPolicy.shouldMigrateOnLaunch(mode = 6, ffmode = -1, remembered = true, miuiFreeformAvailable = false))
     }
 
     @Test fun rememberedTaskStaysTrackedAfterMiuiInfoDisappears() {
         // WMShell keeps a stale freeform id after mode 5 -> 6, while system_server's stack info is gone.
-        assertTrue(LaunchPolicy.isFreeformTracked(mode = 6, ffmode = -1, remembered = true))
-        assertFalse(LaunchPolicy.isCleanManaged(mode = 6, ffmode = -1, remembered = true))
+        assertTrue(LaunchPolicy.isFreeformTracked(mode = 6, ffmode = -1, remembered = true, miuiFreeformAvailable = true))
+        assertFalse(LaunchPolicy.isCleanManaged(mode = 6, ffmode = -1, remembered = true, miuiFreeformAvailable = true))
+        assertTrue(LaunchPolicy.isFreeformTracked(mode = 6, ffmode = -1, remembered = true, miuiFreeformAvailable = false))
+        assertFalse(LaunchPolicy.isCleanManaged(mode = 6, ffmode = -1, remembered = true, miuiFreeformAvailable = false))
+    }
+
+    @Test fun launchMigrationIsKeptOnMiuiAndOnlyForTrackedEvidenceOnAosp() {
+        // MIUI keeps its previous migrate-on-launch behavior for non-clean existing tasks.
+        assertTrue(LaunchPolicy.shouldMigrateOnLaunch(mode = 5, ffmode = -1, remembered = false, miuiFreeformAvailable = true))
+        assertTrue(LaunchPolicy.shouldMigrateOnLaunch(mode = 1, ffmode = -1, remembered = false, miuiFreeformAvailable = true))
+        assertTrue(LaunchPolicy.shouldMigrateOnLaunch(mode = 6, ffmode = -1, remembered = true, miuiFreeformAvailable = true))
+        // AOSP mode 5 is activated/adopted normally, not migrated.
+        assertFalse(LaunchPolicy.shouldMigrateOnLaunch(mode = 5, ffmode = -1, remembered = false, miuiFreeformAvailable = false))
+        assertFalse(LaunchPolicy.shouldMigrateOnLaunch(mode = 1, ffmode = -1, remembered = false, miuiFreeformAvailable = false))
+        assertTrue(LaunchPolicy.shouldMigrateOnLaunch(mode = 6, ffmode = 3, remembered = false, miuiFreeformAvailable = false))
+        assertTrue(LaunchPolicy.shouldMigrateOnLaunch(mode = 6, ffmode = -1, remembered = true, miuiFreeformAvailable = false))
+    }
+
+    @Test fun miuiFreeformDetectionChecksClassPresenceWithoutLoading() {
+        assertEquals("miui.app.MiuiFreeFormManager", LaunchPolicy.MIUI_FREEFORM_CLASS)
+        assertTrue(LaunchPolicy.hasClass("java.lang.String"))
+        assertFalse(LaunchPolicy.hasClass("dev.omadesk.wm.NoSuchPlatformClass"))
+        // On a plain JVM/stock AOSP test process the MIUI class does not exist.
+        assertFalse(LaunchPolicy.miuiFreeformAvailable())
     }
 
     @Test fun launcherClassNamesCoverAliasAndTarget() {

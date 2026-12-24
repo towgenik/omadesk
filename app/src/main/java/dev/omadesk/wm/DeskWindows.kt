@@ -319,7 +319,7 @@ private fun Desk.adopt(t: Task) {
     // Hidden tabs stay parked until they are the active one.
     if (t.id in minimized || t.id in groupHidden) return
     if (t.id in sanitizing) return
-    val tracked = LaunchPolicy.isFreeformTracked(t.mode, t.ffmode, t.id in legacyFreeform)
+    val tracked = LaunchPolicy.isFreeformTracked(t.mode, t.ffmode, t.id in legacyFreeform, miuiFreeformAvailable)
     if (tracked) {
         legacyFreeform.add(t.id)
         // MIUI/WMShell keeps a stale freeform task id after Desk sets mode 6, because its task-info
@@ -568,16 +568,21 @@ fun Desk.launch(pkg: String) {
     hideMenu()
     revealDock(false)
     val existing = tasks.filter { it.pkg == pkg }
-    val clean = existing.firstOrNull { LaunchPolicy.isCleanManaged(it.mode, it.ffmode, it.id in legacyFreeform) }
+    val clean = existing.firstOrNull { LaunchPolicy.isCleanManaged(it.mode, it.ffmode, it.id in legacyFreeform, miuiFreeformAvailable) }
     if (clean != null) {
         activate(clean)
         return
     }
     val legacy = existing.firstOrNull()
     if (legacy != null) {
-        // Existing task came from outside Desk (or is already flagged): try to clean its MIUI freeform
-        // tracking instead of just focusing it, which would keep the stale tracked id alive.
-        migrateTask(legacy, activateAfter = true)
+        // Existing task came from outside Desk (or is already flagged): on MIUI try to clean its
+        // freeform tracking instead of just focusing it, which would keep the stale tracked id alive.
+        // On stock AOSP activate it normally; adopt converts a mode-5 freeform window to mode 6 + bounds.
+        if (LaunchPolicy.shouldMigrateOnLaunch(legacy.mode, legacy.ffmode, legacy.id in legacyFreeform, miuiFreeformAvailable)) {
+            migrateTask(legacy, activateAfter = true)
+        } else {
+            activate(legacy)
+        }
         return
     }
     launchFresh(pkg)
